@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-Canonical KubeDeck Node-only Windows portable builder.
+Canonical KubeDeck Node-only Windows package builder.
 
 .DESCRIPTION
 Runs source verification, typecheck, desktop build, Gateway tests,
@@ -258,7 +258,7 @@ $DesktopPackageJson = Join-Path $DesktopDir "package.json"
 
 try {
     if ($env:OS -ne "Windows_NT") {
-        throw "Windows portable build must be run on Windows."
+        throw "Windows packaging must be run on Windows."
     }
 
     Set-Location $Root
@@ -297,34 +297,34 @@ try {
     Write-Step "Running source verification gate"
     Invoke-Native -FilePath "npm.cmd" -Arguments @("run", "verify")
 
-    Write-Step "Building Windows portable package"
+    Write-Step "Building Windows packages"
     Push-Location $DesktopDir
     try {
         $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
         Invoke-Native -FilePath "npm.cmd" -Arguments @("run", "dist:win")
+        Invoke-Native -FilePath "npm.cmd" -Arguments @("run", "dist:win:msi")
     }
     finally {
         Pop-Location
     }
 
+    $MsiName = "KubeDeck-Setup-$ProjectVersion-x64.msi"
+    Move-Item -LiteralPath (Join-Path $ReleaseDir "msi\$MsiName") -Destination $ReleaseDir
+
     Write-Step "Validating release output"
     Invoke-NodeOnlyVerification -Root $Root -Release $ReleaseDir
-
-    $PortableExe = Get-ChildItem -Path $ReleaseDir -Filter "*Portable*.exe" -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if (-not $PortableExe) {
-        throw "No portable .exe was produced in: $ReleaseDir"
-    }
 
     Write-Host ""
     Write-Host "Done." -ForegroundColor Green
     Write-Host "Project version: $ProjectVersion" -ForegroundColor Green
-    Write-Host "Node-only portable output:" -ForegroundColor Green
-    Write-Host "  $($PortableExe.FullName)" -ForegroundColor Green
+    Write-Host "Windows packages:" -ForegroundColor Green
+    foreach ($Name in @("KubeDeck-Setup-$ProjectVersion-x64.exe", "KubeDeck-Portable-$ProjectVersion-x64.exe", $MsiName)) {
+        Write-Host "  $(Join-Path $ReleaseDir $Name)" -ForegroundColor Green
+    }
 }
 catch {
     Write-Host ""
-    Write-Host "Portable build failed." -ForegroundColor Red
+    Write-Host "Windows packaging failed." -ForegroundColor Red
     Write-Host $_.Exception.Message -ForegroundColor Red
     exit 1
 }

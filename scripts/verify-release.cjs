@@ -188,6 +188,7 @@ function verifyArtifactVersioning(version) {
   assert(builder.includes("artifactName: ${productName}-${version}-${arch}.${ext}"), "macOS artifact name must use the package version");
   assert(builder.includes("artifactName: ${productName}-Portable-${version}-${arch}.${ext}"), "Windows portable artifact name must use the package version");
   assert(builder.includes("artifactName: ${productName}-Setup-${version}-${arch}.${ext}"), "Windows installer artifact name must use the package version");
+  assert(/^msi:\s*\n\s+artifactName: \$\{productName\}-Setup-\$\{version\}-\$\{arch\}\.\$\{ext\}$/m.test(builder), "Windows MSI artifact name must use the package version");
   assert(/^appImage:\s*$/m.test(builder) && /^linux:\s*$/m.test(builder), "electron-builder must define a Linux AppImage target");
   // An artifact name is also a URL. electron-builder writes the name into
   // latest*.yml, which is what the updater fetches, while GitHub turns spaces
@@ -213,7 +214,7 @@ function verifyAutoUpdate(desktopPackage) {
   // at the end of the workflow, because electron-builder looks a release up by
   // tag, a draft has no published tag, and every publish that asks is therefore
   // told there is none and creates one of its own.
-  for (const script of ["dist:win", "dist:mac", "dist:linux"]) {
+  for (const script of ["dist:win", "dist:win:msi", "dist:mac", "dist:linux"]) {
     assert(/--publish never/.test(desktopPackage.scripts?.[script] ?? ""), `${script} must not publish for itself`);
   }
 
@@ -276,6 +277,10 @@ function verifyReleasePayload(releaseDir, artifact, version, signed) {
   if (artifact === "windows") {
     assert(fs.existsSync(path.join(resolved, `KubeDeck-Portable-${version}-x64.exe`)), "Windows portable artifact is missing");
     assert(fs.existsSync(path.join(resolved, `KubeDeck-Setup-${version}-x64.exe`)), "Windows installer artifact is missing");
+    assert(fs.existsSync(path.join(resolved, `KubeDeck-Setup-${version}-x64.msi`)), "Windows MSI artifact is missing");
+    const updateMetadata = fs.readFileSync(path.join(resolved, UPDATE_METADATA.windows), "utf8");
+    assert(updateMetadata.includes(`KubeDeck-Setup-${version}-x64.exe`), "Windows update metadata must point at the NSIS installer");
+    assert(!fs.existsSync(path.join(resolved, "msi/win-unpacked/resources/app-update.yml")), "The Windows MSI payload must not include the NSIS update configuration");
   }
   if (artifact === "mac") {
     assert(fs.existsSync(path.join(resolved, `KubeDeck-${version}-arm64.dmg`)), "macOS DMG artifact is missing");

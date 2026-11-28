@@ -428,6 +428,7 @@
   "about.updateFailed": "Проверка обновлений не удалась",
   "about.update.reason.development": "Запуск из исходников: обновления предлагаются только собранному приложению.",
   "about.update.reason.portable": "Portable-сборка: заменять нечего, возьмите новую версию со страницы релизов.",
+  "about.update.reason.windowsManual": "Для обновления установите новый MSI со страницы релизов.",
   "about.update.reason.unsigned": "Сборка без подписи: macOS не даст заменить её на месте, возьмите новую версию со страницы релизов.",
   "common.copied": "Скопировано",
   "resources.emptyTitle": "Нет ресурсов для отображения",

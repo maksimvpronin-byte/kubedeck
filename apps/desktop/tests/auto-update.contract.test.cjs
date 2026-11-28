@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { runInNewContext } = require("node:vm");
 
 const repoRoot = path.resolve(__dirname, "../../..");
 const read = (relativePath) => fs.readFileSync(path.join(repoRoot, relativePath), "utf8");
@@ -67,7 +68,7 @@ test("a tagged release is built by three runners and published by one", () => {
   // Nothing uploads from a packaging run. electron-builder looks a release up
   // by tag, a draft has no published tag, and every publish that asks is told
   // there is none and creates a draft of its own.
-  for (const script of ["dist:win", "dist:mac", "dist:linux"]) {
+  for (const script of ["dist:win", "dist:win:msi", "dist:mac", "dist:linux"]) {
     assert.match(desktopPackage.scripts[script], /--publish never/);
   }
   assert.match(workflow, /needs: build/);
@@ -79,6 +80,8 @@ test("a tagged release is built by three runners and published by one", () => {
   assert.match(workflow, /--notes-file "\$notes"/);
   // Without latest*.yml a release is one nobody is ever offered.
   assert.match(workflow, /latest\.yml latest-mac\.yml latest-linux\.yml/);
+  assert.match(workflow, /apps\/desktop\/release\/\*\.msi/);
+  assert.match(desktopPackage.scripts["dist:win:msi"], /--win msi --x64/);
 });
 
 // release contract: asserts on the shape of a release, which has no behaviour.
@@ -123,12 +126,53 @@ test("the application asks for updates and downloads none unasked", () => {
       "about.updateInstall",
       "about.updateReleases",
       "about.update.reason.portable",
+      "about.update.reason.windowsManual",
       "about.update.reason.unsigned",
       "about.update.reason.development",
     ]) {
       assert.ok(locale[key], `${key} must be translated`);
     }
   }
+});
+
+test("the standalone Windows MSI uses the releases page for updates", async () => {
+  const version = readJson("apps/desktop/package.json").version;
+  let checkCount = 0;
+  let hasNsisConfiguration = false;
+  const exports = {};
+  runInNewContext(read("apps/desktop/dist/main/updates.js"), {
+    exports,
+    process: { platform: "win32", env: {}, resourcesPath: "/resources" },
+    require: (name) => {
+      if (name === "electron") return { app: { isPackaged: true, getVersion: () => version } };
+      if (name === "node:fs") return { existsSync: (file) => file === path.join("/resources", "app-update.yml") && hasNsisConfiguration };
+      if (name === "electron-updater") {
+        return {
+          autoUpdater: {
+            on: () => {},
+            checkForUpdates: async () => {
+              checkCount += 1;
+            },
+          },
+        };
+      }
+      if (name === "../shared/updateState") return require("../dist/shared/updateState.js");
+      return require(name);
+    },
+  });
+  const options = { log: () => {}, publish: () => {}, prepareForRestart: async () => {} };
+  const msi = exports.createUpdateController(options);
+  assert.equal(msi.state().currentVersion, version);
+  assert.equal(msi.state().canInstall, false);
+  assert.equal(msi.state().message, "about.update.reason.windowsManual");
+  assert.equal((await msi.check()).status, "unsupported");
+  assert.equal(checkCount, 0, "MSI does not call the NSIS updater");
+
+  hasNsisConfiguration = true;
+  const nsis = exports.createUpdateController(options);
+  assert.equal(nsis.state().canInstall, true);
+  await nsis.check();
+  assert.equal(checkCount, 1);
 });
 
 // What a new version changes reaches the window in one shape, whichever of its

@@ -51,8 +51,7 @@ export function ResourceTableColumnsMenu({
         ref={triggerRef}
         className={`secondary-btn table-columns-trigger ${open ? "is-open" : ""}`}
         type="button"
-        title={label}
-        data-tooltip={label}
+        data-tooltip={open ? undefined : label}
         aria-label={label}
         aria-expanded={open}
         onClick={toggle}
@@ -68,27 +67,27 @@ export function ResourceTableColumnsMenu({
                   {resetLabel}
                 </button>
               </div>
-              {/* How the table uses the width of the window: as wide as its
-                  columns, or stretched across it. */}
-              <div className="table-columns-layout">
-                <label>
-                  <input type="checkbox" checked={fillWidth} onChange={(event) => onFillWidthChange(event.target.checked)} />
-                  <span>{fillWidthLabel}</span>
-                </label>
-                <button type="button" onClick={onFit} title={fitHint}>
-                  {fitLabel}
-                </button>
-              </div>
-              <div className="table-columns-options">
-                {orderedColumns.map((column) => {
-                  const checked = !hidden.has(column.key);
-                  return (
-                    <label key={column.key}>
-                      <input type="checkbox" checked={checked} disabled={checked && visibleCount <= 1} onChange={() => onToggle(column)} />
-                      <span>{column.label}</span>
-                    </label>
-                  );
-                })}
+              <div className="table-columns-content">
+                <div className="table-columns-layout">
+                  <label>
+                    <input type="checkbox" checked={fillWidth} onChange={(event) => onFillWidthChange(event.target.checked)} />
+                    <span>{fillWidthLabel}</span>
+                  </label>
+                  <button type="button" onClick={onFit} title={fitHint}>
+                    {fitLabel}
+                  </button>
+                </div>
+                <div className="table-columns-options">
+                  {orderedColumns.map((column) => {
+                    const checked = !hidden.has(column.key);
+                    return (
+                      <label key={column.key}>
+                        <input type="checkbox" checked={checked} disabled={checked && visibleCount <= 1} onChange={() => onToggle(column)} />
+                        <span>{column.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
             </div>,
             document.body,

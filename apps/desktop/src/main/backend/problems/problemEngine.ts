@@ -242,9 +242,11 @@ export function buildProblemRows(
     // Job, not two warnings.
     if (phase === "Succeeded" || phase === "Completed") continue;
     if (pod.containerProblems) {
-      const message = text(pod.containerProblems);
-      const category = classifyProblem("Pod", "Container problem", message);
-      results.push(problemRow(`pod-containers-${uid}`, severityForCategory(category, "Warning"), "Pod", "pods", pod.namespace, pod.name, "Container problem", message, pod.createdAt, { category }));
+      const oomKillDetails = text(pod.oomKillProblemDetails);
+      const reason = oomKillDetails ? "OOMKilled" : "Container problem";
+      const category = classifyProblem("Pod", reason, text(pod.containerProblems));
+      const message = oomKillDetails || text(pod.containerProblems);
+      results.push(problemRow(`pod-containers-${uid}`, severityForCategory(category, "Warning"), "Pod", "pods", pod.namespace, pod.name, reason, message, pod.createdAt, { category }));
     }
     if (pod.conditions) {
       const message = text(pod.conditions);

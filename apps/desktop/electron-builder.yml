@@ -63,6 +63,13 @@ nsis:
 portable:
   artifactName: ${productName}-Portable-${version}-${arch}.${ext}
 
+# Packaged separately by dist:win:msi so its app payload does not carry the
+# NSIS update configuration written when both installers share a target run.
+msi:
+  artifactName: ${productName}-Setup-${version}-${arch}.${ext}
+  perMachine: true
+  runAfterFinish: false
+
 mac:
   icon: assets/icon.icns
   category: public.app-category.developer-tools

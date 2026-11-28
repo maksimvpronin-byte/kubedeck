@@ -10,9 +10,9 @@ set BUILD_EXIT_CODE=%ERRORLEVEL%
 
 echo.
 if "%BUILD_EXIT_CODE%"=="0" (
-  echo KubeDeck portable build completed successfully.
+  echo KubeDeck Windows packaging completed successfully.
 ) else (
-  echo KubeDeck portable build failed with exit code %BUILD_EXIT_CODE%.
+  echo KubeDeck Windows packaging failed with exit code %BUILD_EXIT_CODE%.
 )
 
 pause

@@ -183,6 +183,59 @@ test("a column header sorts, and clicking it again reverses", () => {
   }
 });
 
+test("opening a pod keeps the restart count, sort direction, and order in the compact table", (t) => {
+  let resizeTable;
+  const ResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+    }
+    observe(element) {
+      if (element.classList.contains("resource-table-panel")) {
+        resizeTable = (width) => this.callback([{ contentRect: { width } }]);
+      }
+    }
+    disconnect() {}
+  };
+  t.after(() => {
+    globalThis.ResizeObserver = ResizeObserver;
+  });
+
+  const rows = [
+    { ...pod("api"), restarts: 2 },
+    { ...pod("cache"), restarts: 10, oomKillDetails: "cache: last termination OOMKilled · exit 137" },
+    { ...pod("worker"), restarts: 3 },
+  ];
+  const opened = [];
+  const view = mount(
+    table({
+      columns: [...COLUMNS, { key: "restarts", label: "Restarts" }],
+      rows,
+      onOpen: (row) => {
+        opened.push(row.name);
+        resizeTable(500);
+      },
+    }),
+  );
+  t.after(() => view.unmount());
+  React.act(() => resizeTable(1200));
+  const restartHeader = () => view.all("thead th button.table-sort-button").find((button) => button.textContent.includes("Restarts"));
+  view.click(restartHeader());
+  view.click(restartHeader());
+  assert.deepEqual(view.rowNames(), ["cache", "worker", "api"]);
+
+  view.click(view.rows()[0]);
+  assert.deepEqual(opened, ["cache"]);
+  assert.equal(restartHeader()?.closest("th").getAttribute("aria-sort"), "descending");
+  assert.deepEqual(view.rowNames(), ["cache", "worker", "api"]);
+  assert.equal(view.first(".restart-failure-reason").closest("td").textContent, "10 · OOMKilled");
+
+  React.act(() => resizeTable(1200));
+  assert.equal(restartHeader().closest("th").getAttribute("aria-sort"), "descending");
+  view.type(view.first(".table-filter input"), "OOMKilled");
+  assert.deepEqual(view.rowNames(), ["cache"]);
+});
+
 test("an empty list says so, and says something else once a filter is to blame", () => {
   const view = mount(table({ rows: [] }));
   try {
@@ -442,10 +495,15 @@ test("a table is as wide as its columns until it is told to fill the window, per
   const view = mount(table({ stateKey: "fill-pods" }));
   try {
     assert.ok(!view.first("table.resource-table").classList.contains("is-fill"), "compact by default, whatever the monitor");
-    view.click(view.first(".table-columns-trigger"));
+    const trigger = view.first(".table-columns-trigger");
+    assert.equal(trigger.getAttribute("data-tooltip"), "Columns");
+    view.click(trigger);
+    assert.equal(trigger.hasAttribute("data-tooltip"), false, "the tooltip must not cover the open menu");
     const fill = [...window.document.querySelectorAll(".table-columns-layout input")][0];
     view.toggle(fill);
     assert.ok(view.first("table.resource-table").classList.contains("is-fill"));
+    view.click(trigger);
+    assert.equal(trigger.getAttribute("data-tooltip"), "Columns");
 
     view.update(table({ stateKey: "fill-nodes" }));
     assert.ok(!view.first("table.resource-table").classList.contains("is-fill"), "another tab keeps its own choice");

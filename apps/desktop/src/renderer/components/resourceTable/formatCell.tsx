@@ -20,6 +20,22 @@ export function formatCell(row: ResourceRow, key: string, onFilter?: (query: str
       </span>
     );
   }
+  if (key === "restarts" && typeof row.oomKillDetails === "string" && row.oomKillDetails) {
+    return (
+      <span title={row.oomKillDetails} tabIndex={0}>
+        {String(row.restarts ?? "")}
+        <span aria-hidden="true"> · </span>
+        <span className="restart-failure-reason">OOMKilled</span>
+      </span>
+    );
+  }
+  if (key === "reason" && row.reason === "OOMKilled" && typeof row.message === "string") {
+    return (
+      <span className="restart-failure-reason" title={row.message} tabIndex={0}>
+        {row.reason}
+      </span>
+    );
+  }
   if (key === "containers") return renderContainerStatus(row);
   if (key === "nodeResources") return <NodeResourceUsage row={row} />;
   if (key === "namespaceResources") return <NamespaceResourceUsage row={row} />;

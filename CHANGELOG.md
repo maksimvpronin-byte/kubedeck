@@ -1,3 +1,9 @@
+## 2.33.1 - Pod restart sorting and Windows MSI
+
+- **Pods.** Restart sorting keeps its direction and order when the pod drawer opens. When Kubernetes reports `OOMKilled`, the cause appears next to the restart count and in the Problems table.
+- **Columns.** The width controls and the column list stay in order and scroll in a short menu.
+- **Windows.** The x64 build produces a native MSI for all users alongside the EXE installer and portable build. Update MSI installations with the newer MSI from Releases.
+
 ## 2.33.0 - Namespace exclusions and log search with context
 
 - **Namespaces.** In All namespaces, exclude or restore individual namespaces

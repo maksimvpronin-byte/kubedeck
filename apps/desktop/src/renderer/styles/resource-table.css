@@ -76,6 +76,10 @@
   color: var(--muted-strong);
 }
 
+.restart-failure-reason {
+  color: var(--danger-text);
+}
+
 .node-resource-usage {
   display: grid;
   gap: 2px;
@@ -367,11 +371,14 @@
   font-size: 12px;
 }
 
+.table-columns-content {
+  min-height: 0;
+  overflow: auto;
+}
+
 .table-columns-options {
   display: grid;
   gap: 2px;
-  min-height: 0;
-  overflow: auto;
   padding: 6px;
 }
 
@@ -611,6 +618,7 @@
 
 .resource-table-header .resource-table-actions button.secondary-btn,
 .resource-table-header .resource-table-actions button.danger-btn,
+.table-columns-layout button,
 .table-columns-popover-header button {
   display: inline-flex;
   align-items: center;
@@ -638,6 +646,7 @@
 }
 
 .resource-table-header .resource-table-actions button.secondary-btn:hover:not(:disabled),
+.table-columns-layout button:hover,
 .table-columns-popover-header button:hover:not(:disabled) {
   border-color: var(--kd-table-action-border-hover);
   background: var(--kd-table-action-bg-hover);
@@ -887,7 +896,12 @@
 
 .table-columns-layout button {
   justify-self: start;
+  height: auto;
+  min-height: 32px;
+  padding-block: 4px;
   font-size: 12px;
+  line-height: 1.25;
+  white-space: normal;
 }
 
 .resource-table th {

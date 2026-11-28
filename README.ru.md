@@ -1,4 +1,4 @@
-# KubeDeck 2.33.0
+# KubeDeck 2.33.1
 
 [English](./README.md) | [Русский](./README.ru.md)
 
@@ -95,17 +95,15 @@ brew install node@22 kubectl
 
 Собранные пакеты публикуются на
 [странице релизов](https://github.com/maksimvpronin-byte/kubedeck/releases):
-установщик и portable-исполняемый файл для Windows, DMG и ZIP для macOS Apple
+установщики EXE и MSI и portable-исполняемый файл для Windows, DMG и ZIP для macOS Apple
 Silicon, AppImage для Linux x64. Каждый пакет собирает
 `.github/workflows/release.yml` по тегу `v<версия>` теми же скриптами, что и
 ручная сборка.
 
 **About - Обновления** обращается к этой странице и показывает результат.
-Ничего не скачивается, пока об этом не попросят. Двум сборкам сообщается только
-о наличии новой версии, потому что заменить себя они не могут: portable-файлу
-для Windows, которому нечего заменять, и неподписанной сборке macOS, которую
-macOS не даст обновить на месте. Обе отправляются на страницу релизов - см.
-[docs/macos-signing.md](./docs/macos-signing.md).
+Приложение скачивает обновления по запросу. Для Windows MSI, Windows portable
+и неподписанной сборки macOS возьмите новый пакет со страницы релизов.
+Подпись описана в [инструкции для macOS](./docs/macos-signing.md).
 
 ## Быстрый старт
 
@@ -153,7 +151,7 @@ npm run verify
 | Production build | `npm run build` |
 | Проверка Node-only release | `npm run verify:node-only` |
 
-## Portable-сборка для Windows
+## Сборка пакетов для Windows
 
 ```powershell
 npm.cmd run package:win
@@ -167,16 +165,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
   -InstallNpmDeps
 ```
 
-Сборщик проверяет Node-only release contract, восстанавливает необходимые нативные компоненты, запускает полный source gate, создаёт portable-пакет и проверяет release payload.
+Сборщик проверяет Node-only release contract, подготавливает нативные модули, запускает проверки исходников и проверяет все три пакета.
 
 Результат:
 
 ```text
-apps\desktop\release\KubeDeck-Setup-2.33.0-x64.exe
-apps\desktop\release\KubeDeck-Portable-2.33.0-x64.exe
+apps\desktop\release\KubeDeck-Setup-2.33.1-x64.exe
+apps\desktop\release\KubeDeck-Setup-2.33.1-x64.msi
+apps\desktop\release\KubeDeck-Portable-2.33.1-x64.exe
 ```
 
-Установщик — это тот артефакт, который обновление может заменить на месте; portable-файлу заменять нечего, и ему предлагается страница релизов.
+MSI устанавливает KubeDeck для всех пользователей и требует прав администратора. Для обновления установите новый MSI. Установщик EXE поддерживает обновление из приложения.
 
 ## Сборка для macOS Apple Silicon
 
@@ -187,8 +186,8 @@ npm run package:mac
 Результаты:
 
 ```text
-apps/desktop/release/KubeDeck-2.33.0-arm64.dmg
-apps/desktop/release/KubeDeck-2.33.0-arm64.zip
+apps/desktop/release/KubeDeck-2.33.1-arm64.dmg
+apps/desktop/release/KubeDeck-2.33.1-arm64.zip
 ```
 
 macOS-сборка не подписана Apple Developer ID и не notarized. При первом запуске используйте Finder → Applications → Control-click по KubeDeck → Open.
@@ -202,7 +201,7 @@ npm run package:linux
 Результат:
 
 ```text
-apps/desktop/release/KubeDeck-2.33.0-x86_64.AppImage
+apps/desktop/release/KubeDeck-2.33.1-x86_64.AppImage
 ```
 
 Сборщик запускает полный source gate, пересобирает `node-pty` под Electron, создаёт AppImage и проверяет release payload. AppImage не подписан.
@@ -290,8 +289,8 @@ Linux:
 
 ## Документация
 
-- [Release notes 2.33.0](./docs/releases/RELEASE_NOTES_2.33.0.md)
-- [Regression checklist 2.33.0](./docs/releases/REGRESSION_CHECKLIST_2.33.0.md)
+- [Release notes 2.33.1](./docs/releases/RELEASE_NOTES_2.33.1.md)
+- [Regression checklist 2.33.1](./docs/releases/REGRESSION_CHECKLIST_2.33.1.md)
 - [Статус миграции на Node](./NODE_MIGRATION_PROGRESS.md)
 - [Лицензии сторонних компонентов](./docs/third-party-notices.md)
 

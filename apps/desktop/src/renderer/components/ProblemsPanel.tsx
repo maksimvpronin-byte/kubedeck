@@ -224,7 +224,7 @@ export function ProblemsPanel({
           { key: "kind", label: t("col.kind") },
           { key: "namespace", label: t("col.namespace") },
           { key: "name", label: t("col.name") },
-          { key: "reason", label: t("col.reason") },
+          { key: "reason", label: t("col.reason"), keepVisibleWhenCompact: true },
           { key: "diagnosis", label: t("problems.diagnosis") },
           { key: "nextCheck", label: t("problems.nextCheck") },
           { key: "createdAt", label: t("col.age") },

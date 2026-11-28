@@ -249,7 +249,11 @@ export function ResourceTable({
     if (fillWidth || !(viewport.width > 0)) return;
     const measure = tableTextMeasure(tableElementRef.current);
     if (!measure) return;
-    const next = textColumnWidths(renderedRows, visibleColumns, measure, (row, key) => (key === "phase" ? canonicalPhase(row) : String(row[key] ?? "")));
+    const next = textColumnWidths(renderedRows, visibleColumns, measure, (row, key) => {
+      if (key === "phase") return canonicalPhase(row);
+      if (key === "restarts" && row.oomKillDetails) return `${String(row.restarts ?? "")} · OOMKilled`;
+      return String(row[key] ?? "");
+    });
     setContentWidths((current) => (sameWidths(current, next) ? current : next));
   }, [renderedRows, visibleColumns, fillWidth, viewport.width > 0]);
   const drawnWidths = withoutEmptySpace(Object.fromEntries(visibleColumns.map((column) => [column.key, widthFor(column)])), fillWidth ? {} : contentWidths, viewport.width, 38);

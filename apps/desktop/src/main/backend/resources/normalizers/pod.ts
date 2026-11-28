@@ -209,17 +209,33 @@ export function podSummary(item: JsonObject): ResourceRow {
     containerStates.push(containerStateSummary(name, container));
   }
 
-  const containerProblems: string[] = [];
+  const containerProblems: Array<{ summary: string; oomDetails: string }> = [];
+  const oomKills: string[] = [];
   for (const container of [...activeInitStatuses, ...containerStatuses]) {
     const state = record(container.state);
     const waiting = record(state.waiting);
     const terminated = record(state.terminated);
     const reason = text(waiting.reason) || text(terminated.reason);
     const message = text(waiting.message) || text(terminated.message);
+    const name = text(container.name);
+    const currentlyTerminated = Object.keys(terminated).length > 0;
+    const lastTermination = currentlyTerminated ? terminated : record(record(container.lastState).terminated);
+    let oomDetails = "";
+    if (lastTermination.reason === "OOMKilled") {
+      const exitCode = lastTermination.exitCode;
+      const exit = typeof exitCode === "number" ? ` · exit ${exitCode}` : "";
+      const details = `${name}: ${currentlyTerminated ? "" : "last termination "}OOMKilled${exit}`;
+      oomKills.push(details);
+      if (currentlyTerminated || waiting.reason === "CrashLoopBackOff") {
+        const context = currentlyTerminated ? message : `${reason} ${message}`.trim();
+        oomDetails = context ? `${details} · ${context}` : details;
+      }
+    }
     if (reason || message) {
-      containerProblems.push(`${text(container.name)}: ${reason} ${message}`.trim());
+      containerProblems.push({ summary: `${name}: ${reason} ${message}`.trim(), oomDetails });
     }
   }
+  const oomKillProblemDetails = containerProblems.some((problem) => problem.oomDetails) ? containerProblems.map((problem) => problem.oomDetails || problem.summary).join("; ") : "";
 
   const conditionSummary: string[] = [];
   for (const condition of records(status.conditions)) {
@@ -246,7 +262,9 @@ export function podSummary(item: JsonObject): ResourceRow {
     podIp: text(status.podIP),
     reason: text(status.reason),
     statusMessage: text(status.message),
-    containerProblems: containerProblems.join("; "),
+    containerProblems: containerProblems.map((problem) => problem.summary).join("; "),
+    ...(oomKills.length ? { oomKillDetails: oomKills.join("; ") } : {}),
+    ...(oomKillProblemDetails ? { oomKillProblemDetails } : {}),
     conditions: conditionSummary.join("; "),
     containers: specContainers.map((container) => text(container.name)).filter(Boolean),
     containerStates,

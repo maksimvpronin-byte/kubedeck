@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { app, shell } from "electron";
 import { autoUpdater } from "electron-updater";
 import { releaseNotesOf, type UpdateState } from "../shared/updateState";
@@ -45,16 +47,21 @@ function macBundleIsSigned(log: (message: string) => void): boolean {
   return /Authority=Developer ID Application/.test(info) && !/adhoc/i.test(info);
 }
 
-function describeInstallability(log: (message: string) => void): { canInstall: boolean; message: string } {
-  if (!app.isPackaged) return { canInstall: false, message: "about.update.reason.development" };
+function describeInstallability(log: (message: string) => void): { canCheck: boolean; canInstall: boolean; message: string } {
+  if (!app.isPackaged) return { canCheck: false, canInstall: false, message: "about.update.reason.development" };
   // The portable build unpacks itself into a temporary directory on every run.
   // There is no installation for an update to replace, and electron-builder
   // sets this variable for exactly that build.
-  if (process.env.PORTABLE_EXECUTABLE_DIR) return { canInstall: false, message: "about.update.reason.portable" };
-  if (process.platform === "darwin" && !macBundleIsSigned(log)) {
-    return { canInstall: false, message: "about.update.reason.unsigned" };
+  if (process.env.PORTABLE_EXECUTABLE_DIR) return { canCheck: true, canInstall: false, message: "about.update.reason.portable" };
+  // electron-builder only supplies the Windows updater configuration for NSIS.
+  // A standalone MSI is serviced by Windows Installer via the next MSI.
+  if (process.platform === "win32" && !existsSync(join(process.resourcesPath, "app-update.yml"))) {
+    return { canCheck: false, canInstall: false, message: "about.update.reason.windowsManual" };
   }
-  return { canInstall: true, message: "" };
+  if (process.platform === "darwin" && !macBundleIsSigned(log)) {
+    return { canCheck: true, canInstall: false, message: "about.update.reason.unsigned" };
+  }
+  return { canCheck: true, canInstall: true, message: "" };
 }
 
 export function createUpdateController({ log, publish, prepareForRestart }: UpdateControllerOptions): UpdateController {
@@ -118,10 +125,7 @@ export function createUpdateController({ log, publish, prepareForRestart }: Upda
   });
 
   async function check() {
-    if (!app.isPackaged) {
-      // checkForUpdates in a development run fails on a missing
-      // dev-app-update.yml, which describes the tooling rather than anything
-      // the person at the keyboard did.
+    if (!installability.canCheck) {
       set({ status: "unsupported", message: installability.message });
       return state;
     }

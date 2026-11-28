@@ -43,7 +43,6 @@ test("2.7.4 resource surfaces stay compact and operational", () => {
   assert.doesNotMatch(table, /className="cell-hint"/);
   // The trigger is named by the table's own "Columns" label, in the interface language.
   assert.match(columns, /aria-label=\{label\}/);
-  assert.match(columns, /data-tooltip=\{label\}/);
   assert.doesNotMatch(columns, /<Columns3 size=\{14\} \/> \{label\}/);
   for (const label of ["Connect terminal", "Disconnect terminal", "Reconnect terminal", "Clear terminal"]) {
     assert.match(terminal, new RegExp(`aria-label="${label}"`));

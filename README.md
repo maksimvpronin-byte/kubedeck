@@ -1,4 +1,4 @@
-# KubeDeck 2.33.0
+# KubeDeck 2.33.1
 
 [English](./README.md) | [Русский](./README.ru.md)
 
@@ -95,16 +95,14 @@ brew install node@22 kubectl
 
 Packaged builds are published on the
 [releases page](https://github.com/maksimvpronin-byte/kubedeck/releases): a
-Windows installer and portable executable, a macOS Apple Silicon DMG and ZIP,
+Windows EXE installer, MSI installer and portable executable, a macOS Apple Silicon DMG and ZIP,
 and a Linux x64 AppImage. Each is built by `.github/workflows/release.yml` from
 a `v<version>` tag, by the same scripts a build by hand uses.
 
 **About - Updates** checks that page and reports what it finds. Nothing is
-downloaded until it is asked for. Two builds are told what exists and no more,
-because neither can replace itself: the Windows portable executable, which has
-no installation to replace, and an unsigned macOS build, which macOS refuses to
-update in place. Both are pointed at the release page instead - see
-[docs/macos-signing.md](./docs/macos-signing.md).
+downloaded until it is asked for. For Windows MSI, Windows portable and unsigned
+macOS builds, get the new package from the releases page.
+See [macOS signing](./docs/macos-signing.md) for the signing process.
 
 ## Getting started
 
@@ -152,7 +150,7 @@ Individual commands:
 | Production build | `npm run build` |
 | Node-only release check | `npm run verify:node-only` |
 
-## Windows portable build
+## Windows packages
 
 ```powershell
 npm.cmd run package:win
@@ -166,16 +164,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
   -InstallNpmDeps
 ```
 
-The builder verifies the Node-only release contract, repairs required native helpers, runs the complete source gate, builds the portable package, and validates the release payload.
+The builder verifies the Node-only release contract, prepares the native modules, runs the source checks, and validates the three packages.
 
 Output:
 
 ```text
-apps\desktop\release\KubeDeck-Setup-2.33.0-x64.exe
-apps\desktop\release\KubeDeck-Portable-2.33.0-x64.exe
+apps\desktop\release\KubeDeck-Setup-2.33.1-x64.exe
+apps\desktop\release\KubeDeck-Setup-2.33.1-x64.msi
+apps\desktop\release\KubeDeck-Portable-2.33.1-x64.exe
 ```
 
-The installer is the artifact an update can replace in place; the portable executable has no installation to replace and is offered the release page instead.
+The MSI installs for all users and requires administrator privileges. Update by installing the newer MSI. The EXE installer supports in-app updates.
 
 ## macOS Apple Silicon build
 
@@ -186,8 +185,8 @@ npm run package:mac
 Outputs:
 
 ```text
-apps/desktop/release/KubeDeck-2.33.0-arm64.dmg
-apps/desktop/release/KubeDeck-2.33.0-arm64.zip
+apps/desktop/release/KubeDeck-2.33.1-arm64.dmg
+apps/desktop/release/KubeDeck-2.33.1-arm64.zip
 ```
 
 The macOS package is not signed with an Apple Developer ID and is not notarized. On first launch, use Finder → Applications → Control-click KubeDeck → Open.
@@ -201,7 +200,7 @@ npm run package:linux
 Output:
 
 ```text
-apps/desktop/release/KubeDeck-2.33.0-x86_64.AppImage
+apps/desktop/release/KubeDeck-2.33.1-x86_64.AppImage
 ```
 
 The builder runs the full source gate, rebuilds `node-pty` for Electron, produces the AppImage, and validates the release payload. The AppImage is not signed.
@@ -289,8 +288,8 @@ Linux:
 
 ## Documentation
 
-- [Release notes 2.33.0](./docs/releases/RELEASE_NOTES_2.33.0.md)
-- [Regression checklist 2.33.0](./docs/releases/REGRESSION_CHECKLIST_2.33.0.md)
+- [Release notes 2.33.1](./docs/releases/RELEASE_NOTES_2.33.1.md)
+- [Regression checklist 2.33.1](./docs/releases/REGRESSION_CHECKLIST_2.33.1.md)
 - [Node migration status](./NODE_MIGRATION_PROGRESS.md)
 - [Third-party notices](./docs/third-party-notices.md)
 

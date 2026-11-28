@@ -11,6 +11,7 @@ export interface ResourceTableColumn {
   label: string;
   // Present in the columns menu, absent from the table until someone ticks it.
   defaultHidden?: boolean;
+  keepVisibleWhenCompact?: boolean;
 }
 
 export const PAGE_SIZE_OPTIONS = [50, 100, 200, 500, 1000, 2000];
@@ -25,7 +26,7 @@ export const MAX_FITTED_COLUMN_WIDTH = 480;
 // collator behind every single comparison, and sorting a table of a few
 // thousand rows is tens of thousands of comparisons on every refresh.
 const ROW_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-const COMPACT_HIDDEN_COLUMNS = new Set(["ready", "restarts", "cpuUsage", "memoryUsage", "ports", "clusterIp", "externalIp", "labels", "conditions", "reason", "statusMessage", "containerProblems"]);
+const COMPACT_HIDDEN_COLUMNS = new Set(["ready", "cpuUsage", "memoryUsage", "ports", "clusterIp", "externalIp", "labels", "conditions", "reason", "statusMessage", "containerProblems"]);
 const NARROW_HIDDEN_COLUMNS = new Set(["node", "storageClass", "accessModes", "capacity"]);
 
 export function rowKey(row: ResourceRow) {
@@ -113,6 +114,7 @@ function compactColumnWidth(key: string, narrow: boolean) {
     namespace: narrow ? 94 : 104,
     name: narrow ? 150 : 168,
     phase: 96,
+    restarts: 132,
     createdAt: 96,
     node: 116,
     message: narrow ? 180 : 220,
@@ -127,6 +129,7 @@ function defaultColumnWidth(key: string) {
     namespace: 120,
     name: 180,
     containers: 132,
+    restarts: 132,
     message: 260,
     labels: 180,
     createdAt: 110,
@@ -209,9 +212,10 @@ export function useResourceTableState(rows: ResourceRow[], columns: ResourceTabl
     if (!compact) return userVisibleColumns;
     const hidden = new Set(COMPACT_HIDDEN_COLUMNS);
     if (narrow) NARROW_HIDDEN_COLUMNS.forEach((key) => hidden.add(key));
-    const filtered = userVisibleColumns.filter((column) => !hidden.has(column.key));
+    // A drawer can temporarily narrow the table. Keep its active sort visible.
+    const filtered = userVisibleColumns.filter((column) => column.keepVisibleWhenCompact || !hidden.has(column.key) || sortKeyBelongsToColumn(column.key, sortKey));
     return filtered.length >= Math.min(3, userVisibleColumns.length) ? filtered : userVisibleColumns;
-  }, [userVisibleColumns, compact, narrow]);
+  }, [userVisibleColumns, compact, narrow, sortKey]);
 
   useEffect(() => {
     // A usage column sorts on one of its metrics, which is not a column key of
@@ -252,13 +256,15 @@ export function useResourceTableState(rows: ResourceRow[], columns: ResourceTabl
             String(
               column.key === "phase"
                 ? canonicalPhase(row)
-                : column.key === "labelsText"
-                  ? `${String(row.labelsText ?? "")} ${String(row.nodeLabelsSearch ?? "")}`
-                  : column.key === "nodeAnnotations"
-                    ? String(row.nodeAnnotationsSearch ?? "")
-                    : column.key === "status"
-                      ? `${String(row.status ?? "")} ${String(row.workloadConditionsText ?? "")} ${String(row.nodeConditionsText ?? "")}`
-                      : (row[column.key] ?? ""),
+                : column.key === "restarts"
+                  ? `${String(row.restarts ?? "")} ${String(row.oomKillDetails ?? "")}`
+                  : column.key === "labelsText"
+                    ? `${String(row.labelsText ?? "")} ${String(row.nodeLabelsSearch ?? "")}`
+                    : column.key === "nodeAnnotations"
+                      ? String(row.nodeAnnotationsSearch ?? "")
+                      : column.key === "status"
+                        ? `${String(row.status ?? "")} ${String(row.workloadConditionsText ?? "")} ${String(row.nodeConditionsText ?? "")}`
+                        : (row[column.key] ?? ""),
             )
               .toLowerCase()
               .includes(lower),

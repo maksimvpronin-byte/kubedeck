@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const { buildProblemRows, classifyProblem, summarizeProblems } = require("../dist/main/backend/problems/problemEngine.js");
+const { podSummary } = require("../dist/main/backend/resources/normalizers/pod.js");
 const { buildProblemsResponse, handleProblemsRequest, matchProblemsRoute } = require("../dist/main/backend/routes/problems.js");
 const { ClusterNotFoundError } = require("../dist/main/backend/config/configStore.js");
 const { KubectlError } = require("../dist/main/backend/kubectl/errors.js");
@@ -253,6 +254,44 @@ test("problems engine preserves categories, severity, targets, and summary", () 
     nodes: 1,
     persistentvolumeclaims: 1,
   });
+});
+
+test("pod restart diagnostics report OOMKilled only for a confirmed termination", () => {
+  const waiting = { waiting: { reason: "CrashLoopBackOff", message: "back-off restarting failed container" } };
+  const oom = { terminated: { reason: "OOMKilled", exitCode: 137 } };
+  const error = { terminated: { reason: "Error", exitCode: 137 } };
+  const pod = (name, ...containerStatuses) =>
+    podSummary({
+      metadata: { uid: name, name, namespace: "default" },
+      status: { phase: "Running", containerStatuses },
+    });
+  const pods = [
+    pod("oom-now", { name: "api", state: oom }),
+    pod("oom-loop", { name: "api", state: waiting, lastState: oom, restartCount: 10 }),
+    pod("newer-error", { name: "api", state: error, lastState: oom, restartCount: 2 }),
+    pod("recovered", { name: "api", state: { running: {} }, lastState: oom, ready: true, restartCount: 1 }),
+    pod("mixed", { name: "api", state: waiting, lastState: error }, { name: "sidecar", state: { running: {} }, lastState: oom, ready: true, restartCount: 1 }),
+  ];
+
+  assert.equal(pods[0].oomKillDetails, "api: OOMKilled · exit 137");
+  assert.equal(pods[1].restarts, 10);
+  assert.equal(pods[1].oomKillDetails, "api: last termination OOMKilled · exit 137");
+  assert.equal(pods[2].oomKillDetails, undefined, "exit 137 and a stale OOM do not make a new Error an OOM");
+  assert.equal(pods[3].oomKillDetails, "api: last termination OOMKilled · exit 137");
+  assert.equal(pods[4].oomKillDetails, "sidecar: last termination OOMKilled · exit 137");
+
+  const problems = new Map(
+    buildProblemRows(pods, [], [], [], [], 3)
+      .filter((row) => row.uid.startsWith("pod-containers-"))
+      .map((row) => [row.name, row]),
+  );
+  assert.equal(problems.get("oom-now").reason, "OOMKilled");
+  assert.equal(problems.get("oom-loop").reason, "OOMKilled");
+  assert.equal(problems.get("oom-loop").category, "crashLoop");
+  assert.match(problems.get("oom-loop").message, /OOMKilled · exit 137 · CrashLoopBackOff/);
+  assert.equal(problems.get("newer-error").reason, "Container problem");
+  assert.equal(problems.has("recovered"), false);
+  assert.equal(problems.get("mixed").reason, "Container problem", "the sidecar's previous OOM does not explain the api crash");
 });
 
 test("a finished Job pod and a cordoned Ready node are not problems", () => {
