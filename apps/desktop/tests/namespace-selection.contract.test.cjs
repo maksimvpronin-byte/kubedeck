@@ -156,20 +156,6 @@ test("namespace selections are isolated and reconciled per cluster", () => {
   assert.deepEqual(model.reconcileClusterNamespaceSelection(["_cluster"], ["default"]), ["all"]);
 });
 
-// grep contract: asserts on source text, not behaviour.
-// Stays one, and here is why. The refresh itself - that a poll for another
-// cluster publishes nothing, that a `_cluster` scope's hidden selection survives
-// a background poll, that an empty answer never widens a chosen scope - is now
-// driven in namespace-refresh-dom.contract.test.cjs. What is left belongs to
-// useResourceNavigation, which decides whether opening a resource from Search or
-// Related should narrow the scope at all; that runs inside the shell.
-test("opening a resource keeps a scope that already covers it", () => {
-  const navigation = fs.readFileSync(path.join(rendererRoot, "hooks/useResourceNavigation.ts"), "utf8");
-  assert.match(navigation, /const needsNarrowerScope = /);
-  assert.match(navigation, /!namespaceInScope\(activeSelection, target\.namespace\)/);
-  assert.match(navigation, /if \(target\.clusterScoped \|\| lookupCoversSelection\) setRows\(/);
-});
-
 test("an exclusion scope reads all namespaces once and filters every refresh", async () => {
   const { loadNamespaceResourceBatches, namespaceInScope, resourceScopeKey } = loadTypeScript("utils/kubeResources.ts");
   const requested = [];

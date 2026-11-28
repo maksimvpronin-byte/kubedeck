@@ -196,18 +196,6 @@ test("watch events are coalesced with a floor and a ceiling, so a busy cluster n
   assert.equal(busy.pending(), 0);
 });
 
-// grep contract: asserts on source text, not behaviour.
-// Stays one, and here is why. What it guards is that unmounting one viewer does
-// not stop a watch another viewer is still using - a negative about a process
-// in the main process, observed from a renderer that has already gone. There is
-// no rendered state at either end to assert on.
-test("resource watch lifecycle does not stop a shared backend watch", () => {
-  const source = fs.readFileSync(path.join(rendererRoot, "hooks/useResourceWatch.ts"), "utf8");
-  assert.match(source, /\.startWatch\(clusterId, resource, watchNamespace\)/);
-  assert.doesNotMatch(source, /\.stopWatch\(/);
-  assert.doesNotMatch(source, /autoStartedWatchId/);
-});
-
 test("resource scope key identifies cluster, resource and namespace selection", () => {
   const model = loadTypeScript("utils/kubeResources.ts");
   const scope = (clusterId, resource, namespaces) => [clusterId, resource, namespaces].join("\u0000");

@@ -33,26 +33,18 @@ test("bulk action helpers preserve identity, scope summary, and terminating stat
 });
 
 // grep contract: asserts on source text, not behaviour.
-// Stays one, and here is why. It is an absence: no toast, no banner, no modal
-// after an action that worked. Silence has nothing to render, so a rendered
-// test can only ever confirm that the particular surfaces it thought to look
-// for are missing - which is what reading the source already does, more
-// completely.
-test("bulk delete and successful node actions stay silent", () => {
-  const actions = fs.readFileSync(path.join(rendererRoot, "hooks/useBulkResourceActions.ts"), "utf8");
+// Stays one, and here is why. The success path - no error, one bulk request,
+// the cluster the confirmation was raised on - is driven in
+// bulk-actions-dom.contract.test.cjs. What is left is an absence: copy and
+// styles for a result toast that must not exist, which a rendered screen can
+// only fail to find.
+test("a successful bulk action has no result toast to show", () => {
   const app = fs.readFileSync(path.join(rendererRoot, "App.tsx"), "utf8");
   const modal = fs.readFileSync(path.join(rendererRoot, "components/BulkActionModals.tsx"), "utf8");
   const drawerStyles = fs.readFileSync(path.join(rendererRoot, "styles/drawer.css"), "utf8");
   const layoutStyles = fs.readFileSync(path.join(rendererRoot, "styles/layout.css"), "utf8");
   const locales = ["locales/en.json", "locales/ru.json"].map((relativePath) => fs.readFileSync(path.join(rendererRoot, relativePath), "utf8"));
-  const bulkFlow = actions.slice(actions.indexOf("const confirmBulkDelete"), actions.indexOf("const requestNodeAction"));
 
-  assert.doesNotMatch(bulkFlow, /setNodeActionMessage/);
-  assert.doesNotMatch(bulkFlow, /bulkDelete\.(?:requested|completed)/);
-  assert.doesNotMatch(bulkFlow, /if \(deletedRows\.length\)/);
-  assert.match(bulkFlow, /await reloadResources\(target\.clusterId, target\.resource, selectedNamespaces\)/);
-  assert.match(bulkFlow, /setError\(error\)/);
-  assert.doesNotMatch(actions, /nodeActionMessage/);
   assert.doesNotMatch(app, /bulkActions\.nodeActionMessage/);
   assert.doesNotMatch(app, /bulkActions\.(?:message|clearMessage)/);
   assert.match(modal, /bulk-delete-modal/);
@@ -62,26 +54,6 @@ test("bulk delete and successful node actions stay silent", () => {
   for (const locale of locales) {
     assert.doesNotMatch(locale, /bulkDelete\.(?:requested|completed|completedAt|resultTitle|copyResult|failureDetails|failedMessage|total)/);
   }
-});
-
-// grep contract: asserts on source text, not behaviour.
-// Stays one, and here is why. The guarantee is that a confirmation raised on
-// one cluster cannot be answered against another - so the interesting case is a
-// cluster switch between raising and confirming, which happens through the
-// application shell rather than inside this hook. Driving it would mean
-// standing up the shell; what is left here is that every target carries its own
-// clusterId and that every call reads it back off the target.
-test("bulk confirmations remain bound to their source cluster", () => {
-  const actions = fs.readFileSync(path.join(rendererRoot, "hooks/useBulkResourceActions.ts"), "utf8");
-  assert.match(actions, /interface BulkDeleteTarget \{\s*clusterId: string;/);
-  assert.match(actions, /interface NodeActionConfirmation \{\s*clusterId: string;/);
-  assert.match(actions, /setBulkDelete\(\{ clusterId: activeCluster\.id, resource, rows \}\)/);
-  assert.match(actions, /api\.bulkResourceAction\(\s*target\.clusterId,\s*target\.resource/);
-  assert.match(actions, /api\.bulkResourceAction\(\s*target\.clusterId,\s*"nodes"/);
-  assert.doesNotMatch(actions, /api\.resourceAction\(/);
-  assert.match(actions, /reloadResources\(target\.clusterId, "nodes"/);
-  assert.match(actions, /nodePreviewRequestRef\.current !== requestId/);
-  assert.match(actions, /}, \[activeCluster\?\.id\]\)/);
 });
 
 test("bulk partial failures preserve counts and command preview without leaking Secret data", () => {

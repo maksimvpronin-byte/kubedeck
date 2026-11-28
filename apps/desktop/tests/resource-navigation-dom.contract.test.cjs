@@ -1,0 +1,166 @@
+// Opening a resource from Search, Events or Related, driven through the hook.
+//
+// The selector narrows only when the scope on screen cannot show the target.
+// Narrowing on every jump used to replace "All namespaces" with the target's
+// namespace and then remember that. The contract this replaces matched the
+// formula in the source, which still passed if that formula was never reached.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { loadComponent, mount, React } = require("./helpers/dom.cjs");
+
+const { useResourceNavigation } = loadComponent("hooks/useResourceNavigation.ts", {
+  "../api": { ApiError: class ApiError extends Error {} },
+});
+
+const PODS = { name: "pods", shortNames: "po", apiGroup: "", namespaced: true, kind: "Pod", verbs: "list" };
+const NODES = { name: "nodes", shortNames: "no", apiGroup: "", namespaced: false, kind: "Node", verbs: "list" };
+
+function pod(name, namespace = "default") {
+  return { uid: `uid-${namespace}-${name}`, name, namespace, resource: "pods" };
+}
+
+async function navigator(t, options = {}) {
+  const selection = [];
+  const rowWrites = [];
+  const requests = [];
+  const gates = [];
+  const state = {
+    selectedNamespaces: options.selectedNamespaces ?? ["all"],
+    rememberedNamespaces: options.rememberedNamespaces ?? [],
+    namespace: options.namespace ?? "all",
+  };
+  const api = {
+    resources(clusterId, resource, namespace) {
+      requests.push({ clusterId, resource, namespace });
+      if (options.hang) return new Promise((resolve) => gates.push(resolve));
+      return Promise.resolve({ items: options.items ?? [pod("api")] });
+    },
+  };
+  let hook;
+  function Harness() {
+    hook = useResourceNavigation({
+      api,
+      activeCluster: { id: "cluster-a" },
+      resourceTab: "pods",
+      selectedTarget: null,
+      namespace: state.namespace,
+      selectedNamespaces: state.selectedNamespaces,
+      rememberedNamespaces: state.rememberedNamespaces,
+      resourceDefinitions: [PODS, NODES],
+      rows: {},
+      setRows: (updater) => {
+        rowWrites.push(updater({ pods: [], nodes: [] }));
+      },
+      setSelectedTarget: () => undefined,
+      setResourceTab: () => undefined,
+      setSection: () => undefined,
+      setExpandedSections: () => undefined,
+      setNamespaceSelection: (next) => {
+        selection.push(next);
+      },
+      setError: () => undefined,
+    });
+    return null;
+  }
+  let view;
+  await React.act(async () => {
+    view = mount(React.createElement(Harness));
+  });
+  t.after(() => view.unmount());
+  return {
+    selection,
+    rowWrites,
+    requests,
+    gates,
+    open: async (locator) => {
+      await React.act(async () => {
+        await hook.openResourceLocator(locator);
+      });
+    },
+    // Starts the navigation and returns it still waiting on the list, so a
+    // second navigation can overtake the first.
+    start(locator) {
+      let pending;
+      React.act(() => {
+        pending = hook.openResourceLocator(locator);
+      });
+      return pending;
+    },
+  };
+}
+
+test("a scope that already shows the resource is left as it is", async (t) => {
+  const nav = await navigator(t);
+  await nav.open(pod("api"));
+  assert.deepEqual(nav.selection, []);
+  assert.equal(nav.requests[0].namespace, "all");
+  assert.equal(nav.rowWrites.length, 1);
+  assert.equal(nav.rowWrites[0].pods[0].name, "api");
+});
+
+test("a scope that cannot show the resource narrows to its namespace", async (t) => {
+  const nav = await navigator(t, { selectedNamespaces: ["tools"], namespace: "tools" });
+  await nav.open(pod("api"));
+  assert.deepEqual(nav.selection, [["default"]]);
+  assert.equal(nav.requests[0].namespace, "default");
+  assert.equal(nav.rowWrites.length, 1);
+});
+
+test("one namespace of a wider selection is not the new selection", async (t) => {
+  const nav = await navigator(t, { selectedNamespaces: ["tools", "default"], namespace: "tools,default" });
+  await nav.open(pod("api"));
+  assert.deepEqual(nav.selection, []);
+  assert.equal(nav.requests[0].namespace, "default");
+  assert.equal(nav.rowWrites.length, 0, "a lookup of one namespace must not replace a table showing several");
+});
+
+test("an exclusion that still covers the resource is kept, and its lookup does not replace the table", async (t) => {
+  const nav = await navigator(t, { selectedNamespaces: ["!kube-system"], namespace: "!kube-system" });
+  await nav.open(pod("api"));
+  assert.deepEqual(nav.selection, []);
+  assert.equal(nav.requests[0].namespace, "default");
+  assert.equal(nav.rowWrites.length, 0);
+});
+
+test("leaving a cluster-scoped view restores the remembered scope when it covers the resource", async (t) => {
+  const nav = await navigator(t, { selectedNamespaces: ["_cluster"], rememberedNamespaces: ["all"], namespace: "_cluster" });
+  await nav.open(pod("api"));
+  assert.deepEqual(nav.selection, [["all"]]);
+  assert.equal(nav.requests[0].namespace, "all");
+  assert.equal(nav.rowWrites.length, 1);
+});
+
+test("leaving a cluster-scoped view narrows a remembered scope that misses the resource", async (t) => {
+  const nav = await navigator(t, { selectedNamespaces: ["_cluster"], rememberedNamespaces: ["tools"], namespace: "_cluster" });
+  await nav.open(pod("api"));
+  assert.deepEqual(nav.selection, [["default"]]);
+  assert.equal(nav.requests[0].namespace, "default");
+});
+
+test("opening a cluster-scoped resource switches the selector to the cluster", async (t) => {
+  const node = { uid: "node-1", name: "node-1", namespace: "", resource: "nodes" };
+  const nav = await navigator(t, { items: [node] });
+  await nav.open(node);
+  assert.deepEqual(nav.selection, ["_cluster"]);
+  assert.deepEqual(nav.requests[0], { clusterId: "cluster-a", resource: "nodes", namespace: "_cluster" });
+  assert.equal(nav.rowWrites.length, 1);
+  assert.equal(nav.rowWrites[0].nodes[0].name, "node-1");
+});
+
+test("a list from an earlier navigation cannot replace the table", async (t) => {
+  const nav = await navigator(t, { hang: true });
+  const first = nav.start(pod("first"));
+  const second = nav.start(pod("second"));
+  assert.equal(nav.gates.length, 2);
+  await React.act(async () => {
+    nav.gates[0]({ items: [pod("first")] });
+    await first;
+  });
+  assert.equal(nav.rowWrites.length, 0, "the overtaken list must not land");
+  await React.act(async () => {
+    nav.gates[1]({ items: [pod("second")] });
+    await second;
+  });
+  assert.equal(nav.rowWrites.length, 1);
+  assert.equal(nav.rowWrites[0].pods[0].name, "second");
+});

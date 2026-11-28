@@ -76,40 +76,13 @@ test("recorded usage patches only the usage fields and keeps unchanged rows iden
 });
 
 // grep contract: asserts on source text, not behaviour.
-// Stays one, and here is why. What the refresh produces - a row patched with a
-// recorded sample, and the same array back when nothing moved - is checked by
-// calling applyPodUsage a few tests above. What is left is an absence and a
-// dependency list: that the effect does not reload the pod list, and that it
-// leaves a disconnected cluster alone. A list that is never fetched leaves no
-// trace to assert on, and the effect lives in a hook wired to the whole shell.
-test("the pods table refreshes usage from recorded samples rather than reloading the list", () => {
-  const app = fs.readFileSync(path.join(rendererRoot, "hooks/usePodUsageRefresh.ts"), "utf8");
-  // A table driven by watch events is not reloaded while the pods do not
-  // change, so its usage column froze at whatever the last list load caught.
-  assert.match(app, /const POD_USAGE_REFRESH_MS = 15_000;/);
-  assert.match(app, /api\.podUsage\(activeCluster\.id/);
-  assert.match(app, /applyPodUsage\(rows, response\.items\)/);
-  // Reloading the list would mean another `kubectl get pods` every tick, which
-  // is what moving from polling to watch was avoiding.
-  const effectStart = app.indexOf("A pods table driven by watch events");
-  const effectEnd = app.indexOf("}, [api, activeCluster?.id, resourceTab, selectedNamespaces, connectedClusterIds, podRowsLoaded]);");
-  assert.ok(effectStart >= 0 && effectEnd > effectStart, "the usage refresh effect must still be recognisable");
-  const effect = app.slice(effectStart, effectEnd);
-  assert.doesNotMatch(effect, /loadResources/);
-  assert.match(effect, /return next === rows \? current :/, "an unchanged refresh must not replace the rows");
-
-  // A disconnected cluster has nothing recorded to read, and polling it would
-  // undo half of what disconnecting is for.
-  assert.match(effect, /connectedClusterIds\.includes\(activeCluster\.id\)/);
-
-  // A pod list no longer waits for a slow `kubectl top`, so on a cluster opened
-  // a moment ago it can arrive before the sampler's first reading. The usage is
-  // read again when the rows arrive and once more shortly after, not only at
-  // the next 15 s tick.
-  assert.match(effect, /const followUp = podRowsLoaded \? window\.setTimeout\(\(\) => void refresh\(\), FIRST_ROWS_FOLLOW_UP_MS\) : undefined;/);
-  assert.match(effect, /window\.clearTimeout\(followUp\);/);
-  const appSource = fs.readFileSync(path.join(rendererRoot, "App.tsx"), "utf8");
-  assert.match(appSource, /podRowsLoaded: \(rows\[resourceTab\]\?\.length \?\? 0\) > 0/);
+// Stays one, and here is why. What the refresh fetches, what it refuses to
+// fetch, a disconnected cluster and a late answer are driven in
+// pod-usage-refresh-dom.contract.test.cjs. What is left is the expression the
+// shell passes for "the pod rows have arrived", which is not inside the hook.
+test("the shell tells the usage refresh whether the pod rows have arrived", () => {
+  const app = fs.readFileSync(path.join(rendererRoot, "App.tsx"), "utf8");
+  assert.match(app, /podRowsLoaded: \(rows\[resourceTab\]\?\.length \?\? 0\) > 0/);
 });
 
 // A clock that only moves when a test moves it, so the alignment can be watched

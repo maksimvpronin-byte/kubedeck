@@ -40,9 +40,13 @@ function watchHarness() {
   FakeSocket.instances = [];
 
   const starts = [];
+  const stops = [];
   const refreshes = [];
   const api = {
     startWatch: (...args) => new Promise((resolve, reject) => starts.push({ args, resolve, reject })),
+    stopWatch: (...args) => {
+      stops.push(args);
+    },
     resourceWatchEventsUrl: (clusterId, resource, namespace) => `ws://gateway/${clusterId}/${resource}?namespace=${namespace}`,
     parseResourceWatchEvent: (raw) => JSON.parse(raw),
   };
@@ -54,8 +58,15 @@ function watchHarness() {
     return null;
   }
   const view = mount(React.createElement(Probe));
+  let unmounted = false;
+  function unmount() {
+    if (unmounted) return;
+    unmounted = true;
+    view.unmount();
+  }
   return {
     starts,
+    stops,
     refreshes,
     get healthy() {
       return healthy;
@@ -72,8 +83,9 @@ function watchHarness() {
     advance(ms) {
       React.act(() => clock.advance(ms));
     },
+    unmount,
     close() {
-      view.unmount();
+      unmount();
       domWindow.setTimeout = saved.setTimeout;
       domWindow.clearTimeout = saved.clearTimeout;
       Date.now = saved.now;
@@ -186,6 +198,25 @@ test("a start reply with a stopped process is retried instead of trusted", async
     assert.equal(h.healthy, false);
     h.advance(WATCH_RESTART_DELAYS_MS[0]);
     assert.equal(h.starts.length, 2);
+  } finally {
+    h.close();
+  }
+});
+
+test("leaving the table closes its socket and does not stop the shared backend watch", async () => {
+  const h = watchHarness();
+  try {
+    await h.settle(() => h.starts[0].resolve({ id: "watch-1", status: "running" }));
+    h.act(() => h.socket.open());
+    await h.settle(() => h.starts[1].resolve({ id: "watch-1", alreadyRunning: true, status: "running" }));
+    const socket = h.socket;
+    const started = h.starts.length;
+    h.unmount();
+    assert.equal(socket.readyState, 3);
+    assert.equal(h.stops.length, 0, "the gateway shares one watch per scope, so a viewer leaving must not stop it");
+    h.advance(60_000);
+    assert.equal(h.starts.length, started, "a closed viewer must not start the watch again either");
+    assert.equal(h.stops.length, 0);
   } finally {
     h.close();
   }

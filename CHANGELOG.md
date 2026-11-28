@@ -1,3 +1,8 @@
+## 2.33.2 - Resource workflow test coverage
+
+- Added behavior tests for bulk actions across cluster switches, namespace
+  scope during resource navigation, pod usage refresh and watch cleanup.
+
 ## 2.33.1 - Pod restart sorting and Windows MSI
 
 - **Pods.** Restart sorting keeps its direction and order when the pod drawer opens. When Kubernetes reports `OOMKilled`, the cause appears next to the restart count and in the Problems table.
