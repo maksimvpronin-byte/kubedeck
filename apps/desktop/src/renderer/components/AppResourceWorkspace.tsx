@@ -1,7 +1,8 @@
-import { lazy } from "react";
+import { lazy, useLayoutEffect, useState } from "react";
 import type { ApiClient } from "../api";
 import type { ResourceRow, Settings } from "../types";
-import type { ResourceWorkspaceTab } from "../utils/workspaceTabs";
+import { type ResourceWorkspaceTab, resourceWorkspaceTabId } from "../utils/workspaceTabs";
+import type { LogDock } from "./LogWorkspace";
 import { LazySurface } from "./LazySurface";
 import type { DrawerTab } from "./PodDrawerChrome";
 import { ResourceWorkspaceTabs } from "./ResourceWorkspaceTabs";
@@ -31,6 +32,7 @@ interface Props {
   onOpenNodeSsh: (node: ResourceRow) => void;
   onNodeAction: (action: "cordon" | "uncordon" | "drain", rows: ResourceRow[]) => void;
   onDrawerTabChange: (tab: DrawerTab) => void;
+  onLogDock: (dock: LogDock | null) => void;
   onDirtyChange: (dirty: boolean) => void;
   onClose: () => void;
 }
@@ -38,7 +40,29 @@ interface Props {
 // The right-hand column: the saved resource tabs, and under them either the
 // drawer for the displayed object or the reason it is not there yet.
 export function AppResourceWorkspace(props: Props) {
-  const { api, clusterId, row, displayedTab, activeTab } = props;
+  const { api, clusterId, row, displayedTab, activeTab, resource, onLogDock } = props;
+  const section = displayedTab?.section;
+  const clusterName = displayedTab?.clusterName;
+  const [logElement, setLogElement] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    onLogDock(
+      row && clusterId && section
+        ? {
+            element: logElement?.isConnected ? logElement : null,
+            target: {
+              id: resourceWorkspaceTabId(clusterId, resource, row),
+              clusterId,
+              clusterName: clusterName ?? clusterId,
+              section,
+              resource,
+              namespace: String(row.namespace || "_cluster"),
+              row,
+              drawerTab: "logs",
+            },
+          }
+        : null,
+    );
+  }, [clusterId, clusterName, logElement, onLogDock, resource, row, section]);
   if (!props.tabs.length && !row) return null;
 
   return (
@@ -85,6 +109,7 @@ export function AppResourceWorkspace(props: Props) {
             onNodeAction={props.onNodeAction}
             initialTab={displayedTab.drawerTab as DrawerTab}
             onTabChange={props.onDrawerTabChange}
+            logDockRef={setLogElement}
             onDirtyChange={props.onDirtyChange}
             onClose={props.onClose}
             copyLabel={props.t("error.copy")}

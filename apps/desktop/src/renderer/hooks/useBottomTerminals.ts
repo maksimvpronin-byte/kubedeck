@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
+import { MAX_TERMINAL_SESSIONS } from "../../shared/detachedWindow";
 import type { BottomTerminalTarget } from "../components/BottomTerminalPanel";
 import type { Cluster, ErrorInfo, ResourceRow } from "../types";
 
@@ -9,28 +10,33 @@ interface Options {
   setError: Dispatch<SetStateAction<ErrorInfo | null>>;
 }
 
-// The bottom panel holds at most this many terminal and SSH sessions.
-const MAX_BOTTOM_TERMINALS = 5;
-
 export function useBottomTerminals({ activeCluster, t, setError }: Options) {
-  const limitReached = () => setError({ code: "LIMIT_REACHED", message: t("terminals.limitReached").replace("{max}", String(MAX_BOTTOM_TERMINALS)), rawStderr: "", commandPreview: "" });
+  const limitReached = () => setError({ code: "LIMIT_REACHED", message: t("terminals.limitReached").replace("{max}", String(MAX_TERMINAL_SESSIONS)), rawStderr: "", commandPreview: "" });
   const [bottomTerminals, setBottomTerminals] = useState<BottomTerminalTarget[]>([]);
   const [activeBottomTerminalId, setActiveBottomTerminalId] = useState<string | null>(null);
   const [bottomTerminalOpenToken, setBottomTerminalOpenToken] = useState(0);
+  const nextPodTerminal = useRef(0);
 
   function openBottomTerminal(pod: ResourceRow, containers: string[], container: string) {
     if (!activeCluster) return;
-    const id = `pod\u0000${activeCluster.id}\u0000${String(pod.namespace || "default")}\u0000${String(pod.uid || pod.name)}\u0000${container}`;
-    const existing = bottomTerminals.find((target) => target.id === id);
+    const existing = bottomTerminals.find(
+      (target) =>
+        target.kind === "pod" &&
+        target.clusterId === activeCluster.id &&
+        (target.pod.namespace || "default") === (pod.namespace || "default") &&
+        (target.pod.uid || target.pod.name) === (pod.uid || pod.name) &&
+        target.container === container,
+    );
     if (existing) {
       setActiveBottomTerminalId(existing.id);
       setBottomTerminalOpenToken((current) => current + 1);
       return;
     }
-    if (bottomTerminals.length >= MAX_BOTTOM_TERMINALS) {
+    if (bottomTerminals.length >= MAX_TERMINAL_SESSIONS) {
       limitReached();
       return;
     }
+    const id = `pod-${++nextPodTerminal.current}`;
     setBottomTerminals((current) => [...current, { kind: "pod", id, clusterId: activeCluster.id, clusterName: activeCluster.displayName, pod, containers, container }]);
     setActiveBottomTerminalId(id);
     setBottomTerminalOpenToken((current) => current + 1);
@@ -45,7 +51,7 @@ export function useBottomTerminals({ activeCluster, t, setError }: Options) {
       setBottomTerminalOpenToken((current) => current + 1);
       return;
     }
-    if (bottomTerminals.length >= MAX_BOTTOM_TERMINALS) {
+    if (bottomTerminals.length >= MAX_TERMINAL_SESSIONS) {
       limitReached();
       return;
     }

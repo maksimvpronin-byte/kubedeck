@@ -7,10 +7,12 @@
 // tab before the tail arrived again.
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { JSDOM } = require("jsdom");
 const { loadComponent, mount, React, window: domWindow } = require("./helpers/dom.cjs");
 const { createTestScheduler } = require("./helpers/renderer.cjs");
 
 const { usePodDrawerLogs, LOG_STREAM_RETRY_DELAYS_MS } = loadComponent("hooks/usePodDrawerLogs.ts");
+const { LogWorkspace } = loadComponent("components/LogWorkspace.tsx", { "react-dom": require("react-dom") });
 
 class FakeSocket {
   static OPEN = 1;
@@ -119,6 +121,106 @@ test("a table refresh does not restart the stream the tab is following", () => {
     assert.equal(h.content, "line 1\nline 2");
   } finally {
     h.close();
+  }
+});
+
+test("the same log viewer and Follow socket move out, survive navigation, and return", async () => {
+  const clock = createTestScheduler();
+  const saved = { WebSocket: globalThis.WebSocket, open: domWindow.open, setTimeout: domWindow.setTimeout, clearTimeout: domWindow.clearTimeout };
+  const popup = new JSDOM("<!doctype html><html><body></body></html>");
+  const element = document.createElement("div");
+  document.body.appendChild(element);
+  const clusters = [{ id: "cluster-a", displayName: "prod" }];
+  const target = { id: "api-logs", clusterId: "cluster-a", clusterName: "prod", section: "workloads", resource: "pods", namespace: "default", row: pod() };
+  const dock = { element, target };
+  const actions = [];
+  let pendingReturn;
+  let nativeClose;
+  let windowName;
+  const api = {
+    podLogs: async () => "starting",
+    podLogsStreamUrl: () => "ws://gateway/pod",
+    parsePodLogsStreamMessage: JSON.parse,
+  };
+  const onOpenResource = (requested, _signal, onOpened) => {
+    assert.equal(requested.id, target.id);
+    pendingReturn = onOpened;
+  };
+  const workspace = (dock) => React.createElement(LogWorkspace, { api, clusters, t: (key) => key, dock, onOpenResource });
+  domWindow.setTimeout = clock.scheduler.setTimeout;
+  domWindow.clearTimeout = clock.scheduler.clearTimeout;
+  globalThis.WebSocket = FakeSocket;
+  FakeSocket.instances = [];
+  domWindow.open = (_url, name) => {
+    windowName = name;
+    return popup.window;
+  };
+  domWindow.kubedeck = {
+    detachedWindowAction: (_name, action) => actions.push(action),
+    onReturnDetachedWindow: (callback) => {
+      nativeClose = callback;
+      return () => {
+        nativeClose = null;
+      };
+    },
+  };
+  const view = mount(workspace(dock));
+  try {
+    await React.act(async () => {});
+    const viewer = element.querySelector(".logs-viewer");
+    const output = element.querySelector(".logs-output");
+    const follow = [...element.querySelectorAll("label")].find((label) => label.textContent === "logs.follow");
+    view.toggle(follow.querySelector("input"));
+    const socket = FakeSocket.instances[0];
+    React.act(() => {
+      socket.open();
+      socket.receive({ type: "lines", lines: ["match one", "context line", "match two"] });
+      clock.advance(60);
+    });
+    view.type(element.querySelector(".logs-search input"), "match");
+    view.toggle([...viewer.querySelectorAll("label")].find((label) => label.textContent === "logs.matchesOnly").querySelector("input"));
+    view.click(element.querySelector('[aria-label="logs.nextMatch"]'));
+    output.scrollTop = 24;
+    output.scrollLeft = 8;
+    view.click(element.querySelector('[aria-label="logs.detach"]'));
+
+    assert.ok(popup.window.document.querySelector(".logs-viewer") === viewer);
+    assert.equal(output.scrollTop, 24);
+    assert.equal(output.scrollLeft, 8);
+    assert.equal(viewer.querySelector(".match-counter").textContent, "1/2");
+    assert.equal(viewer.querySelector(".logs-search input").value, "match");
+    view.click(element.querySelector("button"));
+    assert.deepEqual(actions, ["focus"]);
+
+    view.update(workspace(null));
+    assert.equal(FakeSocket.instances.length, 1);
+    assert.equal(socket.closedByClient, false);
+    React.act(() => {
+      socket.receive({ type: "lines", lines: ["match three"] });
+      clock.advance(60);
+    });
+    assert.match(output.textContent, /match three/);
+    assert.doesNotMatch(output.textContent, /context line/);
+    view.toggle([...viewer.querySelectorAll("label")].find((label) => label.textContent === "logs.matchesOnly").querySelector("input"));
+    assert.match(output.textContent, /context line/);
+    React.act(() => nativeClose(windowName));
+    assert.deepEqual(actions, ["focus", "focusMain"]);
+    assert.ok(popup.window.document.querySelector(".logs-viewer") === viewer);
+    React.act(() => pendingReturn(true));
+    view.update(workspace(dock));
+    assert.ok(element.querySelector(".logs-viewer") === viewer);
+    assert.equal(socket.closedByClient, false);
+    assert.equal(FakeSocket.instances.length, 1);
+    assert.deepEqual(actions, ["focus", "focusMain", "close"]);
+  } finally {
+    view.unmount();
+    element.remove();
+    popup.window.close();
+    domWindow.open = saved.open;
+    domWindow.setTimeout = saved.setTimeout;
+    domWindow.clearTimeout = saved.clearTimeout;
+    globalThis.WebSocket = saved.WebSocket;
+    delete domWindow.kubedeck;
   }
 });
 

@@ -1,9 +1,11 @@
-import { ChevronDown, ChevronUp, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronUp, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import type { ApiClient } from "../api";
 import type { ResourceRow, Settings } from "../types";
 import { loadUiState, saveUiState } from "../uiState";
+import { type DetachedWindow, openDetachedWindow } from "../utils/detachedWindow";
 import { NodeSshTab } from "./NodeSshTab";
 import { TerminalTab } from "./TerminalTab";
 
@@ -44,6 +46,12 @@ const DEFAULT_BOTTOM_TERMINAL_RATIO = 0.42;
 export function BottomTerminalPanel({ api, targets, activeId, openToken, settings, t, onActivate, onClose, onContainerChange }: Props) {
   const tr = (key: string, fallback: string) => (t ? t(key) : fallback);
   const [collapsed, setCollapsed] = useState(false);
+  const [detached, setDetached] = useState(() => new Map<string, DetachedWindow>());
+  const [detachFailed, setDetachFailed] = useState(false);
+  const dockedTargets = targets.filter((target) => !detached.has(target.id));
+  const selectedTarget = dockedTargets.find((target) => target.id === activeId) ?? dockedTargets[0];
+  const canDetach = Boolean(window.kubedeck?.detachedWindowAction);
+  const detachLabel = tr("terminals.detach", "Detach terminal");
   const [availableHeight, setAvailableHeight] = useState(() => (typeof window === "undefined" ? 720 : window.innerHeight));
   // The height the user chose, and the height drawn: that one fitted to the
   // room there is now. Clamping the choice itself lost it for good whenever the
@@ -58,7 +66,52 @@ export function BottomTerminalPanel({ api, targets, activeId, openToken, setting
   const availableHeightRef = useRef(availableHeight);
   const dragRef = useRef<{ pointerId: number; startY: number; startHeight: number } | null>(null);
 
-  useEffect(() => setCollapsed(false), [openToken]);
+  // Only a request to open a terminal can raise a detached window. Ordinary
+  // renders (including new titles and output) leave keyboard focus alone.
+  const openRequest = useRef({ activeId, detached });
+  openRequest.current = { activeId, detached };
+  useEffect(() => {
+    const request = openRequest.current;
+    const existing = request.detached.get(request.activeId);
+    if (existing) existing.focus();
+    else setCollapsed(false);
+  }, [openToken]);
+
+  useLayoutEffect(
+    () =>
+      window.kubedeck?.onReturnDetachedWindow?.((name) => {
+        for (const [id, popup] of detached) {
+          if (popup.name === name) {
+            returnToPanel(id);
+            break;
+          }
+        }
+      }),
+    [detached, onActivate],
+  );
+
+  useEffect(() => {
+    if ([...detached.keys()].some((id) => !targets.some((target) => target.id === id))) {
+      setDetached(new Map([...detached].filter(([id]) => targets.some((target) => target.id === id))));
+    }
+  }, [detached, targets]);
+
+  function detachSelected() {
+    if (!selectedTarget) return;
+    const popup = openDetachedWindow(bottomTerminalTitle(selectedTarget), "terminal");
+    setDetachFailed(!popup);
+    if (popup) setDetached((current) => new Map(current).set(selectedTarget.id, popup));
+  }
+
+  function returnToPanel(id: string) {
+    setDetached((current) => {
+      const next = new Map(current);
+      next.delete(id);
+      return next;
+    });
+    setCollapsed(false);
+    onActivate(id);
+  }
 
   useEffect(() => {
     const parent = panelRef.current?.parentElement;
@@ -109,7 +162,13 @@ export function BottomTerminalPanel({ api, targets, activeId, openToken, setting
   const maxHeight = maxBottomTerminalHeight(availableHeight);
 
   return (
-    <section ref={panelRef} className={`bottom-terminal-panel ${collapsed ? "collapsed" : ""}`} style={collapsed ? undefined : { height }} aria-label={tr("terminals.title", "Terminals")}>
+    <section
+      ref={panelRef}
+      className={`bottom-terminal-panel ${collapsed ? "collapsed" : ""}`}
+      style={collapsed ? undefined : { height }}
+      hidden={dockedTargets.length === 0}
+      aria-label={tr("terminals.title", "Terminals")}
+    >
       {!collapsed ? (
         <div
           className="bottom-terminal-resize-handle"
@@ -135,14 +194,15 @@ export function BottomTerminalPanel({ api, targets, activeId, openToken, setting
       ) : null}
       <div className="bottom-terminal-header">
         <div className="bottom-terminal-tabs" role="tablist">
-          {targets.map((target) => {
+          {dockedTargets.map((target) => {
             const label = bottomTerminalLabel(target);
+            const selected = target.id === selectedTarget?.id;
             return (
-              <div className={`bottom-terminal-tab ${target.id === activeId ? "active" : ""}`} key={target.id}>
+              <div className={`bottom-terminal-tab ${selected ? "active" : ""}`} key={target.id}>
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={target.id === activeId}
+                  aria-selected={selected}
                   onClick={() => {
                     onActivate(target.id);
                     setCollapsed(false);
@@ -165,6 +225,12 @@ export function BottomTerminalPanel({ api, targets, activeId, openToken, setting
             );
           })}
         </div>
+        {detachFailed ? <span role="alert">{tr("terminals.detachFailed", "Could not open a terminal window")}</span> : null}
+        {canDetach && selectedTarget ? (
+          <button type="button" className="icon-button bottom-terminal-detach" onClick={detachSelected} aria-label={detachLabel} title={detachLabel} data-tooltip={detachLabel}>
+            <ArrowUpRight size={16} />
+          </button>
+        ) : null}
         <button
           type="button"
           className="icon-button bottom-terminal-collapse"
@@ -178,7 +244,18 @@ export function BottomTerminalPanel({ api, targets, activeId, openToken, setting
       </div>
       <div className="bottom-terminal-body">
         {targets.map((target) => (
-          <BottomTerminalSession key={target.id} api={api} target={target} settings={settings} t={t} active={!collapsed && target.id === activeId} onContainerChange={onContainerChange} />
+          <BottomTerminalSession
+            key={target.id}
+            api={api}
+            target={target}
+            settings={settings}
+            t={t}
+            active={!collapsed && target.id === selectedTarget?.id}
+            popup={detached.get(target.id)}
+            onReturn={returnToPanel}
+            onClose={onClose}
+            onContainerChange={onContainerChange}
+          />
         ))}
       </div>
     </section>
@@ -191,6 +268,9 @@ function BottomTerminalSession({
   settings,
   t,
   active,
+  popup,
+  onReturn,
+  onClose,
   onContainerChange,
 }: {
   api: ApiClient;
@@ -198,14 +278,56 @@ function BottomTerminalSession({
   settings?: Settings;
   t?: (key: string) => string;
   active: boolean;
+  popup?: DetachedWindow;
+  onReturn: (id: string) => void;
+  onClose: (id: string) => void;
   onContainerChange?: (id: string, container: string) => void;
 }) {
+  const slot = useRef<HTMLDivElement>(null);
+  // React always renders into this same container. Moving it keeps the
+  // terminal, connection, scrollback and SSH form mounted across windows.
+  const [container] = useState(() => {
+    const element = document.createElement("div");
+    element.className = "terminal-session-container";
+    return element;
+  });
+  useLayoutEffect(() => {
+    const destination = popup?.document.body ?? slot.current;
+    destination?.appendChild(container);
+    return () => container.remove();
+  }, [container, popup]);
+
+  useEffect(() => () => popup?.close(), [popup]);
+
+  const title = bottomTerminalTitle(target);
+  useLayoutEffect(() => {
+    if (popup) popup.document.title = title;
+  }, [popup, title]);
+
+  const returnLabel = t ? t("terminals.attach") : "Return to terminal panel";
+  const closeLabel = t ? t("terminals.close") : "Close terminal session";
   return (
-    <div className={`bottom-terminal-session ${active ? "active" : ""}`}>
-      {target.kind === "pod" ? (
-        <BottomPodTerminalSession api={api} target={target} active={active} onContainerChange={onContainerChange} />
-      ) : (
-        <NodeSshTab api={api} clusterId={target.clusterId} node={target.node} settings={settings} active={active} t={t} />
+    <div ref={slot} className={`bottom-terminal-session ${active ? "active" : ""}`} hidden={Boolean(popup)}>
+      {createPortal(
+        <>
+          {popup ? (
+            <header className="detached-terminal-header">
+              <span title={title}>{title}</span>
+              <button type="button" className="icon-button" onClick={() => onReturn(target.id)} title={returnLabel} aria-label={returnLabel}>
+                <ArrowDownLeft size={16} />
+              </button>
+              <button type="button" className="icon-button" onClick={() => onClose(target.id)} title={closeLabel} aria-label={closeLabel}>
+                <X size={16} />
+              </button>
+            </header>
+          ) : null}
+          {target.kind === "pod" ? (
+            <BottomPodTerminalSession api={api} target={target} active={Boolean(popup) || active} terminalDocument={popup?.document} onContainerChange={onContainerChange} />
+          ) : (
+            <NodeSshTab api={api} clusterId={target.clusterId} node={target.node} settings={settings} active={Boolean(popup) || active} terminalDocument={popup?.document} t={t} />
+          )}
+        </>,
+        container,
       )}
     </div>
   );
@@ -217,17 +339,31 @@ function BottomPodTerminalSession({
   api,
   target,
   active,
+  terminalDocument,
   onContainerChange,
 }: {
   api: ApiClient;
   target: Extract<BottomTerminalTarget, { kind: "pod" }>;
   active: boolean;
+  terminalDocument?: Document;
   onContainerChange?: (id: string, container: string) => void;
 }) {
   const [localContainer, setLocalContainer] = useState(target.container);
   const container = onContainerChange ? target.container : localContainer;
   const setContainer = (next: string) => (onContainerChange ? onContainerChange(target.id, next) : setLocalContainer(next));
-  return <TerminalTab api={api} clusterId={target.clusterId} pod={target.pod} containers={target.containers} container={container} setContainer={setContainer} autoConnectToken={1} active={active} />;
+  return (
+    <TerminalTab
+      api={api}
+      clusterId={target.clusterId}
+      pod={target.pod}
+      containers={target.containers}
+      container={container}
+      setContainer={setContainer}
+      autoConnectToken={1}
+      active={active}
+      terminalDocument={terminalDocument}
+    />
+  );
 }
 
 function bottomTerminalLabel(target: BottomTerminalTarget) {

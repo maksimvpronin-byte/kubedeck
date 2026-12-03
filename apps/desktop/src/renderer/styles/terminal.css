@@ -299,6 +299,10 @@
   background: var(--panel);
 }
 
+.bottom-terminal-panel[hidden] {
+  display: none;
+}
+
 .bottom-terminal-resize-handle {
   position: absolute;
   top: -4px;
@@ -442,17 +446,52 @@
   border-left: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
 }
 
-.bottom-terminal-collapse {
+.bottom-terminal-collapse,
+.bottom-terminal-detach {
   flex: 0 0 auto;
-  margin: 0 10px 3px 0;
+  margin: 0 6px 3px 0;
+}
+
+.bottom-terminal-collapse {
+  margin-right: 10px;
 }
 
 .bottom-terminal-body,
 .bottom-terminal-session,
-.bottom-terminal-session > .pod-terminal,
-.bottom-terminal-session > .node-ssh-tab {
+.terminal-session-container {
   min-height: 0;
   height: 100%;
+}
+
+.terminal-session-container {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.detached-terminal-window {
+  height: 100vh;
+  padding: 10px;
+  background: var(--panel);
+}
+
+.detached-terminal-window .terminal-session-container {
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px;
+}
+
+.detached-terminal-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.detached-terminal-header span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .bottom-terminal-body {
@@ -474,7 +513,7 @@
   pointer-events: auto;
 }
 
-.bottom-terminal-session .xterm-host {
+.terminal-session-container .xterm-host {
   min-height: 0;
 }
 

@@ -2,6 +2,7 @@ export {};
 
 import type { BootScreenApi } from "../renderer/bootProgress";
 import type { AppFolder, DesktopInfo } from "../renderer/types";
+import type { DetachedWindowAction } from "../shared/detachedWindow";
 import type { UpdateState } from "../shared/updateState";
 
 declare global {
@@ -21,6 +22,8 @@ declare global {
       installUpdate(): Promise<UpdateState>;
       openReleases(): Promise<void>;
       readClipboardText(): Promise<string>;
+      detachedWindowAction(name: string, action: DetachedWindowAction): void;
+      onReturnDetachedWindow(listener: (name: string) => void): () => void;
       onUpdateState(listener: (state: UpdateState) => void): () => void;
     };
   }

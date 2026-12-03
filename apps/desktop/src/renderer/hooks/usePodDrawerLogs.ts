@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import type { ApiClient } from "../api";
 import type { DrawerTab } from "../components/PodDrawerChrome";
@@ -7,6 +7,12 @@ import type { ErrorInfo, ResourceRow } from "../types";
 import { toErrorInfo } from "../utils/errors";
 
 export const LOG_STREAM_RETRY_DELAYS_MS = [1000, 2000, 5000, 10_000, 30_000];
+
+export interface LogPreferences {
+  tail: number;
+  previous: boolean;
+  timestamps: boolean;
+}
 
 interface Options {
   api: ApiClient;
@@ -18,14 +24,15 @@ interface Options {
   isDeploymentResource: boolean;
   setContent: Dispatch<SetStateAction<string>>;
   setError: Dispatch<SetStateAction<ErrorInfo | null>>;
+  preferences?: LogPreferences;
 }
 
-export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentObjectKey, isDeploymentResource, setContent, setError }: Options) {
+export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentObjectKey, isDeploymentResource, setContent, setError, preferences }: Options) {
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsDownloadLoading, setLogsDownloadLoading] = useState(false);
-  const [logsTail, setLogsTail] = useState(500);
-  const [logsPrevious, setLogsPrevious] = useState(false);
-  const [logsTimestamps, setLogsTimestamps] = useState(false);
+  const [logsTail, setLogsTail] = useState(preferences?.tail ?? 500);
+  const [logsPrevious, setLogsPrevious] = useState(preferences?.previous ?? false);
+  const [logsTimestamps, setLogsTimestamps] = useState(preferences?.timestamps ?? false);
   const [logsFollow, setLogsFollow] = useState(false);
   const [logsQuery, setLogsQuery] = useState("");
   const [logsFilterMatches, setLogsFilterMatches] = useState(false);
@@ -34,6 +41,7 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
   const [logsPodFilter, setLogsPodFilter] = useState("");
   const [deploymentLogPods, setDeploymentLogPods] = useState<string[]>([]);
   const [deploymentLogContainers, setDeploymentLogContainers] = useState<string[]>([]);
+  const downloadRef = useRef<AbortController | null>(null);
 
   const podUid = pod?.uid ? String(pod.uid) : "";
   const podName = pod?.name ?? "";
@@ -56,6 +64,14 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
     setDeploymentLogPods([]);
     setDeploymentLogContainers([]);
   }, [currentObjectKey]);
+
+  useEffect(
+    () => () => {
+      downloadRef.current?.abort();
+      downloadRef.current = null;
+    },
+    [currentObjectKey],
+  );
 
   // Following a pod is a stream (see below); the one-shot load is what fills
   // the tab before that, and what serves deployments, which read many pods.
@@ -97,7 +113,7 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
           setContent((current) => (current === text ? current : text));
         })
         .catch((err) => {
-          if (isAbortError(err)) return;
+          if (controller.signal.aborted || isAbortError(err)) return;
           setContent("");
           setError(toErrorInfo(err));
         })
@@ -126,7 +142,7 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
         setContent((current) => (current === text ? current : text));
       })
       .catch((err) => {
-        if (isAbortError(err)) return;
+        if (controller.signal.aborted || isAbortError(err)) return;
         setContent("");
         setError(toErrorInfo(err));
       })
@@ -251,34 +267,31 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
     };
   }, [api, clusterId, podUid, podName, podNamespace, streaming, streamContainer, logsTail, logsTimestamps, logsPrevious, logsRefreshToken, setContent, setError]);
 
-  async function downloadFullLogs() {
-    if (!pod) return;
+  async function downloadFullLogs(save = downloadTextFile) {
+    if (!pod || downloadRef.current) return;
+    const controller = new AbortController();
+    downloadRef.current = controller;
     setLogsDownloadLoading(true);
     setError(null);
     try {
-      if (isDeploymentResource) {
-        const text = await api.deploymentLogs(clusterId, String(pod.namespace), pod.name, {
-          all: true,
-          previous: logsPrevious,
-          timestamps: logsTimestamps,
-          container: logsContainer || undefined,
-          pod: logsPodFilter || undefined,
-        });
-        downloadTextFile(`${pod.name}.deployment.full.log`, text);
-        return;
-      }
-      const selectedContainer = logsContainer || defaultContainer;
-      const text = await api.podLogs(clusterId, String(pod.namespace), pod.name, {
+      const options = {
         all: true,
         previous: logsPrevious,
         timestamps: logsTimestamps,
-        container: selectedContainer || undefined,
-      });
-      downloadTextFile(`${pod.name}.full.log`, text);
+        container: (isDeploymentResource ? logsContainer : streamContainer) || undefined,
+      };
+      const namespace = String(pod.namespace);
+      const text = isDeploymentResource
+        ? await api.deploymentLogs(clusterId, namespace, pod.name, { ...options, pod: logsPodFilter || undefined }, controller.signal)
+        : await api.podLogs(clusterId, namespace, pod.name, options, controller.signal);
+      if (!controller.signal.aborted) save(`${pod.name}${isDeploymentResource ? ".deployment" : ""}.full.log`, text);
     } catch (err) {
-      setError(toErrorInfo(err));
+      if (!controller.signal.aborted && !isAbortError(err)) setError(toErrorInfo(err));
     } finally {
-      setLogsDownloadLoading(false);
+      if (downloadRef.current === controller) {
+        downloadRef.current = null;
+        setLogsDownloadLoading(false);
+      }
     }
   }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type RefCallback, useEffect, useRef, useState } from "react";
 import type { ApiClient } from "../api";
 import type { PortForwardSession, PortForwardStartRequest, ResourceRow, Settings } from "../types";
 import type { YamlEditorHandle } from "./YamlSourceEditor";
@@ -19,7 +19,6 @@ import { availableDrawerTabs, PodDrawerActions, PodDrawerHeader, PodDrawerTabs, 
 import { PodDrawerTabBody } from "./PodDrawerTabBody";
 import { drawerResourceIdentity, usePodDrawerResourceLifecycle } from "../hooks/usePodDrawerResourceLifecycle";
 import { usePodDrawerLlm } from "../hooks/usePodDrawerLlm";
-import { usePodDrawerLogs } from "../hooks/usePodDrawerLogs";
 import { usePodDrawerYamlActions } from "../hooks/usePodDrawerYamlActions";
 import { toErrorInfo } from "../utils/errors";
 import type { ResourceWorkspaceTab } from "../utils/workspaceTabs";
@@ -55,6 +54,7 @@ interface Props {
   };
   initialTab?: DrawerTab;
   onTabChange?: (tab: DrawerTab) => void;
+  logDockRef: RefCallback<HTMLDivElement>;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
@@ -82,6 +82,7 @@ export function PodDrawer({
   t,
   initialTab = "summary",
   onTabChange,
+  logDockRef,
   onDirtyChange,
 }: Props) {
   const [tab, setTab] = useState<DrawerTab>(initialTab);
@@ -106,15 +107,13 @@ export function PodDrawer({
   objectKeyRef.current = currentObjectKey;
   const llm = usePodDrawerLlm(currentObjectKey);
   const lifecycle = usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, tab, currentObjectKey });
-  const { setContent, yamlBaseline, setYamlBaseline, yamlDraft, setYamlDraft, setYamlObjectKey, loading, setLoading, error, setError } = lifecycle;
+  const { yamlBaseline, setYamlBaseline, yamlDraft, setYamlDraft, setYamlObjectKey, loading, setLoading, error, setError } = lifecycle;
   const yamlChanged = yamlDraft !== yamlBaseline;
   // Only the summary shows an age, and the drawer carries a terminal and a
   // YAML editor: ticking a clock the other tabs never read re-rendered all of
   // them once a second.
   const now = useUiClock(Boolean(pod) && tab === "summary", 1000);
-  const isDeploymentResource = resource === "deployments" || resource === "deployments.apps" || resource === "deployment";
   const isNodeResource = resource === "nodes" || resource === "node";
-  const logs = usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentObjectKey, isDeploymentResource, setContent, setError });
   const yamlActions = usePodDrawerYamlActions({
     api,
     clusterId,
@@ -358,12 +357,11 @@ export function PodDrawer({
         t={t}
         now={now}
         lifecycle={lifecycle}
-        logs={logs}
+        logDockRef={logDockRef}
         yamlActions={yamlActions}
         llm={llm}
         isCrdDefinitionResource={isCrdDefinitionResource}
         isCrdInstanceResource={isCrdInstanceResource}
-        isDeploymentResource={isDeploymentResource}
         yamlChanged={yamlChanged}
         yamlReadOnly={yamlReadOnly}
         yamlStatus={yamlStatus}

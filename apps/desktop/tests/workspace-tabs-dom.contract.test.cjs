@@ -120,6 +120,37 @@ test("selecting a resource does not pin a tab on its own", async (t) => {
   assert.equal(w.hook().activeResourceTabId, null);
 });
 
+test("returning logs respects the navigation guard and the original resource identity", async (t) => {
+  let row = podRow("api-server");
+  const w = workspace(t, { confirms: false, resources: () => ({ items: [row] }) });
+  await w.select(target(row));
+  const source = w.hook().displayedResourceWorkspaceTab;
+  const results = [];
+  const open = (signal = new AbortController().signal) => w.hook().openLogsResource(source, signal, (opened) => results.push(opened));
+  await w.act(open);
+  assert.deepEqual(results, []);
+  assert.equal(w.named("resources").length, 0);
+
+  w.state.confirms = true;
+  await w.rerender();
+  const cancelled = new AbortController();
+  cancelled.abort();
+  await w.act(() => open(cancelled.signal));
+  assert.deepEqual(results, []);
+  assert.equal(w.named("resources").length, 0);
+  row = { ...row, uid: "replacement" };
+  await w.act(open);
+  assert.deepEqual(results, [false]);
+  assert.equal(w.named("setSelectedTarget").length, 0);
+
+  row = source.row;
+  await w.act(open);
+  assert.deepEqual(results, [false, true]);
+  assert.equal(w.hook().displayedResourceWorkspaceTab.drawerTab, "logs");
+  assert.deepEqual(w.tabIds(), []);
+  assert.deepEqual(w.named("setSelectedTarget").at(-1).args, [target(row)]);
+});
+
 test("the pin flag turns the next selection into a tab, once", async (t) => {
   const w = workspace(t);
   w.pinNextSelectionRef.current = true;

@@ -9,6 +9,7 @@ import { BulkActionModals } from "./components/BulkActionModals";
 import { NodeLabelsModal } from "./components/NodeLabelsModal";
 import { ErrorPanel } from "./components/ErrorPanel";
 import { LazySurface } from "./components/LazySurface";
+import { type LogDock, LogWorkspace } from "./components/LogWorkspace";
 import { AppResourceWorkspace } from "./components/AppResourceWorkspace";
 import { AppSectionRouter } from "./components/AppSectionRouter";
 import { AppSidebar } from "./components/AppSidebar";
@@ -65,6 +66,7 @@ export function App() {
   const [error, setError] = useState<ErrorInfo | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<SelectedResourceTarget | null>(null);
   const [drawerWidth, setDrawerWidth] = useState(initialUiState.drawerWidth ?? 520);
+  const [logDock, setLogDock] = useState<LogDock | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(initialUiState.sidebarWidth ?? 236);
   const [languagePreview, setLanguagePreview] = useState<Settings["language"] | null>(null);
   const drawerDirtyRef = useRef(false);
@@ -393,6 +395,7 @@ export function App() {
     activeResourceWorkspaceTab,
     displayedResourceWorkspaceTab,
     activateResourceTab,
+    openLogsResource,
     closeResourceTab,
     closeDisplayedResource,
     closeTransientDrawerFromBackground,
@@ -752,6 +755,7 @@ export function App() {
               onDirtyChange={(dirty) => {
                 drawerDirtyRef.current = dirty;
               }}
+              onLogDock={setLogDock}
               onClose={closeDisplayedResource}
             />
           </div>
@@ -772,6 +776,7 @@ export function App() {
           ) : null}
         </section>
       </main>
+      {api ? <LogWorkspace api={api} dock={logDock} clusters={clusters} t={t} onOpenResource={openLogsResource} /> : null}
       <ConfirmDialog request={confirmRequest} t={t} onClose={() => setConfirmRequest(null)} />
       <RenameClusterModal open={Boolean(renameTarget)} draft={renameDraft} renaming={renaming} t={t} onDraftChange={setRenameDraft} onCancel={cancelRenameCluster} onConfirm={confirmRenameCluster} />
       <AppCommandPalette

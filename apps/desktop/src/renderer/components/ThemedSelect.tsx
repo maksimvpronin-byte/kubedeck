@@ -15,12 +15,14 @@ export function ThemedSelect({
   disabled = false,
   ariaLabel,
   onChange,
+  ownerDocument,
 }: {
   value: string;
   options: ThemedSelectOption[];
   disabled?: boolean;
   ariaLabel: string;
   onChange: (value: string) => void;
+  ownerDocument?: Document;
 }) {
   const [open, setOpen] = useState(false);
   const [opensUpward, setOpensUpward] = useState(false);
@@ -32,9 +34,13 @@ export function ThemedSelect({
 
   useEffect(() => {
     if (!open) return;
-    const bounds = rootRef.current?.getBoundingClientRect();
-    if (bounds) setOpensUpward(window.innerHeight - bounds.bottom < 260 && bounds.top > window.innerHeight - bounds.bottom);
-    window.requestAnimationFrame(() => selectedRef.current?.focus());
+    const root = rootRef.current;
+    const view = root?.ownerDocument.defaultView;
+    if (!view) return;
+    const bounds = root.getBoundingClientRect();
+    const roomBelow = view.innerHeight - bounds.bottom;
+    setOpensUpward(roomBelow < 260 && bounds.top > roomBelow);
+    const frame = view.requestAnimationFrame(() => selectedRef.current?.focus());
     const closeOutside = (event: PointerEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -45,13 +51,14 @@ export function ThemedSelect({
       }
       if (event.key === "Tab") setOpen(false);
     };
-    window.addEventListener("pointerdown", closeOutside);
-    window.addEventListener("keydown", closeEscape);
+    view.addEventListener("pointerdown", closeOutside);
+    view.addEventListener("keydown", closeEscape);
     return () => {
-      window.removeEventListener("pointerdown", closeOutside);
-      window.removeEventListener("keydown", closeEscape);
+      view.cancelAnimationFrame(frame);
+      view.removeEventListener("pointerdown", closeOutside);
+      view.removeEventListener("keydown", closeEscape);
     };
-  }, [open]);
+  }, [open, ownerDocument]);
 
   useEffect(() => {
     if (disabled) setOpen(false);
@@ -114,7 +121,7 @@ export function ThemedSelect({
                 onClick={() => {
                   setOpen(false);
                   if (!isSelected) onChange(option.value);
-                  window.requestAnimationFrame(() => triggerRef.current?.focus());
+                  triggerRef.current?.focus();
                 }}
               >
                 <Check size={14} className={isSelected ? "is-visible" : ""} aria-hidden="true" />

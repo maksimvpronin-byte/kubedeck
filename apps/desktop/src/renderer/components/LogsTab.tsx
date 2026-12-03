@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Copy, Download, Search } from "lucide-react";
+import { ChevronDown, ChevronUp, Copy, Download, ExternalLink, Search } from "lucide-react";
 import type { ReactNode, RefCallback } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useControlledAsyncActionFeedback } from "../hooks/useAsyncActionFeedback";
@@ -44,6 +44,7 @@ interface LogsTabProps {
   downloadLoading: boolean;
   onDownloadVisible: (visibleText: string) => void;
   onDownloadFull: () => Promise<void> | void;
+  onDetach?: () => void;
 }
 
 export function LogsTab({
@@ -77,6 +78,7 @@ export function LogsTab({
   downloadLoading,
   onDownloadVisible,
   onDownloadFull,
+  onDetach,
 }: LogsTabProps) {
   const outputRef = useRef<HTMLPreElement | null>(null);
   const stickToBottomRef = useRef(true);
@@ -227,6 +229,13 @@ export function LogsTab({
             <Download size={18} />
           </button>
         </span>
+        {onDetach ? (
+          <span className="logs-action-tooltip" data-tooltip={t("logs.detach")}>
+            <button type="button" className="icon-button logs-icon-action" onClick={onDetach} aria-label={t("logs.detach")}>
+              <ExternalLink size={18} />
+            </button>
+          </span>
+        ) : null}
       </div>
       {downloadMenuOpen ? (
         <section className="logs-download-choice" aria-label={t("logs.download")}>

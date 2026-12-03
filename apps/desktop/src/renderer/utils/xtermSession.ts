@@ -67,5 +67,6 @@ export function copyTerminalSelection(terminal: XTerm | null, lastCopiedRef?: { 
   const selection = terminal?.getSelection();
   if (!selection || (!force && selection === lastCopiedRef?.current)) return;
   if (lastCopiedRef) lastCopiedRef.current = selection;
-  navigator.clipboard?.writeText(selection).catch(() => undefined);
+  const clipboard = terminal?.element?.ownerDocument.defaultView?.navigator.clipboard;
+  clipboard?.writeText(selection).catch(() => undefined);
 }

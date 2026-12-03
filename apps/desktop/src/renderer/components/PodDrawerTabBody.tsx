@@ -1,17 +1,13 @@
-import type { RefObject } from "react";
+import type { RefCallback, RefObject } from "react";
 import type { ApiClient } from "../api";
 import type { PodDrawerLlmState } from "../hooks/usePodDrawerLlm";
-import type { usePodDrawerLogs } from "../hooks/usePodDrawerLogs";
 import type { usePodDrawerResourceLifecycle } from "../hooks/usePodDrawerResourceLifecycle";
 import type { usePodDrawerYamlActions } from "../hooks/usePodDrawerYamlActions";
 import type { ResourceRow, Settings } from "../types";
-import { stripAnsi } from "../utils/ansi";
 import type { ResourceWorkspaceTab } from "../utils/workspaceTabs";
 import { DescribeTab } from "./DescribeTab";
 import { ErrorPanel } from "./ErrorPanel";
 import { LlmTab } from "./LlmTab";
-import { LogsTab } from "./LogsTab";
-import { downloadTextFile, initContainerNames, logContainerNames } from "./podDrawerHelpers";
 import type { DrawerTab } from "./PodDrawerChrome";
 import { RelatedTab } from "./RelatedTab";
 import { ResourceSummary } from "./ResourceSummary";
@@ -23,7 +19,6 @@ import { YamlTab } from "./YamlTab";
 // component's surface at what the drawer decides, rather than re-listing forty
 // individual values.
 type Lifecycle = ReturnType<typeof usePodDrawerResourceLifecycle>;
-type Logs = ReturnType<typeof usePodDrawerLogs>;
 type YamlActions = ReturnType<typeof usePodDrawerYamlActions>;
 
 interface Props {
@@ -37,12 +32,11 @@ interface Props {
   t: (key: string) => string;
   now: number;
   lifecycle: Lifecycle;
-  logs: Logs;
+  logDockRef: RefCallback<HTMLDivElement>;
   yamlActions: YamlActions;
   llm: PodDrawerLlmState;
   isCrdDefinitionResource: boolean;
   isCrdInstanceResource: boolean;
-  isDeploymentResource: boolean;
   yamlChanged: boolean;
   yamlReadOnly: boolean;
   yamlStatus: string;
@@ -62,7 +56,7 @@ interface Props {
 }
 
 export function PodDrawerTabBody(props: Props) {
-  const { tab, pod, resource, api, clusterId, copyLabel, t, lifecycle, logs, yamlActions, llm } = props;
+  const { tab, pod, resource, api, clusterId, copyLabel, t, lifecycle, yamlActions, llm } = props;
   const {
     content,
     describeContent,
@@ -150,6 +144,8 @@ export function PodDrawerTabBody(props: Props) {
         />
       ) : tab === "secret" ? (
         <SecretTab api={api} clusterId={clusterId} row={pod} copyLabel={copyLabel} t={t} />
+      ) : tab === "logs" ? (
+        <div className="log-dock" ref={props.logDockRef} />
       ) : (
         <>
           {loading ? <div className="muted">Loading...</div> : null}
@@ -175,39 +171,6 @@ export function PodDrawerTabBody(props: Props) {
               api={api}
               current={{ clusterId, resource, namespace: props.namespaceText, name: pod.name, label: `${clusterId} · ${props.namespaceText}/${pod.name}` }}
               candidates={props.workspaceTabs.filter((item) => item.id !== props.currentWorkspaceTabId && item.resource.split(".")[0] === resource.split(".")[0])}
-            />
-          ) : tab === "logs" ? (
-            <LogsTab
-              content={content}
-              loading={logs.logsLoading}
-              query={logs.logsQuery}
-              onQueryChange={logs.setLogsQuery}
-              filterMatches={logs.logsFilterMatches}
-              onFilterMatchesChange={logs.setLogsFilterMatches}
-              tail={logs.logsTail}
-              onTailChange={logs.setLogsTail}
-              previous={logs.logsPrevious}
-              onPreviousChange={logs.setLogsPrevious}
-              timestamps={logs.logsTimestamps}
-              onTimestampsChange={logs.setLogsTimestamps}
-              follow={logs.logsFollow}
-              onFollowChange={logs.setLogsFollow}
-              containers={props.isDeploymentResource ? logs.deploymentLogContainers : logContainerNames(pod)}
-              initContainers={props.isDeploymentResource ? [] : initContainerNames(pod)}
-              selectedContainer={props.isDeploymentResource ? logs.logsContainer : logs.podLogsContainer}
-              onContainerChange={logs.setLogsContainer}
-              allowAllContainers={props.isDeploymentResource}
-              targetPods={props.isDeploymentResource ? logs.deploymentLogPods : []}
-              selectedTargetPod={logs.logsPodFilter}
-              onTargetPodChange={logs.setLogsPodFilter}
-              deploymentLogs={props.isDeploymentResource}
-              onRefresh={logs.refreshLogs}
-              refreshFailed={Boolean(error)}
-              t={t}
-              onCopy={() => props.onCopy(stripAnsi(content), "Logs copied")}
-              downloadLoading={logs.logsDownloadLoading}
-              onDownloadVisible={(visibleText) => downloadTextFile(`${pod.name}.visible.log`, visibleText)}
-              onDownloadFull={logs.downloadFullLogs}
             />
           ) : (
             <DescribeTab content={content} />

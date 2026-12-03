@@ -8,6 +8,7 @@ import type { ResourceRow } from "../types";
 import { terminalThemeFromCss } from "../utils/terminalTheme";
 import { copyTerminalSelection, disconnectTerminal, pasteOnRightClick, fitAndResizeTerminal, sendTerminalResizeIfChanged, terminalStatusClass, type TerminalSize } from "../utils/xtermSession";
 import { ThemedSelect } from "./ThemedSelect";
+import { useTerminalViewport } from "../hooks/useTerminalViewport";
 
 type TerminalShell = "auto" | "sh" | "bash" | "ash";
 type TerminalMessage = { type: string; data?: string; transport?: "pty" | "pipes"; commandPreview?: string };
@@ -21,10 +22,11 @@ interface TerminalTabProps {
   setContainer: (value: string) => void;
   autoConnectToken: number;
   active?: boolean;
+  terminalDocument?: Document;
   onStatusChange?: (status: string) => void;
 }
 
-export function TerminalTab({ api, clusterId, pod, containers, container, setContainer, autoConnectToken, active = true, onStatusChange }: TerminalTabProps) {
+export function TerminalTab({ api, clusterId, pod, containers, container, setContainer, autoConnectToken, active = true, terminalDocument, onStatusChange }: TerminalTabProps) {
   const selectedContainer = container || containers[0] || "";
   const [shell, setShell] = useState<TerminalShell>("auto");
   const [connected, setConnected] = useState(false);
@@ -42,22 +44,10 @@ export function TerminalTab({ api, clusterId, pod, containers, container, setCon
   const lastResizeRef = useRef<TerminalSize | null>(null);
   const firstOutputFitRef = useRef(false);
   const onStatusChangeRef = useRef(onStatusChange);
-  const activeRef = useRef(active);
   onStatusChangeRef.current = onStatusChange;
-  activeRef.current = active;
   const containersKey = containers.join("\u0000");
 
   useEffect(() => onStatusChangeRef.current?.(status), [status]);
-
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setTimeout(() => {
-      const terminal = terminalRef.current;
-      const fit = fitRef.current;
-      if (terminal && fit) fitAndResizeTerminal(fit, socketRef.current, terminal, lastResizeRef);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [active]);
 
   useEffect(() => {
     if (!container && containers[0]) setContainer(containers[0]);
@@ -102,36 +92,7 @@ export function TerminalTab({ api, clusterId, pod, containers, container, setCon
     terminalRef.current = terminal;
     fitRef.current = fit;
 
-    const scheduleFitAndResize = () => {
-      if (!activeRef.current) return;
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(fitAndResize);
-      });
-    };
-    const fitAndResize = () => {
-      const bounds = hostRef.current?.getBoundingClientRect();
-      if (!activeRef.current || !bounds || bounds.width <= 0 || bounds.height <= 0) return;
-      try {
-        fit.fit();
-        sendTerminalResizeIfChanged(socketRef.current, terminal, lastResizeRef);
-      } catch {
-        // xterm can briefly be detached while drawer is resizing/closing.
-      }
-    };
-    const onResize = () => fitAndResize();
-    const resizeObserver = typeof ResizeObserver !== "undefined" && hostRef.current ? new ResizeObserver(scheduleFitAndResize) : null;
-    if (hostRef.current) resizeObserver?.observe(hostRef.current);
-    window.addEventListener("resize", onResize);
-    const onThemeChange = () => {
-      terminal.options.theme = terminalThemeFromCss();
-    };
-    window.addEventListener("kubedeck-theme-change", onThemeChange);
-    scheduleFitAndResize();
-
     return () => {
-      window.removeEventListener("resize", onResize);
-      window.removeEventListener("kubedeck-theme-change", onThemeChange);
-      resizeObserver?.disconnect();
       stopPasteOnRightClick();
       disconnectTerminal(socketRef, setConnected, setStatus, setConnecting);
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
@@ -142,6 +103,8 @@ export function TerminalTab({ api, clusterId, pod, containers, container, setCon
       fitRef.current = null;
     };
   }, [pod.uid]);
+
+  useTerminalViewport({ hostRef, terminalRef, fitRef, socketRef, lastResizeRef, active, targetKey: pod.uid, terminalDocument });
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -258,6 +221,7 @@ export function TerminalTab({ api, clusterId, pod, containers, container, setCon
           Container
           <ThemedSelect
             ariaLabel="Container"
+            ownerDocument={terminalDocument}
             value={selectedContainer}
             disabled={terminalBusy}
             options={containers.length ? containers.map((name) => ({ value: name, label: name })) : [{ value: "", label: "default" }]}
@@ -268,6 +232,7 @@ export function TerminalTab({ api, clusterId, pod, containers, container, setCon
           Shell
           <ThemedSelect
             ariaLabel="Shell"
+            ownerDocument={terminalDocument}
             value={shell}
             disabled={terminalBusy}
             options={[

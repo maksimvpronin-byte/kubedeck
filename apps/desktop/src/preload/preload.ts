@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import type { AppFolder, DesktopInfo } from "../renderer/types";
+import type { DetachedWindowAction } from "../shared/detachedWindow";
 import type { UpdateState } from "../shared/updateState";
 
 contextBridge.exposeInMainWorld("kubedeck", {
@@ -14,6 +15,12 @@ contextBridge.exposeInMainWorld("kubedeck", {
   installUpdate: () => ipcRenderer.invoke("kubedeck:installUpdate") as Promise<UpdateState>,
   openReleases: () => ipcRenderer.invoke("kubedeck:openReleases") as Promise<void>,
   readClipboardText: () => ipcRenderer.invoke("kubedeck:readClipboardText") as Promise<string>,
+  detachedWindowAction: (name: string, action: DetachedWindowAction) => ipcRenderer.send("kubedeck:detachedWindowAction", name, action),
+  onReturnDetachedWindow: (listener: (name: string) => void) => {
+    const handler = (_event: IpcRendererEvent, name: string) => listener(name);
+    ipcRenderer.on("kubedeck:returnDetachedWindow", handler);
+    return () => ipcRenderer.removeListener("kubedeck:returnDetachedWindow", handler);
+  },
   // Progress arrives on its own rather than being polled, so a download shows a
   // moving bar. The disposer matters: About is mounted and unmounted every time
   // the section is opened, and without it each visit would leave a listener

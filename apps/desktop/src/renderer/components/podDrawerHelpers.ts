@@ -45,16 +45,17 @@ export function displayResource(resource: string) {
     .replace(/(^|\s)\S/g, (part) => part.toUpperCase());
 }
 
-export function downloadTextFile(filename: string, text: string) {
+export function downloadTextFile(filename: string, text: string, owner = document) {
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
+  const urls = owner.defaultView?.URL ?? URL;
+  const url = urls.createObjectURL(blob);
+  const link = owner.createElement("a");
   link.href = url;
   link.download = filename;
-  document.body.appendChild(link);
+  owner.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  urls.revokeObjectURL(url);
 }
 
 export function eventTargetForOpen(event: ResourceRow) {

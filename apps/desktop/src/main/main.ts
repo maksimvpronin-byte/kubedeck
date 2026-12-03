@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { type DetachedWindowAction, LOG_WINDOW_PREFIX, MAX_TERMINAL_SESSIONS, TERMINAL_WINDOW_PREFIX } from "../shared/detachedWindow";
 import { readLastKubeconfigDirectory, rememberKubeconfigDirectory } from "./backend/config/lastDirectory";
 import { startGateway } from "./backend/gateway";
 import { appendRotatingLog } from "./logRotation";
@@ -13,6 +14,7 @@ import { createUpdateController, type UpdateController } from "./updates";
 import { isForwardedServiceUrl, readWindowState, restorableWindowState, writeWindowState } from "./windowState";
 
 let mainWindow: BrowserWindow | null = null;
+const detachedWindows = new Map<string, BrowserWindow>();
 let gatewayUrl = "";
 let gateway: GatewayHandle | null = null;
 let gatewaySessionToken = "";
@@ -196,6 +198,7 @@ async function createWindow() {
       sandbox: true,
     },
   });
+  const owner = mainWindow;
 
   if (saved?.maximized) mainWindow.maximize();
   // Normal bounds, so a window closed maximized comes back maximized over the
@@ -203,6 +206,56 @@ async function createWindow() {
   mainWindow.on("close", () => {
     if (!mainWindow) return;
     writeWindowState(appDataRoot(), { bounds: mainWindow.getNormalBounds(), maximized: mainWindow.isMaximized() });
+    closeDetachedWindows();
+  });
+
+  owner.webContents.setWindowOpenHandler(({ url, frameName, postBody }) => {
+    const terminal = frameName.startsWith(TERMINAL_WINDOW_PREFIX);
+    const prefix = terminal ? TERMINAL_WINDOW_PREFIX : LOG_WINDOW_PREFIX;
+    if (
+      url === "about:blank" &&
+      !postBody &&
+      frameName.startsWith(prefix) &&
+      /^[a-f0-9-]{36}$/.test(frameName.slice(prefix.length)) &&
+      !detachedWindows.has(frameName) &&
+      (!terminal || [...detachedWindows.keys()].filter((name) => name.startsWith(TERMINAL_WINDOW_PREFIX)).length < MAX_TERMINAL_SESSIONS)
+    ) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          width: 1000,
+          height: 640,
+          minWidth: 480,
+          minHeight: 320,
+          backgroundColor: windowBackgroundColor(),
+          ...(icon ? { icon } : {}),
+        },
+      };
+    }
+    if (isForwardedServiceUrl(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  owner.webContents.on("did-create-window", (detachedWindow, { frameName }) => {
+    detachedWindows.set(frameName, detachedWindow);
+    // A pending xterm paint can still be scheduled in the window it just left.
+    // Keep those frames running even if that window is covered or minimized.
+    owner.webContents.backgroundThrottling = false;
+    detachedWindow.webContents.backgroundThrottling = false;
+    detachedWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    detachedWindow.webContents.on("will-frame-navigate", (event) => event.preventDefault());
+    detachedWindow.on("close", (event) => {
+      if (owner.isDestroyed() || owner.webContents.isCrashed()) return;
+      event.preventDefault();
+      owner.webContents.send("kubedeck:returnDetachedWindow", frameName);
+    });
+    detachedWindow.on("closed", () => {
+      detachedWindows.delete(frameName);
+      if (detachedWindows.size === 0 && !owner.isDestroyed() && !owner.webContents.isDestroyed()) owner.webContents.backgroundThrottling = true;
+    });
+  });
+  owner.webContents.on("render-process-gone", closeDetachedWindows);
+  owner.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) closeDetachedWindows();
   });
 
   const devUrl = resolveDevServerUrl();
@@ -217,14 +270,32 @@ async function createWindow() {
   mainWindow.webContents.on("will-navigate", (event, url) => {
     if (!isAllowedRendererNavigation(url, devUrl)) event.preventDefault();
   });
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isForwardedServiceUrl(url)) void shell.openExternal(url);
-    return { action: "deny" };
-  });
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
 }
+
+function closeDetachedWindows() {
+  for (const detachedWindow of detachedWindows.values()) detachedWindow.destroy();
+}
+
+function focusWindow(target: BrowserWindow) {
+  if (target.isMinimized()) target.restore();
+  target.focus();
+}
+
+ipcMain.on("kubedeck:detachedWindowAction", (event, name: string, action: DetachedWindowAction) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) return;
+  const detachedWindow = detachedWindows.get(name);
+  if (!detachedWindow) return;
+  if (action === "focus") focusWindow(detachedWindow);
+  if (action === "focusMain") focusWindow(mainWindow);
+  if (action === "close") {
+    const wasFocused = detachedWindow.isFocused();
+    detachedWindow.destroy();
+    if (wasFocused) focusWindow(mainWindow);
+  }
+});
 
 function resolveDevServerUrl() {
   const value = process.env.VITE_DEV_SERVER_URL;
@@ -372,7 +443,10 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", (event) => {
-  if (quitAfterGatewayShutdown) return;
+  if (quitAfterGatewayShutdown) {
+    closeDetachedWindows();
+    return;
+  }
   event.preventDefault();
   logDesktop("desktop shutdown");
   void stopNodeGateway("before-quit").finally(() => {

@@ -1,3 +1,9 @@
+## 2.34.0 - Detachable terminals and logs
+
+- Pod Terminal and Node SSH tabs can move into separate windows. Their live sessions and terminal history stay with them.
+- Pod and Deployment logs can move into separate windows with their search, filters and scroll position. Pod Follow continues while browsing other resources.
+- Windows releases include an x64 MSI, an installer EXE and a portable EXE.
+
 ## 2.33.2 - Resource workflow test coverage
 
 - Added behavior tests for bulk actions across cluster switches, namespace

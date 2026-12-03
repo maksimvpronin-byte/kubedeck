@@ -67,7 +67,7 @@ export function ErrorPanel({ error, title, copyLabel, t, onRetry, onOpenSettings
           {scope ? <p className="error-scope">{scope}</p> : null}
           <p>{error.message}</p>
         </div>
-        <button className="icon-text" onClick={() => navigator.clipboard.writeText(text)} title={copyLabel}>
+        <button className="icon-text" onClick={(event) => void event.currentTarget.ownerDocument.defaultView?.navigator.clipboard?.writeText(text).catch(() => undefined)} title={copyLabel}>
           <Copy size={15} />
           {copyLabel}
         </button>

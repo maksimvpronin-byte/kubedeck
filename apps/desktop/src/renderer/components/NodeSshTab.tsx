@@ -6,7 +6,8 @@ import type { ApiClient } from "../api";
 import type { ResourceRow, Settings } from "../types";
 import { resolveSshDefaults } from "../utils/sshDefaults";
 import { terminalThemeFromCss } from "../utils/terminalTheme";
-import { copyTerminalSelection, disconnectTerminal, pasteOnRightClick, fitAndResizeTerminal, sendTerminalResizeIfChanged, terminalStatusClass, type TerminalSize } from "../utils/xtermSession";
+import { copyTerminalSelection, disconnectTerminal, pasteOnRightClick, sendTerminalResizeIfChanged, terminalStatusClass, type TerminalSize } from "../utils/xtermSession";
+import { useTerminalViewport } from "../hooks/useTerminalViewport";
 
 type AuthMethod = "agent" | "password" | "privateKey";
 
@@ -70,10 +71,11 @@ interface NodeSshTabProps {
   node: ResourceRow;
   settings?: Settings;
   active?: boolean;
+  terminalDocument?: Document;
   t?: (key: string) => string;
 }
 
-export function NodeSshTab({ api, clusterId, node, settings, active = true, t }: NodeSshTabProps) {
+export function NodeSshTab({ api, clusterId, node, settings, active = true, terminalDocument, t }: NodeSshTabProps) {
   const label = (key: string) => {
     const translated = t?.(key);
     return !translated || translated === key ? englishFallback(key) : translated;
@@ -106,21 +108,6 @@ export function NodeSshTab({ api, clusterId, node, settings, active = true, t }:
   const copyTimerRef = useRef<number | null>(null);
   const lastCopiedSelectionRef = useRef("");
   const lastResizeRef = useRef<TerminalSize | null>(null);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setTimeout(() => {
-      const terminal = terminalRef.current;
-      const fit = fitRef.current;
-      const bounds = hostRef.current?.getBoundingClientRect();
-      if (!terminal || !fit || !bounds || bounds.width <= 0 || bounds.height <= 0) return;
-      fitAndResizeTerminal(fit, socketRef.current, terminal, lastResizeRef);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [active]);
-
   useEffect(() => {
     if (socketRef.current) return;
     setHost(defaultHost);
@@ -171,23 +158,7 @@ export function NodeSshTab({ api, clusterId, node, settings, active = true, t }:
     terminalRef.current = terminal;
     fitRef.current = fit;
 
-    const fitAndResize = () => {
-      const bounds = hostRef.current?.getBoundingClientRect();
-      if (!activeRef.current || !bounds || bounds.width <= 0 || bounds.height <= 0) return;
-      fitAndResizeTerminal(fit, socketRef.current, terminal, lastResizeRef);
-    };
-    const resizeObserver = typeof ResizeObserver !== "undefined" && hostRef.current ? new ResizeObserver(() => window.requestAnimationFrame(() => window.requestAnimationFrame(fitAndResize))) : null;
-    if (hostRef.current) resizeObserver?.observe(hostRef.current);
-    window.addEventListener("resize", fitAndResize);
-    const onThemeChange = () => {
-      terminal.options.theme = terminalThemeFromCss();
-    };
-    window.addEventListener("kubedeck-theme-change", onThemeChange);
-
     return () => {
-      window.removeEventListener("resize", fitAndResize);
-      window.removeEventListener("kubedeck-theme-change", onThemeChange);
-      resizeObserver?.disconnect();
       stopPasteOnRightClick();
       disconnectTerminal(socketRef, setConnected, setStatus, setConnecting);
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
@@ -196,6 +167,8 @@ export function NodeSshTab({ api, clusterId, node, settings, active = true, t }:
       fitRef.current = null;
     };
   }, [node.uid]);
+
+  useTerminalViewport({ hostRef, terminalRef, fitRef, socketRef, lastResizeRef, active, targetKey: node.uid, terminalDocument });
 
   function connect() {
     if (socketRef.current || connecting) return;

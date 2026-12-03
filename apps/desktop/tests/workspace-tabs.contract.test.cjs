@@ -32,8 +32,6 @@ test("bottom Terminal Workspace owns Pod and Node SSH sessions outside the resou
   assert.match(terminalsHook, /function openBottomNodeSsh/);
   assert.match(terminalsHook, /kind: "pod"/);
   assert.match(terminalsHook, /kind: "node-ssh"/);
-  assert.match(terminalsHook, /const MAX_BOTTOM_TERMINALS = 5;/);
-  assert.match(terminalsHook, /bottomTerminals\.length >= MAX_BOTTOM_TERMINALS/);
   assert.match(drawer, /onOpenTerminal\(pod, containers/);
   assert.match(drawer, /onOpenNodeSsh\(pod\)/);
   assert.doesNotMatch(drawer, /import \{ NodeSshTab \}/);
@@ -57,7 +55,7 @@ test("bottom Terminal Workspace owns Pod and Node SSH sessions outside the resou
   assert.match(styles, /\.bottom-terminal-session\s*\{[^}]*visibility:\s*hidden/s);
   assert.doesNotMatch(styles, /\.bottom-terminal-session\s*\{[^}]*display:\s*none/s);
   assert.match(uiState, /bottomTerminalHeight\?: number/);
-  assert.match(ssh, /activeRef = useRef\(active\)/);
+  assert.match(ssh, /useTerminalViewport\(/);
   assert.match(ssh, /sendTerminalResizeIfChanged/);
   assert.deepEqual(model.clampBottomTerminalHeight(400, 900), 400);
   assert.deepEqual(model.clampBottomTerminalHeight(100, 900), 180);
@@ -134,14 +132,13 @@ test("hidden terminals never fit or resize the PTY", () => {
   const ssh = fs.readFileSync(path.join(rendererRoot, "components/NodeSshTab.tsx"), "utf8");
   const panel = fs.readFileSync(path.join(rendererRoot, "components/BottomTerminalPanel.tsx"), "utf8");
   const xtermSession = fs.readFileSync(path.join(rendererRoot, "utils/xtermSession.ts"), "utf8");
-  assert.match(terminal, /const activeRef = useRef\(active\)/);
-  assert.match(terminal, /if \(!activeRef\.current\) return/);
-  assert.match(terminal, /bounds\.width <= 0 \|\| bounds\.height <= 0/);
-  assert.match(ssh, /const activeRef = useRef\(active\)/);
-  assert.match(ssh, /!activeRef\.current \|\| !bounds/);
-  assert.match(ssh, /bounds\.width <= 0 \|\| bounds\.height <= 0/);
+  const viewport = fs.readFileSync(path.join(rendererRoot, "hooks/useTerminalViewport.ts"), "utf8");
+  assert.match(terminal, /useTerminalViewport\(\{[^}]*\bactive\b/);
+  assert.match(ssh, /useTerminalViewport\(\{[^}]*\bactive\b/);
+  assert.match(viewport, /if \(!active \|\| frame !== undefined\) return/);
+  assert.match(viewport, /width > 0 && height > 0/);
   assert.match(xtermSession, /lastSize\.cols === cols && lastSize\.rows === rows/);
-  assert.match(panel, /active=\{!collapsed && target\.id === activeId\}/);
+  assert.match(panel, /active=\{!collapsed && target\.id === selectedTarget\?\.id\}/);
 });
 
 // grep contract: asserts on source text, not behaviour.

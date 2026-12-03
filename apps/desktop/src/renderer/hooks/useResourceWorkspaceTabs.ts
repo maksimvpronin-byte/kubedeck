@@ -55,6 +55,8 @@ export function useResourceWorkspaceTabs({
   const [activeResourceTabId, setActiveResourceTabId] = useState<string | null>(null);
   const [drawerTabMemory, setDrawerTabMemory] = useState<DrawerTabMemory>({});
   const resourceActivationRef = useRef(0);
+  const latestTabs = useRef(resourceWorkspaceTabs);
+  latestTabs.current = resourceWorkspaceTabs;
 
   const activeResourceWorkspaceTab = resourceWorkspaceTabs.find((tab) => tab.id === activeResourceTabId) ?? null;
   const displayedResourceWorkspaceTab: ResourceWorkspaceTab | null =
@@ -99,47 +101,81 @@ export function useResourceWorkspaceTabs({
   }, [activeCluster?.id, activeCluster?.displayName, selectedTarget, section]);
 
   const showResourceTab = useCallback(
-    async (tab: ResourceWorkspaceTab) => {
+    async (tab: ResourceWorkspaceTab, returningLogs?: AbortSignal) => {
+      if (returningLogs?.aborted) return false;
       const cluster = clusters.find((item) => item.id === tab.clusterId);
       if (!cluster || !api) {
-        setResourceWorkspaceTabs((current) => current.map((item) => (item.id === tab.id ? { ...item, status: "unavailable" } : item)));
-        return;
+        if (!returningLogs) setResourceWorkspaceTabs((current) => current.map((item) => (item.id === tab.id ? { ...item, status: "unavailable" } : item)));
+        return false;
       }
-      drawerDirtyRef.current = false;
       const requestId = ++resourceActivationRef.current;
-      setActiveResourceTabId(tab.id);
-      setResourceWorkspaceTabs((current) => current.map((item) => (item.id === tab.id ? { ...item, status: "loading" } : item)));
+      if (!returningLogs) {
+        drawerDirtyRef.current = false;
+        setActiveResourceTabId(tab.id);
+        setResourceWorkspaceTabs((current) => current.map((item) => (item.id === tab.id ? { ...item, status: "loading" } : item)));
+      }
       if (activeCluster?.id !== cluster.id) {
         try {
           await openCluster(cluster);
         } catch {
           // openCluster has put the failure on screen. The tab has to leave
           // "loading", or it spins for as long as it stays open.
-          if (resourceActivationRef.current === requestId) setResourceWorkspaceTabs((current) => current.map((item) => (item.id === tab.id ? { ...item, status: "unavailable" } : item)));
-          return;
+          if (!returningLogs && resourceActivationRef.current === requestId) {
+            setResourceWorkspaceTabs((current) => current.map((item) => (item.id === tab.id ? { ...item, status: "unavailable" } : item)));
+          }
+          return false;
         }
       }
-      if (resourceActivationRef.current !== requestId) return;
-      keepCurrentSelection();
-      setSelectedTarget({ clusterId: tab.clusterId, resource: tab.resource, row: tab.row });
-      setSection(tab.section);
-      setResourceTab(tab.resource);
+      if (returningLogs?.aborted || resourceActivationRef.current !== requestId) return false;
+      if (!returningLogs) {
+        keepCurrentSelection();
+        setSelectedTarget({ clusterId: tab.clusterId, resource: tab.resource, row: tab.row });
+        setSection(tab.section);
+        setResourceTab(tab.resource);
+      }
       try {
-        const response = await api.resources(tab.clusterId, tab.resource, tab.namespace);
-        if (resourceActivationRef.current !== requestId) return;
-        const row = response.items.find((item) => item.uid === tab.row.uid || (item.name === tab.row.name && String(item.namespace || "_cluster") === tab.namespace));
-        setResourceWorkspaceTabs((current) => current.map((item) => (item.id === tab.id ? { ...item, row: row ?? item.row, status: row ? "ready" : "not-found" } : item)));
+        const response = await api.resources(tab.clusterId, tab.resource, tab.namespace, returningLogs);
+        if (returningLogs?.aborted || resourceActivationRef.current !== requestId) return false;
+        const row = response.items.find((item) =>
+          returningLogs
+            ? resourceWorkspaceTabId(tab.clusterId, tab.resource, item) === tab.id
+            : item.uid === tab.row.uid || (item.name === tab.row.name && String(item.namespace || "_cluster") === tab.namespace),
+        );
+        if (returningLogs) {
+          if (!row) return false;
+          drawerDirtyRef.current = false;
+          pinNextSelectionRef.current = false;
+          keepCurrentSelection();
+          setActiveResourceTabId(latestTabs.current.some(({ id }) => id === tab.id) ? tab.id : null);
+          setDrawerTabMemory((current) => rememberDrawerTab(current, tab.resource, "logs"));
+          setSection(tab.section);
+          setResourceTab(tab.resource);
+        }
+        setResourceWorkspaceTabs((current) =>
+          current.map((item) => (item.id === tab.id ? { ...item, row: row ?? item.row, status: row ? "ready" : "not-found", drawerTab: returningLogs ? "logs" : item.drawerTab } : item)),
+        );
         setSelectedTarget(row ? { clusterId: tab.clusterId, resource: tab.resource, row } : null);
+        return Boolean(row);
       } catch (err) {
-        if (resourceActivationRef.current !== requestId) return;
-        setResourceWorkspaceTabs((current) => current.map((item) => (item.id === tab.id ? { ...item, status: "unavailable" } : item)));
+        if (returningLogs?.aborted || resourceActivationRef.current !== requestId) return false;
+        if (!returningLogs) setResourceWorkspaceTabs((current) => current.map((item) => (item.id === tab.id ? { ...item, status: "unavailable" } : item)));
         setError(asErrorInfo(err));
+        return false;
       }
     },
     [api, activeCluster?.id, clusters, keepCurrentSelection, openCluster],
   );
 
   const activateResourceTab = useCallback((tab: ResourceWorkspaceTab) => confirmDrawerNavigation(() => showResourceTab(tab), tab.section), [confirmDrawerNavigation, showResourceTab]);
+
+  const openLogsResource = useCallback(
+    (target: ResourceWorkspaceTab, signal: AbortSignal, onOpened: (opened: boolean) => void) =>
+      confirmDrawerNavigation(async () => {
+        const opened = await showResourceTab(target, signal);
+        if (!signal.aborted) onOpened(opened);
+      }, target.section),
+    [confirmDrawerNavigation, showResourceTab],
+  );
 
   function closeResourceTab(id: string) {
     if (id === activeResourceTabId) confirmDrawerNavigation(() => removeResourceTab(id));
@@ -195,6 +231,7 @@ export function useResourceWorkspaceTabs({
     activeResourceWorkspaceTab,
     displayedResourceWorkspaceTab,
     activateResourceTab,
+    openLogsResource,
     closeResourceTab,
     closeDisplayedResource,
     closeTransientDrawerFromBackground,
