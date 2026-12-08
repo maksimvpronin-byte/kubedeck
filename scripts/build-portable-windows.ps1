@@ -193,21 +193,22 @@ function Ensure-NodePtyElectronModule {
             throw "Electron executable is unavailable. Run: npm.cmd ci --no-audit --no-fund"
         }
         Invoke-Native -FilePath "node" -Arguments @((Join-Path $Root "scripts\ensure-electron.cjs"))
-        Write-Info "Rebuilding node-pty for Electron $ElectronVersion win32 x64."
-        Invoke-Native -FilePath $ElectronRebuild -Arguments @(
-            "--force",
-            "--only", "node-pty",
-            "--version", $ElectronVersion,
-            "--arch", "x64",
-            "--module-dir", $Root
-        )
+        $ProbeArgs = @("-e", "require('node-pty'); console.log('node-pty Electron OK:', process.versions.electron, process.arch)")
         $PreviousElectronRunAsNode = $env:ELECTRON_RUN_AS_NODE
         try {
             $env:ELECTRON_RUN_AS_NODE = "1"
-            Invoke-Native -FilePath $ElectronBin -Arguments @(
-                "-e",
-                "require('node-pty'); console.log('node-pty Electron OK:', process.versions.electron, process.arch)"
-            )
+            & $ElectronBin @ProbeArgs
+            if ($LASTEXITCODE -ne 0) {
+                Write-Info "Rebuilding node-pty for Electron $ElectronVersion win32 x64."
+                Invoke-Native -FilePath $ElectronRebuild -Arguments @(
+                    "--force",
+                    "--only", "node-pty",
+                    "--version", $ElectronVersion,
+                    "--arch", "x64",
+                    "--module-dir", (Join-Path $Root "apps\desktop")
+                )
+                Invoke-Native -FilePath $ElectronBin -Arguments $ProbeArgs
+            }
         }
         finally {
             $env:ELECTRON_RUN_AS_NODE = $PreviousElectronRunAsNode
@@ -301,8 +302,13 @@ try {
     Push-Location $DesktopDir
     try {
         $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
-        Invoke-Native -FilePath "npm.cmd" -Arguments @("run", "dist:win")
-        Invoke-Native -FilePath "npm.cmd" -Arguments @("run", "dist:win:msi")
+        $UnsignedUpdaterArgs = @()
+        if (-not $env:WIN_CSC_LINK -and -not $env:CSC_LINK) {
+            # This release pipeline also builds without Authenticode credentials. Keep those builds compatible with updater 6.
+            $UnsignedUpdaterArgs = @("--", "--config.win.verifyUpdateCodeSignature=false")
+        }
+        Invoke-Native -FilePath "npm.cmd" -Arguments (@("run", "dist:win") + $UnsignedUpdaterArgs)
+        Invoke-Native -FilePath "npm.cmd" -Arguments (@("run", "dist:win:msi") + $UnsignedUpdaterArgs)
     }
     finally {
         Pop-Location

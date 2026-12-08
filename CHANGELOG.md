@@ -1,3 +1,8 @@
+## 2.34.1 - CPU quota display and dependency fixes
+
+- **Resource quotas.** CPU usage and its quota share one unit. If either value reaches one core, the row shows both in cores, for example `22.5 / 40 cores`. Smaller pairs use millicores.
+- **Security.** Updated `ws` in the desktop app and `cross-spawn`, `tar`, `minimatch` and `glob` in the build toolchain. The packaged app ships `ws` 8.23.1.
+
 ## 2.34.0 - Detachable terminals and logs
 
 - Pod Terminal and Node SSH tabs can move into separate windows. Their live sessions and terminal history stay with them.

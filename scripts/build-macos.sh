@@ -81,7 +81,7 @@ export npm_config_fetch_timeout=300000
   --only node-pty \
   --version "$ELECTRON_VERSION" \
   --arch arm64 \
-  --module-dir "$ROOT"
+  --module-dir "$ROOT/apps/desktop"
 
 ELECTRON_RUN_AS_NODE=1 "$ELECTRON_BIN" \
   -e "require('node-pty'); console.log('node-pty Electron OK:', process.versions.electron, process.arch)"

@@ -1,6 +1,6 @@
 {
   "name": "kubedeck",
-  "version": "2.34.0",
+  "version": "2.34.1",
   "private": true,
   "license": "Apache-2.0",
   "workspaces": [
@@ -25,7 +25,9 @@
     "smoke:cluster": "node scripts/cluster-smoke.cjs"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.3"
+    "@biomejs/biome": "2.5.3",
+    "node-gyp": "file:vendor/node-gyp-12.4.0-tar8.tgz",
+    "tar": "8.1.5"
   },
   "allowScripts": {
     "esbuild@0.21.5": true,
@@ -36,6 +38,6 @@
     "electron@43.8.3": true
   },
   "overrides": {
-    "minimatch@>=7.0.0 <11.0.1": "11.0.1"
+    "minimatch@>=7.0.0 <11.0.11": "11.0.11"
   }
 }

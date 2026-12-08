@@ -1,12 +1,12 @@
-import { formatBytes } from "../../shared/formatQuantity";
 import type { ReactNode } from "react";
+import { formatBytes, formatCpuMillicores } from "../../shared/formatQuantity";
 import type { ResourceRow, ServiceEndpointsResponse, UsageHistoryResponse } from "../types";
-import { NodeMetadataSection } from "./NodeMetadataSection";
-import { ServiceAddressesSection } from "./ServiceAddressesSection";
-import { UsageHistoryChart } from "./UsageHistoryChart";
 import { isKubernetesFailure, kubernetesStatusTone } from "../utils/kubernetesStatusTone";
 import { formatAge } from "../utils/time";
+import { NodeMetadataSection } from "./NodeMetadataSection";
 import { metricPercent, ResourceUsageBar } from "./ResourceUsageBar";
+import { ServiceAddressesSection } from "./ServiceAddressesSection";
+import { UsageHistoryChart } from "./UsageHistoryChart";
 
 interface Props {
   row: ResourceRow;
@@ -400,7 +400,7 @@ function warningEvents(events: ResourceRow[]) {
     .sort((a, b) => Date.parse(String(b.createdAt || "")) - Date.parse(String(a.createdAt || "")));
 }
 
-function QuotaUsage({ rows }: { rows: Array<{ resource: string; used: string; hard: string; displayUsed: string; displayHard: string; ratio: number | null }> }) {
+function QuotaUsage({ rows }: { rows: ReturnType<typeof quotaRows> }) {
   return (
     <section className="resource-summary-section quota-usage">
       <div className="resource-summary-section-title">Quota usage</div>
@@ -408,9 +408,7 @@ function QuotaUsage({ rows }: { rows: Array<{ resource: string; used: string; ha
         <div className={`quota-usage-row is-${row.ratio !== null && row.ratio >= 95 ? "danger" : row.ratio !== null && row.ratio >= 80 ? "warning" : "normal"}`} key={row.resource}>
           <div>
             <strong title={row.resource}>{row.resource}</strong>
-            <span title={`${row.used} / ${row.hard || "—"}`}>
-              {row.displayUsed} / {row.displayHard || "—"}
-            </span>
+            <span title={`${row.used} / ${row.hard || "—"}`}>{row.displayUsage}</span>
           </div>
           {row.ratio === null ? null : (
             <>
@@ -435,7 +433,7 @@ function quotaRows(value: unknown) {
       const used = String(item.used || "0");
       const hard = String(item.hard || "");
       const resource = String(item.resource || "resource");
-      return [{ resource, used, hard, displayUsed: formatQuotaQuantity(resource, used), displayHard: formatQuotaQuantity(resource, hard), ratio: quantityRatio(used, hard) }];
+      return [{ resource, used, hard, displayUsage: formatQuotaUsage(resource, used, hard), ratio: quantityRatio(used, hard) }];
     })
     .sort((a, b) => (b.ratio ?? -1) - (a.ratio ?? -1));
 }
@@ -450,6 +448,24 @@ export function formatQuotaQuantity(resource: string, value: string) {
   if (!value || value === "0" || !/(memory|storage)/i.test(resource)) return value;
   const bytes = parseKubeQuantity(value);
   return bytes === null ? value : formatBytes(bytes);
+}
+
+function formatQuotaUsage(resource: string, used: string, hard: string) {
+  if (/^(?:(?:requests|limits)\.)?cpu$/i.test(resource)) {
+    const usedCores = parseKubeQuantity(used);
+    const hardCores = parseKubeQuantity(hard);
+    if (usedCores !== null && (hardCores !== null || !hard)) {
+      if (Math.max(usedCores, hardCores ?? 0) >= 1) {
+        const usedText = Number(usedCores.toFixed(3));
+        if (hardCores === null) return `${usedText} ${usedText === 1 ? "core" : "cores"} / —`;
+        return `${usedText} / ${Number(hardCores.toFixed(3))} cores`;
+      }
+      const usedText = formatCpuMillicores(usedCores * 1000);
+      const hardText = hardCores === null ? "—" : formatCpuMillicores(hardCores * 1000);
+      return `${usedText} / ${hardText}`;
+    }
+  }
+  return `${formatQuotaQuantity(resource, used)} / ${formatQuotaQuantity(resource, hard) || "—"}`;
 }
 
 function parseKubeQuantity(value: string) {

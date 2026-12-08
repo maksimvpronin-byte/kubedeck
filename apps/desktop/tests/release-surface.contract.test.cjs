@@ -93,6 +93,37 @@ test("2.7.6 resource surfaces align compare panes and render compact operational
   assert.equal(model.formatQuotaQuantity("pods", "25"), "25");
 });
 
+test("Quota usage displays both CPU quantities in the same unit", () => {
+  const { createElement } = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const { JSDOM } = require("jsdom");
+  const { ResourceSummary } = loadTypeScript("components/ResourceSummary.tsx", { "react/jsx-runtime": require("react/jsx-runtime") }, "quota-markup");
+
+  for (const [resource, used, hard, display, percent] of [
+    ["limits.cpu", "22500m", "40", "22.5 / 40 cores", "56%"],
+    ["requests.cpu", "4770m", "12", "4.77 / 12 cores", "40%"],
+    ["cpu", "500m", "1000m", "0.5 / 1 cores", "50%"],
+    ["limits.cpu", "1001m", "750m", "1.001 / 0.75 cores", "133%"],
+    ["requests.cpu", "0.25", "999m", "250m / 999m", "25%"],
+    ["limits.cpu", "1000m", "", "1 core / —", undefined],
+    ["requests.memory", "1536Mi", "2Gi", "1.5 GiB / 2 GiB", "75%"],
+  ]) {
+    const markup = renderToStaticMarkup(
+      createElement(ResourceSummary, {
+        resource: "resourcequotas",
+        row: { name: "quota", quotaUsage: [{ resource, used, hard }] },
+        now: 0,
+      }),
+    );
+    const row = JSDOM.fragment(markup).querySelector(".quota-usage-row");
+    assert.ok(row, resource);
+    const amount = row.querySelector("div:first-child > span");
+    assert.equal(amount.textContent, display);
+    assert.equal(amount.title, `${used} / ${hard || "—"}`);
+    assert.equal(row.querySelector("b")?.textContent, percent);
+  }
+});
+
 // release contract: asserts on the shape of a release, which has no behaviour.
 test("2.8.0 usage, local lazy boundaries, folding, and seamless tabs stay contracted", () => {
   const app = fs.readFileSync(path.join(rendererRoot, "App.tsx"), "utf8");

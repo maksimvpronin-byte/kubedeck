@@ -9,7 +9,7 @@ electron-builder, test helpers and type definitions — is not redistributed and
 is therefore not listed here.
 
 The versions below were verified against the committed `package-lock.json` for
-KubeDeck 2.34.0. Update this document whenever a production dependency is
+KubeDeck 2.34.1. Update this document whenever a production dependency is
 added, removed or upgraded.
 
 ## Runtime platform
@@ -31,7 +31,7 @@ modify those files.
 | `electron-updater` | 6.8.12 | MIT |
 | `node-pty` | 1.1.0 | MIT |
 | `ssh2` | 1.17.0 | MIT |
-| `ws` | 8.21.0 | MIT |
+| `ws` | 8.23.1 | MIT |
 | `yaml` | 2.8.4 | ISC |
 
 ## Transitive production dependencies

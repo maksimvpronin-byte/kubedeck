@@ -79,7 +79,7 @@ export npm_config_fetch_timeout=300000
   --only node-pty \
   --version "$ELECTRON_VERSION" \
   --arch x64 \
-  --module-dir "$ROOT"
+  --module-dir "$ROOT/apps/desktop"
 
 step "Packaging Linux x64 AppImage"
 npm --workspace apps/desktop run dist:linux

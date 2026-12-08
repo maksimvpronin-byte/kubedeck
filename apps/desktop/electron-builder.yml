@@ -1,9 +1,10 @@
 appId: dev.kubedeck.app
 productName: KubeDeck
 artifactName: ${productName}-${version}-${arch}.${ext}
-npmRebuild: false
-nodeGypRebuild: false
-buildDependenciesFromSource: false
+nativeModules:
+  npmRebuild: false
+  nodeGypRebuild: false
+  buildDependenciesFromSource: false
 afterPack: scripts/electron-after-pack.cjs
 
 # Where the update metadata says the update lives. electron-updater reads
@@ -19,27 +20,27 @@ publish:
   provider: github
   owner: maksimvpronin-byte
   repo: kubedeck
+# Keep update metadata compatible with the electron-updater 6 clients.
+electronUpdaterCompatibility: ">=6"
 
 directories:
   output: release
 
-files:
-  - dist/**/*
-  - package.json
-  # Window, taskbar and Alt+Tab icons are loaded at runtime, so the icon files
-  # must be part of the payload and not only of the installer metadata.
-  - assets/icon.ico
-  - assets/icon-512.png
+fileOptions:
+  files:
+    - dist/**/*
+    - package.json
+    # Window, taskbar and Alt+Tab icons are loaded at runtime, so the icon files
+    # must be part of the payload and not only of the installer metadata.
+    - assets/icon.ico
+    - assets/icon-512.png
 
-asarUnpack:
-  - node_modules/node-pty/**/*
+asar:
+  unpack:
+    - node_modules/node-pty/**/*
 
 win:
   icon: assets/icon.ico
-  # Keep rcedit enabled so the packaged KubeDeck.exe carries the KubeDeck icon
-  # and version info. Signing stays off: builds run without a certificate and
-  # with CSC_IDENTITY_AUTO_DISCOVERY=false.
-  signAndEditExecutable: true
   target:
     # The installer is the only Windows artifact an update can replace in place,
     # so it comes first and `latest.yml` points at it.
@@ -73,10 +74,10 @@ msi:
 mac:
   icon: assets/icon.icns
   category: public.app-category.developer-tools
-  hardenedRuntime: true
-  gatekeeperAssess: false
-  entitlements: assets/entitlements.mac.plist
-  entitlementsInherit: assets/entitlements.mac.plist
+  sign:
+    hardenedRuntime: true
+    entitlements: assets/entitlements.mac.plist
+    entitlementsInherit: assets/entitlements.mac.plist
   target:
     - target: dmg
       arch:
