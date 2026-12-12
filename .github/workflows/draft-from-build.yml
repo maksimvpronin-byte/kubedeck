@@ -1,0 +1,94 @@
+name: Draft from verified release build
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful manual Release run on main
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  draft:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUN_ID: ${{ inputs.run_id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Match the build to a verified commit and an existing release tag
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run=$(gh api "$api/runs/$RUN_ID")
+          jq -e '.path == ".github/workflows/release.yml" and .event == "workflow_dispatch" and .head_branch == "main" and .conclusion == "success"' <<<"$run"
+          sha=$(jq -r .head_sha <<<"$run")
+          git merge-base --is-ancestor "$sha" HEAD
+          gh api "$api/workflows/verify.yml/runs?head_sha=$sha&event=push" |
+            jq -e 'any(.workflow_runs[]; .head_branch == "main" and .conclusion == "success")'
+          version=$(git show "$sha:package.json" | jq -r .version)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          git merge-base --is-ancestor "refs/tags/$tag" "$sha"
+          # A test fix can unblock packaging without moving the public tag.
+          git diff --exit-code "refs/tags/$tag" "$sha" -- . ':(exclude)apps/desktop/tests/*.test.cjs'
+          git show "refs/tags/$tag:docs/releases/RELEASE_NOTES_$version.md" > "$RUNNER_TEMP/notes.md"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          pattern: packages-*
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Verify update manifests and create a draft
+        working-directory: release-artifacts
+        run: |
+          set -euo pipefail
+          ruby <<'RUBY'
+          require "yaml"
+          require "digest"
+          v = ENV.fetch("VERSION")
+          mac = "KubeDeck-#{v}-arm64"
+          setup = "KubeDeck-Setup-#{v}-x64"
+          manifests = {
+            "latest-mac.yml" => ["#{mac}.zip", "#{mac}.dmg"],
+            "latest-linux.yml" => ["KubeDeck-#{v}-x86_64.AppImage"],
+            "latest.yml" => ["#{setup}.exe"]
+          }
+          expected = manifests.keys + manifests.values.flatten +
+            ["#{mac}.zip.blockmap", "#{mac}.dmg.blockmap", "#{setup}.exe.blockmap",
+             "#{setup}.msi", "KubeDeck-Portable-#{v}-x64.exe"]
+          abort "Unexpected assets" unless Dir.children(".").sort == expected.sort
+          expected.each do |name|
+            abort name unless File.file?(name) && !File.symlink?(name) && File.size?(name)
+          end
+          manifests.each do |name, packages|
+            data = YAML.safe_load(File.read(name), permitted_classes: [Time])
+            abort name unless data.fetch("version") == v
+            files = data.fetch("files")
+            abort name unless files.map { |f| f.fetch("url") }.sort == packages.sort
+            files.each do |file|
+              path = file.fetch("url")
+              abort path unless File.size(path) == file.fetch("size")
+              abort path unless Digest::SHA512.file(path).base64digest == file.fetch("sha512")
+              puts "Verified #{path}"
+            end
+          end
+          RUBY
+          sha256sum *
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" ./*
