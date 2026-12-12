@@ -1790,6 +1790,10 @@ test("Pod deltas require the same base and preserve full snapshot ordering and r
 });
 
 test("Deployment, Service and Node deltas match complete tables and isolate a stalled cluster", { timeout: 120000 }, async (t) => {
+  // Node runs after hooks in registration order. Stop the process before
+  // buildHelper removes its executable, which Windows locks while running.
+  let gateway;
+  t.after(() => gateway?.close());
   const { executable, temp } = await buildHelper(t);
   const { applyTableParts } = require("../dist/shared/tableRows");
   const { ClusterHelper } = require("../dist/main/backend/clusterClient/helper");
@@ -1878,8 +1882,7 @@ test("Deployment, Service and Node deltas match complete tables and isolate a st
   }
   const fast = await profile("fast", ""),
     slow = await profile("slow", "/slow");
-  const gateway = await startGateway({ appDataRoot, appVersion: "test", sessionToken: "test", log() {}, clusterHelperPath: executable, ...runtimeOptions("go") });
-  t.after(() => gateway.close());
+  gateway = await startGateway({ appDataRoot, appVersion: "test", sessionToken: "test", log() {}, clusterHelperPath: executable, ...runtimeOptions("go") });
   const base = (id) => gateway.baseUrl + "/clusters/" + id;
   const call = (cluster, route, method = "GET") => fetch(base(cluster.id) + route, { method, headers: { "X-KubeDeck-Token": "test" }, signal: AbortSignal.timeout(15000) });
   for (const cluster of [slow, fast]) assert.equal((await call(cluster, "/open", "POST")).status, 200);
