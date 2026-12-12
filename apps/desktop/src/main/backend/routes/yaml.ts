@@ -279,9 +279,11 @@ async function executeApply(
     writePlainText(response, result.stdout);
   } catch (error) {
     if (error instanceof KubectlError) {
+      const unknown = error.info.code === "WRITE_OUTCOME_UNKNOWN";
+      if (unknown) await Promise.resolve(invalidateResourceCache(clusterId)).catch(() => {});
       auditStore.append({
         action: "yaml.apply",
-        status: "failed",
+        status: unknown ? "unknown" : "failed",
         clusterId,
         namespace: target.namespace,
         resource: "yaml",

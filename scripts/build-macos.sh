@@ -108,6 +108,10 @@ export npm_config_fetch_retry_maxtimeout=120000
 export npm_config_fetch_timeout=300000
 ELECTRON_CACHE_ZIP="$HOME/Library/Caches/electron/electron-v${ELECTRON_VERSION}-darwin-arm64.zip"
 BUILDER_ARGS=()
+# Electron-builder seals the bundle after embedding the ASAR integrity digest.
+if [[ "$SIGNING_ENABLED" == false && -z "${CSC_LINK:-}" ]]; then
+  BUILDER_ARGS+=("--config.mac.sign.identity=-")
+fi
 if [[ -f "$ELECTRON_CACHE_ZIP" ]] && unzip -tqq "$ELECTRON_CACHE_ZIP" >/dev/null 2>&1; then
   printf 'Using cached Electron archive: %s\n' "$ELECTRON_CACHE_ZIP"
   BUILDER_ARGS+=("--config.electronDist=$ELECTRON_CACHE_ZIP")

@@ -1,6 +1,6 @@
 # KubeDeck release checklist
 
-Этот checklist описывает актуальный Node-only release workflow. Целевая версия берётся из root и desktop package metadata; документ не фиксирует конкретный patch номер.
+Этот checklist описывает актуальный процесс выпуска Gateway и Go. Целевая версия берётся из root и desktop package metadata; документ не фиксирует конкретный patch номер.
 
 ## Перед сборкой
 
@@ -18,7 +18,7 @@ npm --workspace apps/desktop run test:gateway
 На Windows дополнительно:
 
 ```powershell
-npm.cmd run verify:node-only
+npm.cmd run verify:release
 npm.cmd run verify:release
 npm.cmd run package:win
 ```
@@ -42,6 +42,7 @@ npm run package:mac
 - не содержит Python runtime, FastAPI/PyInstaller backend или legacy executable;
 - не содержит встроенный `kubectl`;
 - не содержит local config, kubeconfig, logs или credentials;
+- содержит исполняемый `cluster-go/kubedeck-cluster` (в Windows с расширением .exe), GO-LICENSE.txt и STREAM-LICENSES.txt;
 - содержит корректно собранный `node-pty` для целевой платформы;
 - запускает только Electron/Node-owned runtime.
 
@@ -77,7 +78,7 @@ namespace) и один watch, который тут же останавлива�
 
 ## Smoke test
 
-1. Запустить packaged приложение и проверить `/health` и `/migration/status` (`node-only`, `59 Node / 0 Python`).
+1. Запустить packaged приложение и проверить `/health` и `/migration/status` (`mixed`, `defaultExecutor=go`, `60 Node / 0 Python`). После открытия кластера проверить состояние helper и таблицу операций. Повторить с directApi выключенным и в режиме `KUBEDECK_CLUSTER_BACKEND=node`.
 2. Импортировать или открыть kubeconfig-backed cluster.
 3. Проверить namespace selector, resource list, refresh, cache и watch-driven update.
 4. Открыть resource drawer: Summary, YAML, Describe, Events, Related и Logs.

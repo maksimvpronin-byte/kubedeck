@@ -1,3 +1,4 @@
+import { runtimeOptions } from "./backend/clusterClient/runtime";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, shell } from "electron";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -93,7 +94,11 @@ async function startNodeGateway() {
   } else if (migration.migrated) {
     logDesktop("LLM secret migration completed: API key moved to encrypted storage");
   }
+  const helperDirectory = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "build");
+  const helperName = process.platform === "win32" ? "kubedeck-cluster.exe" : "kubedeck-cluster";
   gateway = await startGateway({
+    clusterHelperPath: path.join(helperDirectory, "cluster-go", helperName),
+    ...runtimeOptions(process.env.KUBEDECK_CLUSTER_BACKEND),
     sessionToken: gatewaySessionToken,
     appDataRoot: appDataRoot(),
     appVersion: app.getVersion(),

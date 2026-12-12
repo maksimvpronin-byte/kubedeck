@@ -1,10 +1,10 @@
-# KubeDeck 2.34.1
+# KubeDeck 3.0.0
 
 [English](./README.md) | [Русский](./README.ru.md)
 
 KubeDeck — настольная Kubernetes IDE для Windows, macOS и Linux. Она объединяет просмотр ресурсов, диагностику, работу с YAML, логи, терминалы, SSH, проброс портов и необязательный анализ через локальную LLM в одном Electron-приложении.
 
-KubeDeck использует **Node-only runtime внутри Electron**. Приложение не запускает и не включает в сборку Python/FastAPI backend, а также не поставляет встроенный `kubectl`.
+В Electron работает шлюз на Node. По умолчанию операции с кластером выполняет встроенный Go-процесс через client-go и системный `kubectl`.
 
 ## Основные возможности
 
@@ -41,9 +41,9 @@ KubeDeck использует **Node-only runtime внутри Electron**. Пр�
 | Слой | Технологии | Назначение |
 |---|---|---|
 | Desktop UI | Electron, React, TypeScript | Таблицы ресурсов, drawer, YAML, логи и терминалы |
-| Runtime | Node.js в Electron main process | Локальный REST/WebSocket Gateway, прямые чтения и watch Kubernetes API, запуск kubectl, кэш, поиск, диагностика и LLM |
-| Kubernetes CLI | Системный `kubectl` | Изменения, YAML, describe, логи, exec, port-forward и все чтения, которые встроенный API-клиент сделать не может |
-| Нативный терминал | `node-pty` | Pod Terminal и интерактивные сессии |
+| Runtime | Node.js + Go | Gateway, кэш и аудит в Electron, доступ к Kubernetes через Go |
+| Kubernetes CLI | Системный `kubectl` | YAML, describe, действия над ресурсами и чтения при отключённом прямом доступе |
+| Терминал Pod | client-go | В резервном режиме Node используется `node-pty` |
 | SSH | `ssh2` | Подключение к Kubernetes nodes |
 
 Локальный Gateway слушает случайный порт на `127.0.0.1`. Каждый HTTP- и WebSocket-запрос требует session token.
@@ -131,6 +131,8 @@ npm run dev
 
 Не переносите `node_modules` между операционными системами: KubeDeck использует нативную зависимость `node-pty`.
 
+Для разработки, тестов и упаковки нужен Go 1.26.4. Команда `npm run dev` собирает Go-процесс автоматически.
+
 ## Проверка проекта
 
 Полный source gate:
@@ -149,7 +151,7 @@ npm run verify
 | Renderer-тесты | `npm run test:renderer` |
 | Gateway-тесты | `npm run test:gateway` |
 | Production build | `npm run build` |
-| Проверка Node-only release | `npm run verify:node-only` |
+| Проверка Gateway и Go release | `npm run verify:release` |
 
 ## Сборка пакетов для Windows
 
@@ -165,14 +167,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
   -InstallNpmDeps
 ```
 
-Сборщик проверяет Node-only release contract, подготавливает нативные модули, запускает проверки исходников и проверяет все три пакета.
+Сборщик проверяет Gateway и Go release contract, подготавливает нативные модули, запускает проверки исходников и проверяет все три пакета.
 
 Результат:
 
 ```text
-apps\desktop\release\KubeDeck-Setup-2.34.1-x64.exe
-apps\desktop\release\KubeDeck-Setup-2.34.1-x64.msi
-apps\desktop\release\KubeDeck-Portable-2.34.1-x64.exe
+apps\desktop\release\KubeDeck-Setup-3.0.0-x64.exe
+apps\desktop\release\KubeDeck-Setup-3.0.0-x64.msi
+apps\desktop\release\KubeDeck-Portable-3.0.0-x64.exe
 ```
 
 MSI устанавливает KubeDeck для всех пользователей и требует прав администратора. Для обновления установите новый MSI. Установщик EXE поддерживает обновление из приложения.
@@ -186,8 +188,8 @@ npm run package:mac
 Результаты:
 
 ```text
-apps/desktop/release/KubeDeck-2.34.1-arm64.dmg
-apps/desktop/release/KubeDeck-2.34.1-arm64.zip
+apps/desktop/release/KubeDeck-3.0.0-arm64.dmg
+apps/desktop/release/KubeDeck-3.0.0-arm64.zip
 ```
 
 macOS-сборка не подписана Apple Developer ID и не notarized. При первом запуске используйте Finder → Applications → Control-click по KubeDeck → Open.
@@ -201,7 +203,7 @@ npm run package:linux
 Результат:
 
 ```text
-apps/desktop/release/KubeDeck-2.34.1-x86_64.AppImage
+apps/desktop/release/KubeDeck-3.0.0-x86_64.AppImage
 ```
 
 Сборщик запускает полный source gate, пересобирает `node-pty` под Electron, создаёт AppImage и проверяет release payload. AppImage не подписан.
@@ -228,7 +230,7 @@ npm.cmd ci `
 
 KubeDeck использует `kubectl` из `PATH` либо абсолютный путь к исполняемому файлу, указанный в Settings.
 
-Чтения — таблицы, потребление, поиск, Overview, Problems, связанные ресурсы — и watch таблиц идут прямо на API-сервер по одному постоянному соединению на кластер, по current context kubeconfig: клиентские сертификаты, токены, token files, exec-плагины (запускаются раз на срок жизни учётных данных) и HTTP-прокси из kubeconfig или окружения. Kubeconfig, которому нужно другое (`auth-provider`, impersonation, basic auth, SOCKS-прокси), и кластер, чьи настройки TLS или прокси клиент использовать не может, продолжают работать через `kubectl`. Settings → General → «Читать напрямую через Kubernetes API» выключает это.
+Настройка прямого чтения переключает списки, watch и логи между client-go и системным `kubectl`. Терминал, exec, Secret и проброс портов используют API в обоих режимах Go. Для диагностики запустите приложение с `KUBEDECK_CLUSTER_BACKEND=node`. Проверить выбор можно в `/migration/status`.
 
 ```bash
 kubectl version --client
@@ -289,8 +291,8 @@ Linux:
 
 ## Документация
 
-- [Release notes 2.34.1](./docs/releases/RELEASE_NOTES_2.34.1.md)
-- [Regression checklist 2.34.1](./docs/releases/REGRESSION_CHECKLIST_2.34.1.md)
+- [Release notes 3.0.0](./docs/releases/RELEASE_NOTES_3.0.0.md)
+- [Regression checklist 3.0.0](./docs/releases/REGRESSION_CHECKLIST_3.0.0.md)
 - [Статус миграции на Node](./NODE_MIGRATION_PROGRESS.md)
 - [Лицензии сторонних компонентов](./docs/third-party-notices.md)
 

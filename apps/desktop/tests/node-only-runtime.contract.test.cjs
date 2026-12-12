@@ -9,7 +9,7 @@ const read = (relativePath) => fs.readFileSync(path.join(repoRoot, relativePath)
 const forbiddenRuntimePattern =
   /startBackend|waitForBackendReady|kubedeck_backend|KUBEDECK_BACKEND_PORT|legacyBackendUrl|legacyProcessId|legacyProxy|proxyHttpRequest|proxyWebSocketUpgrade|invalidateLegacyResourceCache|clearLegacyResourceCache|backend\.pid|resources[\\/]backend/;
 
-test("KubeDeck release keeps the runtime and build pipeline Node-only", () => {
+test("KubeDeck keeps Node route ownership and excludes the legacy Python backend", () => {
   const rootPackage = JSON.parse(read("package.json").replace(/^\uFEFF/, ""));
   const desktopPackage = JSON.parse(read("apps/desktop/package.json").replace(/^\uFEFF/, ""));
   const mainSource = read("apps/desktop/src/main/main.ts");
@@ -39,7 +39,6 @@ test("KubeDeck release keeps the runtime and build pipeline Node-only", () => {
     assert.doesNotMatch(source, forbiddenRuntimePattern);
   }
 
-  assert.match(migrationSource, /mode:\s*["']node-only["']/);
   assert.match(migrationSource, /source:\s*["']node["']/);
   assert.match(mainSource, /contextIsolation:\s*true/);
   assert.match(mainSource, /nodeIntegration:\s*false/);
@@ -62,7 +61,7 @@ test("KubeDeck release keeps the runtime and build pipeline Node-only", () => {
   assert.doesNotMatch(electronBuilder, /build[\\/]backend|to:\s*backend/);
   assert.match(verifierSource, /Node-only ownership/);
   assert.match(readme, new RegExp(rootPackage.version.replace(/\./g, "\\.")));
-  assert.match(readme, /Node-only runtime/);
+  assert.match(readme, /Node gateway inside Electron/);
   assert.doesNotMatch(readme, /pip\s+install|apps[\\/]backend[\\/](?:requirements\.txt|kubedeck_backend|main\.py)/);
 
   const ownership = routeOwnershipSummary();

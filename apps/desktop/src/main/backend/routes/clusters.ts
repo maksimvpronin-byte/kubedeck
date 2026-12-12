@@ -7,6 +7,7 @@ import { readJsonBody, RequestBodyError, writeJson } from "../http";
 import { clusterCommand, kubeconfigAvailable } from "../kubectl/clusterCommand";
 import { KubectlError, writeKubectlError } from "../kubectl/errors";
 import type { KubectlRunner } from "../kubectl/runner";
+import { isRequestCancelled } from "../requestCancellation";
 import { isRecord } from "../validation";
 
 function errorMessage(error: unknown): string {
@@ -143,7 +144,16 @@ export async function writeRemoveCluster(response: ServerResponse, clusterId: st
   }
 }
 
-export async function writeOpenLastCluster(response: ServerResponse, configStore: ConfigStore, runner: KubectlRunner, onOpen?: (clusterId: string) => void): Promise<void> {
+export type NamespaceReader = (clusterId: string, signal?: AbortSignal) => Promise<Record<string, unknown>>;
+
+export async function writeOpenLastCluster(
+  response: ServerResponse,
+  configStore: ConfigStore,
+  runner: KubectlRunner,
+  onOpen?: (clusterId: string) => void,
+  read?: NamespaceReader,
+  signal?: AbortSignal,
+): Promise<void> {
   const cluster = configStore.lastOpenedCluster();
   if (!cluster) {
     writeJson(response, { cluster: null });
@@ -153,10 +163,10 @@ export async function writeOpenLastCluster(response: ServerResponse, configStore
   // Restoring the last cluster on startup is a connection like any other, so
   // the rail shows it green and a disconnect can stop it.
   onOpen?.(cluster.id);
-  await writeOpenCluster(response, cluster.id, configStore, runner);
+  await writeOpenCluster(response, cluster.id, configStore, runner, read, signal);
 }
 
-export async function writeOpenCluster(response: ServerResponse, clusterId: string, configStore: ConfigStore, runner: KubectlRunner): Promise<void> {
+export async function writeOpenCluster(response: ServerResponse, clusterId: string, configStore: ConfigStore, runner: KubectlRunner, read?: NamespaceReader, signal?: AbortSignal): Promise<void> {
   let cluster;
 
   try {
@@ -179,14 +189,20 @@ export async function writeOpenCluster(response: ServerResponse, clusterId: stri
     // `cluster-info` did on a cluster that cannot be reached, and asking both
     // in sequence cost a kubectl process and a credential exchange before the
     // first table could even start loading.
-    const namespaces = await runner.runJson(clusterCommand(configStore, clusterId, ["get", "namespaces", "-o", "json"], 30, 64 * 1024 * 1024));
+    const namespaces = read ? await read(clusterId, signal) : await runner.runJson(clusterCommand(configStore, clusterId, ["get", "namespaces", "-o", "json"], 30, 64 * 1024 * 1024), signal);
 
+    if (signal?.aborted) return;
     const opened = configStore.markOpened(clusterId);
     writeJson(response, {
       cluster: opened,
       namespaces: decodeItems(namespaces),
     });
   } catch (error) {
+    if (isRequestCancelled(error, signal)) return;
+    if (error instanceof Error && error.name === "AbortError") {
+      writeError(response, 409, "CLUSTER_NOT_CONNECTED", "Cluster is disconnected");
+      return;
+    }
     if (error instanceof KubectlError) {
       writeKubectlError(response, error);
       return;
@@ -196,12 +212,18 @@ export async function writeOpenCluster(response: ServerResponse, clusterId: stri
   }
 }
 
-export async function writeNamespaces(response: ServerResponse, clusterId: string, configStore: ConfigStore, runner: KubectlRunner): Promise<void> {
+export async function writeNamespaces(response: ServerResponse, clusterId: string, configStore: ConfigStore, runner: KubectlRunner, read?: NamespaceReader, signal?: AbortSignal): Promise<void> {
   try {
-    const data = await runner.runJson(clusterCommand(configStore, clusterId, ["get", "namespaces", "-o", "json"], 30, 64 * 1024 * 1024));
+    configStore.getCluster(clusterId);
+    const data = read ? await read(clusterId, signal) : await runner.runJson(clusterCommand(configStore, clusterId, ["get", "namespaces", "-o", "json"], 30, 64 * 1024 * 1024), signal);
 
     writeJson(response, { items: decodeItems(data) });
   } catch (error) {
+    if (isRequestCancelled(error, signal)) return;
+    if (error instanceof Error && error.name === "AbortError") {
+      writeError(response, 409, "CLUSTER_NOT_CONNECTED", "Cluster is disconnected");
+      return;
+    }
     if (error instanceof ClusterNotFoundError) {
       writeError(response, 404, "CLUSTER_NOT_FOUND", error.message);
       return;

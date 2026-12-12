@@ -1,0 +1,65 @@
+package cluster
+
+import (
+	"context"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+func (c *Client) GetObject(owner, ctx context.Context, resource, namespace, name string) (*unstructured.Unstructured, error) {
+	for attempt := 0; ; attempt++ {
+		catalog, _, err := c.getCatalog(owner, ctx)
+		if err != nil {
+			return nil, err
+		}
+		gvr, definition, err := catalog.resolve(resource, "get")
+		var item *unstructured.Unstructured
+		if err == nil {
+			resource := c.objects.Resource(gvr)
+			get := resource.Get
+			if definition.Namespaced {
+				scope := namespace
+				if scope == "" || scope == "_cluster" {
+					scope = c.namespace
+				}
+				get = resource.Namespace(scope).Get
+			}
+			item, err = get(ctx, name, metav1.GetOptions{})
+		}
+		if attempt == 0 && ctx.Err() == nil && (meta.IsNoMatchError(err) || apierrors.IsNotFound(err)) {
+			c.invalidateCatalog(catalog)
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if item.GetKind() == "" {
+			item.SetKind(definition.Kind)
+		}
+		if item.GetAPIVersion() == "" {
+			item.SetAPIVersion(gvr.GroupVersion().String())
+		}
+		return item, nil
+	}
+}
+
+func (c *Client) ResourceEvents(ctx context.Context, namespace string) (*ObjectList, error) {
+	if namespace == "_cluster" {
+		namespace = ""
+	}
+	gvr := schema.GroupVersionResource{Version: "v1", Resource: "events"}
+	return listPages(ctx, c.objects.Resource(gvr).Namespace(namespace), gvr,
+		metav1.APIResource{Kind: "Event", Namespaced: true}, metav1.ListOptions{}, 16<<20)
+}
+
+func (c *Client) ServiceEndpointSlices(ctx context.Context, namespace, service string) (*ObjectList, error) {
+	selector := labels.Set{"kubernetes.io/service-name": service}.AsSelector().String()
+	gvr := schema.GroupVersionResource{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}
+	return listPages(ctx, c.objects.Resource(gvr).Namespace(namespace), gvr,
+		metav1.APIResource{Kind: "EndpointSlice", Namespaced: true}, metav1.ListOptions{LabelSelector: selector}, 8<<20)
+}

@@ -116,6 +116,8 @@ function verifyNodeOnly(contract, desktopPackage) {
   ])
     assertNoPattern(file, legacyPatterns, "Legacy runtime code is forbidden");
 
+  assert(/buildClusterHelper\(/.test(read("apps/desktop/scripts/electron-after-pack.cjs")), "Packaging must build the Go helper");
+  assert(/cluster-helper\.integration/.test(desktopPackage.scripts?.["test:gateway"] ?? ""), "Gateway suite must exercise Go");
   const ownership = read("apps/desktop/src/main/backend/routeOwnership.ts");
   const nodeRoutes = (ownership.match(/owner\s*:\s*["']node["']/g) ?? []).length;
   const pythonRoutes = (ownership.match(/owner\s*:\s*["']python["']/g) ?? []).length;
@@ -127,7 +129,7 @@ function verifyNodeOnly(contract, desktopPackage) {
   assertNoPattern(
     "scripts/build-portable-windows.ps1",
     [/PyInstaller/, /pip\s+install/, /requirements\.txt/, /apps[\\/]backend/, /\.build-venv/, /\bpy\s+-3\b/],
-    "Windows builder must remain Node-only",
+    "Windows builder must exclude Python",
   );
   assertNoPattern("apps/desktop/electron-builder.yml", [/build[\\/]backend/, /to\s*:\s*backend/], "electron-builder must not bundle Python backend");
   const builder = read("scripts/build-portable-windows.ps1");
@@ -136,7 +138,7 @@ function verifyNodeOnly(contract, desktopPackage) {
   assert(/electron-rebuild/.test(builder) && /node-pty/.test(builder), "Windows builder must rebuild node-pty");
   assert(/node_modules\/node-pty/.test(electronBuilder) && /afterPack/.test(electronBuilder), "electron-builder must unpack and repair node-pty");
   assert(/spawn-helper/.test(macBuilder) && /chmod 755/.test(macBuilder), "macOS builder must repair spawn-helper permissions");
-  ok(`Node-only ownership: Node ${nodeRoutes} / Python ${pythonRoutes}`);
+  ok(`Node-only ownership of public routes: Node ${nodeRoutes} / Python ${pythonRoutes}`);
 }
 
 function verifyDocuments(contract, version) {
@@ -250,12 +252,36 @@ function verifyTag(version) {
   ok(`Tag matches the packaged version: ${tag}`);
 }
 
-function verifyMacSignature(appBundle) {
+function verifyMacSignature(appBundle, signed) {
+  const verification = spawnSync("codesign", ["--verify", "--deep", "--strict", appBundle], { encoding: "utf8" });
+  assert(verification.status === 0, `Invalid macOS app signature: ${verification.stderr || verification.error}`);
+  if (!signed) return;
   const result = spawnSync("codesign", ["-dv", "--verbose=4", appBundle], { encoding: "utf8" });
   assert(result.status === 0, `codesign could not inspect ${appBundle}: ${result.stderr || result.error}`);
   const info = `${result.stdout}${result.stderr}`;
   assert(/Authority=Developer ID Application/.test(info), `macOS app is not signed with a Developer ID Application identity: ${appBundle}`);
   assert(!/adhoc/i.test(info), `macOS app is only ad-hoc signed: ${appBundle}`);
+}
+
+function verifyClusterHelper(resources, artifact) {
+  const name = artifact === "windows" ? "kubedeck-cluster.exe" : "kubedeck-cluster";
+  const binary = path.join(resources, "cluster-go", name);
+  assert(fs.existsSync(binary) && fs.statSync(binary).isFile(), `Packaged Go helper is missing: ${binary}`);
+  assert(fs.existsSync(path.join(resources, "cluster-go", "GO-LICENSE.txt")), `Go license is missing next to ${binary}`);
+  assert(fs.existsSync(path.join(resources, "cluster-go", "STREAM-LICENSES.txt")), `Stream licenses missing next to ${binary}`);
+  const data = fs.readFileSync(binary);
+  assert(data.length >= 64, `Invalid Go helper executable: ${binary}`);
+  if (artifact === "windows") {
+    const pe = data.readUInt32LE(60);
+    assert(data.toString("ascii", 0, 2) === "MZ" && pe + 6 <= data.length && data.readUInt32LE(pe) === 0x4550 && data.readUInt16LE(pe + 4) === 0x8664, `Expected a Windows x64 Go helper: ${binary}`);
+    return;
+  }
+  assert((fs.statSync(binary).mode & 0o111) !== 0, `Packaged Go helper is not executable: ${binary}`);
+  if (artifact === "mac") {
+    assert(data.readUInt32LE(0) === 0xfeedfacf && data.readUInt32LE(4) === 0x0100000c, `Expected a macOS arm64 Go helper: ${binary}`);
+  } else {
+    assert(data.readUInt32BE(0) === 0x7f454c46 && data[4] === 2 && data[5] === 1 && data.readUInt16LE(18) === 62, `Expected a Linux x64 Go helper: ${binary}`);
+  }
 }
 
 function verifyReleasePayload(releaseDir, artifact, version, signed) {
@@ -275,6 +301,8 @@ function verifyReleasePayload(releaseDir, artifact, version, signed) {
     assert(fs.existsSync(path.join(resolved, metadata)), `${metadata} is missing - electron-updater needs it to offer this version`);
   }
   if (artifact === "windows") {
+    verifyClusterHelper(path.join(resolved, "win-unpacked/resources"), artifact);
+    verifyClusterHelper(path.join(resolved, "msi/win-unpacked/resources"), artifact);
     assert(fs.existsSync(path.join(resolved, `KubeDeck-Portable-${version}-x64.exe`)), "Windows portable artifact is missing");
     assert(fs.existsSync(path.join(resolved, `KubeDeck-Setup-${version}-x64.exe`)), "Windows installer artifact is missing");
     assert(fs.existsSync(path.join(resolved, `KubeDeck-Setup-${version}-x64.msi`)), "Windows MSI artifact is missing");
@@ -283,6 +311,7 @@ function verifyReleasePayload(releaseDir, artifact, version, signed) {
     assert(!fs.existsSync(path.join(resolved, "msi/win-unpacked/resources/app-update.yml")), "The Windows MSI payload must not include the NSIS update configuration");
   }
   if (artifact === "mac") {
+    verifyClusterHelper(path.join(resolved, "mac-arm64/KubeDeck.app/Contents/Resources"), artifact);
     assert(fs.existsSync(path.join(resolved, `KubeDeck-${version}-arm64.dmg`)), "macOS DMG artifact is missing");
     assert(
       walk(resolved).some((target) => path.basename(target).startsWith(`KubeDeck-${version}-arm64`) && target.endsWith(".zip")),
@@ -290,11 +319,10 @@ function verifyReleasePayload(releaseDir, artifact, version, signed) {
     );
     const helper = path.join(resolved, "mac-arm64/KubeDeck.app/Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper");
     assert(fs.existsSync(helper) && (fs.statSync(helper).mode & 0o111) !== 0, "Packaged macOS spawn-helper is missing or not executable");
-    if (signed) {
-      verifyMacSignature(path.join(resolved, "mac-arm64/KubeDeck.app"));
-    }
+    verifyMacSignature(path.join(resolved, "mac-arm64/KubeDeck.app"), signed);
   }
   if (artifact === "linux") {
+    verifyClusterHelper(path.join(resolved, "linux-unpacked/resources"), artifact);
     // electron-builder names AppImage artifacts with the Linux arch spelling
     // (x86_64), not the electron-builder arch flag (x64).
     const image = walk(resolved).find((target) => {

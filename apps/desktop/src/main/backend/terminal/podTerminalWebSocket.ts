@@ -1,3 +1,5 @@
+import { StringDecoder } from "node:string_decoder";
+import type { ClusterHelper } from "../clusterClient/helper";
 import { DEFAULT_COLS, DEFAULT_ROWS, MAX_CLIENT_MESSAGE_BYTES, MAX_COLS, MAX_ROWS, MIN_COLS, MIN_ROWS } from "./ptyGeometry";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -71,6 +73,7 @@ interface TerminalSession {
 }
 
 interface PodTerminalWebSocketOptions {
+  helper?: ClusterHelper;
   ptyFactory?: TerminalPtyFactory | null;
 }
 
@@ -219,7 +222,7 @@ function terminalErrorText(error: unknown): string {
 
 async function verifyTerminalAuthorization(configStore: ConfigStore, runner: KubectlRunner, target: PodTerminalTarget): Promise<string> {
   const command = clusterCommand(configStore, target.clusterId, ["auth", "can-i", "create", "pods", "--subresource=exec", "-n", target.namespace], AUTH_TIMEOUT_SECONDS, AUTH_MAX_OUTPUT_BYTES);
-  const result = await runner.run(command);
+  const result = runner.helper ? await runner.helper.canI(target.clusterId, { verb: "create", resource: "pods", subresource: "exec", namespace: target.namespace }) : await runner.run(command);
   const output = result.stdout.trim().toLowerCase();
   if (!new Set(["yes", "y"]).has(output)) {
     throw new RequestValidationError(403, "KUBECTL_AUTH_DENIED", `kubectl auth can-i create pods/exec returned ${output || "no"}`);
@@ -242,9 +245,9 @@ export class PodTerminalWebSocketServer {
     private readonly auditStore: AuditStore,
     private readonly runner: KubectlRunner,
     private readonly log: (message: string) => void,
-    options: PodTerminalWebSocketOptions = {},
+    private readonly options: PodTerminalWebSocketOptions = {},
   ) {
-    this.ptyFactory = options.ptyFactory === undefined ? loadNodePty(log) : options.ptyFactory;
+    this.ptyFactory = options.helper ? null : options.ptyFactory === undefined ? loadNodePty(log) : options.ptyFactory;
   }
 
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): boolean {
@@ -310,9 +313,12 @@ export class PodTerminalWebSocketServer {
     // listener (an oversized frame while authorization is pending) is thrown in
     // the main process.
     socket.on("error", (error) => this.log(`node terminal websocket error: ${error.message}`));
+    const helper = this.options.helper;
+    const generation = helper?.clusterSignal(target.clusterId);
     safeSend(socket, { type: "status", data: "authorizing" });
     try {
       await verifyTerminalAuthorization(this.configStore, this.runner, target);
+      generation?.throwIfAborted();
     } catch (error) {
       safeSend(socket, {
         type: "error",
@@ -324,7 +330,7 @@ export class PodTerminalWebSocketServer {
     if (socket.readyState !== WebSocket.OPEN) return;
 
     const id = randomUUID();
-    if (!this.ptyFactory) {
+    if (!helper && !this.ptyFactory) {
       const message = "Interactive pod terminal requires node-pty, but the native PTY module is unavailable in this build.";
       this.log(`node terminal refused: ${message}`);
       safeSend(socket, {
@@ -337,7 +343,36 @@ export class PodTerminalWebSocketServer {
 
     let session: TerminalSession;
     try {
-      session = this.startPtySession(id, socket, target);
+      let remote: PtyProcessLike | undefined;
+      if (helper) {
+        const controller = new AbortController();
+        socket.once("close", () => controller.abort());
+        const link = await helper.session(target.clusterId, "terminal", { ...target, command: terminalShellCommand(target.shell) }, controller.signal);
+        const ws = link.socket;
+        if (link.ready !== "ready" || ws.readyState !== WebSocket.OPEN || controller.signal.aborted) {
+          ws.terminate();
+          throw new Error("Remote TTY unavailable");
+        }
+        const decoder = new StringDecoder("utf8");
+        remote = {
+          pid: 0,
+          write: (data) => ws.send(JSON.stringify({ type: "input", data })),
+          resize: (cols, rows) => ws.send(JSON.stringify({ type: "resize", cols, rows })),
+          kill: () => ws.close(),
+          onData: (listener) => {
+            const receive = (data: Buffer) => listener(decoder.write(data));
+            ws.on("message", receive);
+            return { dispose: () => ws.off("message", receive) };
+          },
+          onExit: (listener) => {
+            const closed = (code: number) => listener({ exitCode: code === 1000 ? 0 : 1 });
+            ws.once("close", closed);
+            return { dispose: () => ws.off("close", closed) };
+          },
+        };
+        setImmediate(() => ws.resume());
+      }
+      session = this.startPtySession(id, socket, target, remote);
     } catch (error) {
       this.log(`node terminal pty start failed: ${terminalErrorText(error)}`);
       safeSend(socket, {
@@ -372,17 +407,19 @@ export class PodTerminalWebSocketServer {
     });
   }
 
-  private startPtySession(id: string, socket: WebSocket, target: PodTerminalTarget): TerminalSession {
+  private startPtySession(id: string, socket: WebSocket, target: PodTerminalTarget, remote?: PtyProcessLike): TerminalSession {
     const command = terminalCommand(this.configStore, target, true);
     const built = buildKubectlCommand(command);
     const ptyCommand = buildPtyCommand(built);
-    const pty = (this.ptyFactory as TerminalPtyFactory)(ptyCommand.executable, ptyCommand.args, {
-      name: "xterm-256color",
-      cols: target.cols,
-      rows: target.rows,
-      cwd: process.cwd(),
-      env: processEnvironment(ptyCommand.environment),
-    });
+    const pty =
+      remote ??
+      (this.ptyFactory as TerminalPtyFactory)(ptyCommand.executable, ptyCommand.args, {
+        name: "xterm-256color",
+        cols: target.cols,
+        rows: target.rows,
+        cwd: process.cwd(),
+        env: processEnvironment(ptyCommand.environment),
+      });
     let finished = false;
     let stopping: Promise<void> | null = null;
     const dataSubscription = pty.onData((data) => {

@@ -83,7 +83,11 @@ export function isBinaryPayload(value: Buffer): boolean {
   return textBytes / value.length < 0.85;
 }
 
-export async function loadSecretRaw(target: SecretRouteTarget, configStore: ConfigStore, runner: KubectlRunner): Promise<JsonObject> {
+export async function loadSecretRaw(target: SecretRouteTarget, configStore: ConfigStore, runner: KubectlRunner, key?: string): Promise<JsonObject> {
+  if (runner.helper) {
+    configStore.getCluster(target.clusterId);
+    return runner.helper.secret(target, key);
+  }
   return runner.runJson(clusterCommand(configStore, target.clusterId, ["get", "secret", target.name, "-n", target.namespace, "-o", "json"], 30, SECRET_JSON_MAX_OUTPUT_BYTES));
 }
 
@@ -157,7 +161,7 @@ async function writeSecretReveal(
   runner: KubectlRunner,
 ): Promise<void> {
   const key = await readSecretKey(request);
-  const secret = await loadSecretRaw(target, configStore, runner);
+  const secret = await loadSecretRaw(target, configStore, runner, key);
   const data = secretDataMap(secret);
 
   if (!Object.prototype.hasOwnProperty.call(data, key)) {
@@ -228,7 +232,15 @@ async function writeSecretCopy(request: IncomingMessage, response: ServerRespons
   writeJson(response, { ok: true });
 }
 
-async function writeSecretUpdate(request: IncomingMessage, response: ServerResponse, target: SecretRouteTarget, configStore: ConfigStore, auditStore: AuditStore, runner: KubectlRunner) {
+async function writeSecretUpdate(
+  request: IncomingMessage,
+  response: ServerResponse,
+  target: SecretRouteTarget,
+  configStore: ConfigStore,
+  auditStore: AuditStore,
+  runner: KubectlRunner,
+  invalidate: (clusterId: string) => Promise<void>,
+) {
   // Room for the largest value as base64, a third longer than its bytes.
   const body = await readJsonBody(request, Math.ceil((SECRET_VALUE_MAX_BYTES * 4) / 3) + SECRET_REQUEST_MAX_BYTES);
   if (!isRecord(body) || typeof body.key !== "string" || (typeof body.value !== "string" && typeof body.encoded !== "string")) {
@@ -254,36 +266,43 @@ async function writeSecretUpdate(request: IncomingMessage, response: ServerRespo
     bytes = Buffer.byteLength(value, "utf8");
   }
   if (bytes > SECRET_VALUE_MAX_BYTES) throw new RequestValidationError(413, "SECRET_VALUE_TOO_LARGE", "Secret value is too large");
-  const secret = await loadSecretRaw(target, configStore, runner);
-  if (secret.immutable === true) throw new RequestValidationError(409, "SECRET_IMMUTABLE", "Immutable Secret cannot be updated");
-  const data = secretDataMap(secret);
-  if (!Object.hasOwn(data, key)) throw new RequestValidationError(404, "SECRET_KEY_NOT_FOUND", "Secret key was not found");
-  const metadata = isRecord(secret.metadata) ? secret.metadata : {};
-  const resourceVersion = String(metadata.resourceVersion || "");
-  // Without it the write has nothing to lose a race against, so refuse rather
-  // than overwrite whatever the cluster holds now.
-  if (!resourceVersion) throw new RequestValidationError(409, "SECRET_CONFLICT", "Secret was read without a resourceVersion; reload it and try again");
-
-  // `kubectl patch --patch-file` opens the path it is given, and has no reading
-  // of "-" as standard input, so the patch used to be looked for in a file
-  // named "-" and the update always failed. `replace -f -` does read standard
-  // input, which is what keeps the value out of the command line, the command
-  // preview and the log.
-  const next = { ...secret, data: { ...data, [key]: encoded } };
-  const command = clusterCommand(configStore, target.clusterId, ["replace", "-f", "-", "-n", target.namespace, "-o", "name"], 30, SECRET_JSON_MAX_OUTPUT_BYTES);
-  command.stdinText = JSON.stringify(next);
-
   try {
-    await runner.run(command);
+    if (runner.helper) {
+      configStore.getCluster(target.clusterId);
+      await runner.helper.secret(target, key, encoded);
+    } else {
+      const secret = await loadSecretRaw(target, configStore, runner);
+      if (secret.immutable === true) throw new RequestValidationError(409, "SECRET_IMMUTABLE", "Immutable Secret cannot be updated");
+      const data = secretDataMap(secret);
+      if (!Object.hasOwn(data, key)) throw new RequestValidationError(404, "SECRET_KEY_NOT_FOUND", "Secret key was not found");
+      const metadata = isRecord(secret.metadata) ? secret.metadata : {};
+      const resourceVersion = String(metadata.resourceVersion || "");
+      // Without it the write has nothing to lose a race against, so refuse rather
+      // than overwrite whatever the cluster holds now.
+      if (!resourceVersion) throw new RequestValidationError(409, "SECRET_CONFLICT", "Secret was read without a resourceVersion; reload it and try again");
+
+      // `kubectl patch --patch-file` opens the path it is given, and has no reading
+      // of "-" as standard input, so the patch used to be looked for in a file
+      // named "-" and the update always failed. `replace -f -` does read standard
+      // input, which is what keeps the value out of the command line, the command
+      // preview and the log.
+      const next = { ...secret, data: { ...data, [key]: encoded } };
+      const command = clusterCommand(configStore, target.clusterId, ["replace", "-f", "-", "-n", target.namespace, "-o", "name"], 30, SECRET_JSON_MAX_OUTPUT_BYTES);
+      command.stdinText = JSON.stringify(next);
+
+      await runner.run(command);
+    }
   } catch (error) {
+    const unknown = error instanceof KubectlError && error.info.code === "WRITE_OUTCOME_UNKNOWN";
+    if (unknown) await invalidate(target.clusterId).catch(() => {});
     auditStore.append({
       action: "secret.update",
-      status: "failed",
+      status: unknown ? "unknown" : "failed",
       clusterId: target.clusterId,
       namespace: target.namespace,
       resource: "secrets",
       name: target.name,
-      message: "secret update failed",
+      message: unknown ? "secret update outcome unknown" : "secret update failed",
       extra: { key, decodedBytes: bytes },
     });
     // The resourceVersion travels inside the object, so a concurrent write is
@@ -293,6 +312,7 @@ async function writeSecretUpdate(request: IncomingMessage, response: ServerRespo
     }
     throw error;
   }
+  await invalidate(target.clusterId).catch(() => {});
   auditStore.append({
     action: "secret.update",
     status: "success",
@@ -313,6 +333,7 @@ export function handleSecretRequest(
   auditStore: AuditStore,
   runner: KubectlRunner,
   log: (message: string) => void,
+  invalidate: (clusterId: string) => Promise<void> = async () => {},
 ): boolean {
   let target: SecretRouteTarget | null;
   try {
@@ -331,7 +352,7 @@ export function handleSecretRequest(
         ? writeSecretReveal(request, response, target, configStore, auditStore, runner)
         : target.operation === "copy"
           ? writeSecretCopy(request, response, target, auditStore)
-          : writeSecretUpdate(request, response, target, configStore, auditStore, runner);
+          : writeSecretUpdate(request, response, target, configStore, auditStore, runner, invalidate);
 
   void operation.catch((error) =>
     writeRouteError(response, error, log, { label: "secret operation", fallbackCode: "SECRET_OPERATION_FAILED", fallbackMessage: "Unable to process Secret operation", logDetail: false }),

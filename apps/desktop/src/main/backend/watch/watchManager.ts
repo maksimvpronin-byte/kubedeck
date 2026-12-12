@@ -7,7 +7,7 @@ import { buildKubectlCommand, type KubectlCommand } from "../kubectl/command";
 import { sanitizeKubectlText, truncateKubectlText } from "../kubectl/errors";
 import type { SpawnProcess } from "../kubectl/runner";
 import type { KubectlError } from "../kubectl/errors";
-import type { ApiInformer, InformerCallbacks } from "./apiInformer";
+import type { WatchInformer, InformerCallbacks } from "./apiInformer";
 import type { ResourceWatchEventHub } from "./eventHub";
 
 const WATCH_TAIL_LINES = 20;
@@ -30,7 +30,7 @@ const API_WATCH_RETRY_AFTER_MS = 2 * 60_000;
 // a kubectl process.
 export interface ApiWatchSource {
   // A started informer for the scope, or null when kubectl has to watch it.
-  informerFor(command: KubectlCommand, resource: string, namespace: string, callbacks: InformerCallbacks): Promise<ApiInformer | null>;
+  informerFor(command: KubectlCommand, resource: string, namespace: string, callbacks: InformerCallbacks): Promise<WatchInformer | null>;
 }
 
 export type WatchStatus = "running" | "stopping" | "stopped" | "failed";
@@ -47,7 +47,7 @@ interface WatchSession {
   commandPreview: string;
   // Exactly one of these: a kubectl watch process, or an API informer.
   process: ChildProcessWithoutNullStreams | null;
-  informer: ApiInformer | null;
+  informer: WatchInformer | null;
   // When a subscriber or a list last wanted this watch (API watches only).
   lastWantedAt: number;
   // When KubeDeck changed something on this cluster and no event has
@@ -227,15 +227,19 @@ export class WatchManager {
         running.lastWantedAt = this.now();
         return { ...this.view(running), alreadyRunning: true };
       }
-      let starting = this.startingByKey.get(keyText);
-      if (!starting) {
-        starting = this.startApiWatch(command, resource, namespace).finally(() => this.startingByKey.delete(keyText));
-        this.startingByKey.set(keyText, starting);
-      }
-      const started = await starting;
+      const started = await this.sharedStart(command, resource, namespace, keyText);
       if (started) return started;
     }
     return this.startProcess(command, resource, namespace);
+  }
+
+  private sharedStart(command: KubectlCommand, resource: string, namespace: string, key: string): Promise<WatchStartResult | null> {
+    const generationKey = `${this.clusterGeneration(command.clusterId)}:${key}`;
+    const running = this.startingByKey.get(generationKey);
+    if (running) return running;
+    const starting = this.startApiWatch(command, resource, namespace).finally(() => this.startingByKey.delete(generationKey));
+    this.startingByKey.set(generationKey, starting);
+    return starting;
   }
 
   // The scope watched over the API, or null when kubectl has to watch it. A
@@ -289,12 +293,19 @@ export class WatchManager {
       });
     };
     const callbacks: InformerCallbacks = {
+      unsynced: () => {
+        this.cache.clearResource(key.clusterId, key.resource, key.namespace, "watch.unsynced");
+      },
       changed: (change) => publishChange(change.namespace, change.name, change.eventType),
       // Changes made while the copy was being rebuilt are in the new list; the
       // table is told to reload once.
-      resynced: () => publishChange(key.namespace === "all" ? "_cluster" : key.namespace, "", "RESYNC"),
+      resynced: () => {
+        if (key.namespace === "all") this.cache.clearResource(key.clusterId, key.resource, "all", "watch.resync");
+        publishChange(key.namespace === "all" ? "_cluster" : key.namespace, "", "RESYNC");
+      },
       failed: (error: KubectlError) => {
         if (session.status !== "running") return;
+        this.cache.clearResource(key.clusterId, key.resource, key.namespace, "watch.failed");
         this.apiWatchFailedAt.set(normalizedKey(key), this.now());
         session.status = "failed";
         session.updatedAt = this.now() / 1000;
@@ -306,7 +317,7 @@ export class WatchManager {
       },
     };
 
-    let informer: ApiInformer | null;
+    let informer: WatchInformer | null;
     try {
       informer = await (this.apiWatch as ApiWatchSource).informerFor(command, key.resource, key.namespace, callbacks);
     } catch (error) {
@@ -340,7 +351,7 @@ export class WatchManager {
   // The watched list of this scope as `kubectl get -o json` gives it, from
   // memory, or null when no synced API watch covers it. An all-namespaces
   // watch covers each namespace too.
-  listSnapshot(clusterId: string, resource: string, namespace: string): Record<string, unknown> | null {
+  private snapshotSession(clusterId: string, resource: string, namespace: string): { session: WatchSession; filter?: string } | null {
     const lookup = (scope: string) => {
       const session = this.sessions.get(this.runningByKey.get(normalizedKey({ clusterId, resource: resource.trim().toLowerCase(), namespace: scope })) ?? "");
       if (session?.status !== "running" || !session.informer?.synced) return null;
@@ -348,15 +359,27 @@ export class WatchManager {
       return session;
     };
     const exact = lookup(normalizeNamespace(namespace));
-    if (exact?.informer) {
-      exact.lastWantedAt = this.now();
-      return exact.informer.snapshot();
-    }
+    if (exact) return { session: exact };
     if (namespace === "all" || namespace === "_cluster") return null;
     const wide = lookup("all");
-    if (!wide?.informer) return null;
-    wide.lastWantedAt = this.now();
-    return wide.informer.snapshot(namespace);
+    return wide ? { session: wide, filter: namespace } : null;
+  }
+
+  listSnapshot(clusterId: string, resource: string, namespace: string): Record<string, unknown> | null {
+    const matched = this.snapshotSession(clusterId, resource, namespace);
+    if (!matched) return null;
+    matched.session.lastWantedAt = this.now();
+    return matched.session.informer?.snapshot(matched.filter) ?? null;
+  }
+
+  private async listWatchSnapshot(clusterId: string, resource: string, namespace: string): Promise<Record<string, unknown> | null> {
+    const matched = this.snapshotSession(clusterId, resource, namespace);
+    const informer = matched?.session.informer;
+    if (!matched || !informer) return null;
+    matched.session.lastWantedAt = this.now();
+    if (!informer.snapshotAsync) return informer.snapshot(matched.filter);
+    const snapshot = await informer.snapshotAsync(matched.filter);
+    return this.snapshotSession(clusterId, resource, namespace)?.session === matched.session ? snapshot : null;
   }
 
   // The list of a scope from its API watch, starting that watch if needed
@@ -364,7 +387,7 @@ export class WatchManager {
   // read the list once, not twice side by side. Null when the scope cannot
   // be watched over the API, so the load reads the server itself.
   async listFromApiWatch(command: KubectlCommand, resource: string, namespace: string): Promise<Record<string, unknown> | null> {
-    const ready = this.listSnapshot(command.clusterId, resource, namespace);
+    const ready = await this.listWatchSnapshot(command.clusterId, resource, namespace);
     if (ready || !this.apiWatch || this.closed) return ready;
     const key: WatchKey = { clusterId: command.clusterId, resource: resource.trim().toLowerCase(), namespace: normalizeNamespace(namespace) };
     const keyText = normalizedKey(key);
@@ -374,21 +397,17 @@ export class WatchManager {
     if (running?.status === "running") return null;
     const failedAt = this.apiWatchFailedAt.get(keyText);
     if (failedAt !== undefined && this.now() - failedAt < API_WATCH_RETRY_AFTER_MS) return null;
-    let starting = this.startingByKey.get(keyText);
-    if (!starting) {
-      starting = this.startApiWatch(command, resource, namespace).finally(() => this.startingByKey.delete(keyText));
-      this.startingByKey.set(keyText, starting);
-    }
+    const generation = this.clusterGeneration(command.clusterId);
     try {
-      if (!(await starting)) {
-        this.apiWatchFailedAt.set(keyText, this.now());
+      if (!(await this.sharedStart(command, resource, namespace, keyText))) {
+        if (generation === this.clusterGeneration(command.clusterId)) this.apiWatchFailedAt.set(keyText, this.now());
         return null;
       }
     } catch {
-      this.apiWatchFailedAt.set(keyText, this.now());
+      if (generation === this.clusterGeneration(command.clusterId)) this.apiWatchFailedAt.set(keyText, this.now());
       return null;
     }
-    return this.listSnapshot(command.clusterId, resource, namespace);
+    return this.listWatchSnapshot(command.clusterId, resource, namespace);
   }
 
   // KubeDeck just changed something on this cluster: until a watch reports

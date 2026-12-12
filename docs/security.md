@@ -1,6 +1,6 @@
 # KubeDeck Security Notes
 
-Документ описывает актуальную модель безопасности Node-only runtime KubeDeck 2.x.
+Документ описывает актуальную модель безопасности Node Gateway и Go-процесса KubeDeck 3.x.
 
 ## Известные ограничения
 
@@ -19,7 +19,7 @@
 
 ## Trust boundaries
 
-- Electron main process и встроенный Node Gateway считаются privileged runtime.
+- Доверенная часть приложения включает Electron main, Node Gateway и Go-процесс. Секрет внутреннего канала передаётся при старте через stdin. Renderer не получает его и не выбирает произвольные аргументы CLI.
 - Renderer не имеет Node integration и получает только ограниченный API через preload.
 - Kubernetes clusters, kubeconfig, resource YAML, logs и ответы внешнего LLM считаются недоверенными данными.
 - Локальный gateway доступен только через loopback, но loopback сам по себе не считается аутентификацией.
@@ -90,12 +90,12 @@ Redaction является дополнительной защитой, а не 
 ## Kubernetes commands
 
 - `kubectl` запускается без shell с массивом аргументов.
-- Прямые чтения через `api/` используют только то, что указано в kubeconfig кластера (CA, клиентский сертификат, токен, exec-плагин); без CA в kubeconfig проверка идёт по встроенным и системным корням, `insecure-skip-tls-verify` соблюдается так же, как kubectl. Токены и сертификаты не попадают ни в command preview (`GET <server><path>`), ни в лог. Exec-плагин запускается без shell, без терминала (`interactive: false`), его stderr не сохраняется.
+- Прямые чтения в резервном режиме через `api/` используют только то, что указано в kubeconfig кластера (CA, клиентский сертификат, токен, exec-плагин); без CA в kubeconfig проверка идёт по встроенным и системным корням, `insecure-skip-tls-verify` соблюдается так же, как kubectl. Токены и сертификаты не попадают ни в command preview (`GET <server><path>`), ни в лог. Exec-плагин запускается без shell, без терминала (`interactive: false`), его stderr не сохраняется.
 - Resource names, namespaces, container names и actions валидируются.
 - YAML передаётся только через stdin и ограничивается одним объектом на запрос.
 - Команды имеют timeout и output limits.
-- Mutating operations используют confirmation metadata, audit и `kubectl auth can-i`, где это предусмотрено контрактом.
-- Cache инвалидируется после успешных mutations.
+- Mutating operations используют confirmation metadata, audit и SelfSubjectAccessReview (в резервном режиме `kubectl auth can-i`), где это предусмотрено контрактом.
+- Cache инвалидируется после успешных изменений и при потере подтверждения записи. Значения Secret передаются в теле внутреннего запроса и не включаются в аудит.
 
 Command preview не должен раскрывать kubeconfig path или credentials.
 

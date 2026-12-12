@@ -1,3 +1,9 @@
+## 3.0.0 - Kubernetes operations move to Go
+
+- The desktop app now starts a bundled Go process for Kubernetes operations. The Node Gateway in Electron continues to handle the UI, confirmations and audit.
+- Pod logs, watches, interactive terminals and port forwarding use the new runtime. Disconnecting a cluster or replacing its kubeconfig cancels its active requests.
+- Keep system `kubectl` installed for YAML, describe, resource actions and CLI reads. Existing profiles and imported kubeconfigs remain in place.
+
 ## 2.34.1 - CPU quota display and dependency fixes
 
 - **Resource quotas.** CPU usage and its quota share one unit. If either value reaches one core, the row shows both in cores, for example `22.5 / 40 cores`. Smaller pairs use millicores.

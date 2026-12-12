@@ -134,14 +134,16 @@ export function podMetricsFromApi(data: Record<string, unknown>, allNamespaces: 
     const metadata = asRecord(item.metadata);
     const name = text(metadata.name);
     if (!name) continue;
-    let cpu = 0;
-    let memory = 0;
+    let cpu: number | null = null;
+    let memory: number | null = null;
     for (const container of Array.isArray(item.containers) ? item.containers : []) {
       const usage = asRecord(asRecord(container).usage);
-      cpu += cpuMillicoresExact(usage.cpu) ?? 0;
-      memory += parseMemoryBytes(usage.memory) ?? 0;
+      const cpuReading = cpuMillicoresExact(usage.cpu);
+      const memoryReading = parseMemoryBytes(usage.memory);
+      if (cpuReading !== null) cpu = (cpu ?? 0) + cpuReading;
+      if (memoryReading !== null) memory = (memory ?? 0) + memoryReading;
     }
-    result.set(allNamespaces ? `${text(metadata.namespace)}/${name}` : name, { cpu: topCpu(cpu), memory: topMemory(memory) });
+    result.set(allNamespaces ? `${text(metadata.namespace)}/${name}` : name, { cpu: cpu === null ? "" : topCpu(cpu), memory: memory === null ? "" : topMemory(memory) });
   }
   return result;
 }
@@ -156,8 +158,8 @@ export function nodeMetricsFromApi(data: Record<string, unknown>): Map<string, {
     const usage = asRecord(item.usage);
     const cpu = cpuMillicoresExact(usage.cpu);
     const memory = parseMemoryBytes(usage.memory);
-    if (!name || cpu === null || memory === null) continue;
-    result.set(name, { cpu: topCpu(cpu), cpuPercent: "", memory: topMemory(memory), memoryPercent: "" });
+    if (!name || (cpu === null && memory === null)) continue;
+    result.set(name, { cpu: cpu === null ? "" : topCpu(cpu), cpuPercent: "", memory: memory === null ? "" : topMemory(memory), memoryPercent: "" });
   }
   return result;
 }
@@ -287,9 +289,10 @@ export async function applyNodeDiskMetrics(configStore: ConfigStore, runner: Kub
 export function warmNodeDiskMetrics(configStore: ConfigStore, runner: KubectlRunner, clusterId: string, rows: ResourceRow[]): void {
   const names = rows.map((row) => String(row.name ?? "")).filter(Boolean);
   if (!names.length) return;
+  const generation = nodeDiskGenerationOf(clusterId);
   let next = 0;
   const worker = async () => {
-    while (next < names.length) {
+    while (next < names.length && nodeDiskGenerationOf(clusterId) === generation) {
       await loadNodeDiskMetrics(configStore, runner, clusterId, names[next++]).catch(() => undefined);
     }
   };
@@ -341,7 +344,10 @@ export async function fetchPodMetrics(configStore: ConfigStore, runner: KubectlR
     // Pods with no namespace are the kubeconfig context's default, which only
     // kubectl knows; every other scope reads the Metrics API directly.
     if (namespace === "_cluster") {
-      const result = await runner.run(clusterCommand(configStore, clusterId, ["top", "pods", "--no-headers"], METRICS_TIMEOUT_SECONDS, METRICS_MAX_OUTPUT_BYTES), signal);
+      const command = clusterCommand(configStore, clusterId, ["top", "pods", "--no-headers"], METRICS_TIMEOUT_SECONDS, METRICS_MAX_OUTPUT_BYTES);
+      const direct = await runner.readDefaultPodMetrics?.(command, signal);
+      if (direct) return { metrics: podMetricsFromApi(direct, false), allNamespaces };
+      const result = await runner.run(command, signal);
       return { metrics: parsePodMetrics(result.stdout, false), allNamespaces };
     }
     const path = allNamespaces ? `${METRICS_API}/pods` : `${METRICS_API}/namespaces/${encodeURIComponent(namespace)}/pods`;

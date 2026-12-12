@@ -11,6 +11,8 @@ export interface CommandResult {
   returnCode: number;
 }
 
+export type GoMetricsReader = (command: KubectlCommand, signal?: AbortSignal, defaultPods?: boolean) => Promise<string | null>;
+
 export type SpawnProcess = (command: string, args: readonly string[], options: SpawnOptionsWithoutStdio) => ChildProcessWithoutNullStreams;
 
 interface ActiveProcess {
@@ -26,11 +28,19 @@ export class KubectlRunner {
     private readonly log: (message: string) => void,
     private readonly spawnProcess: SpawnProcess = spawn as SpawnProcess,
     private readonly direct: DirectApiTransport | null = null,
+    private readonly goMetrics?: GoMetricsReader,
+    readonly helper?: import("../clusterClient/helper").ClusterHelper,
   ) {}
 
-  // A raw GET is answered by the cluster's own API client when it can be;
-  // everything else, and anything that client cannot serve, starts kubectl.
+  // Cluster commands stay with the selected backend. Only local diagnostics
+  // (no cluster ID) run in Node when Go owns the cluster.
   async run(command: KubectlCommand, signal?: AbortSignal): Promise<CommandResult> {
+    if (!this.closed && this.helper && ["apply", "scale", "create", "delete", "rollout", "drain", "cordon", "uncordon", "label"].includes(command.args[0])) return this.helper.write(command);
+    if (!this.closed && this.goMetrics) {
+      const stdout = await this.goMetrics(command, signal);
+      if (stdout !== null) return { ok: true, stdout, stderr: "", commandPreview: "Go Kubernetes Metrics API", returnCode: 0 };
+    }
+    if (!this.closed && this.helper && command.clusterId) return this.helper.cliRead(command, signal);
     if (this.direct && !this.closed) {
       const answered = await this.direct.run(command, signal);
       if (answered) return answered;
@@ -238,14 +248,19 @@ export class KubectlRunner {
     });
   }
 
+  async readDefaultPodMetrics(command: KubectlCommand, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+    if (this.closed || !this.goMetrics) return null;
+    const stdout = await this.goMetrics(command, signal, true);
+    return stdout === null ? null : parseJsonOutput(stdout, "Go Kubernetes Metrics API");
+  }
+
   async runJson(command: KubectlCommand, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    // `get ... -o json` as well as `get --raw` can be answered by the API
-    // client, already parsed.
-    if (this.direct && !this.closed) {
+    // The rollback API client can return parsed objects directly.
+    if (this.direct && !this.helper && !this.closed) {
       const answered = await this.direct.runJson(command, signal);
       if (answered) return answered;
     }
-    const result = await this.spawn(command, signal);
+    const result = this.helper ? await this.run(command, signal) : await this.spawn(command, signal);
     return parseJsonOutput(result.stdout, result.commandPreview);
   }
 

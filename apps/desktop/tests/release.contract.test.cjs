@@ -141,8 +141,9 @@ test("KubeDeck release metadata stays synchronized", () => {
   assert.match(helpPanel, /getDesktopInfo\(\)/);
   assert.match(helpPanel, /appVersion/);
   assert.doesNotMatch(helpPanel, /<dd>\d+\.\d+\.\d+<\/dd>/);
-  assert.match(notes, /Node-only/);
-  assert.match(notes, /60/);
+  assert.match(notes, /Node Gateway/);
+  assert.match(notes, /bundled Go process/);
+  assert.ok(notes.includes(`${contract.nodeRoutes} public routes`));
   assert.match(checklist, /Node 60 \/ Python 0/);
   assert.match(checklist, /cluster/i);
   assert.match(checklist, /LLM/);

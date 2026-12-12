@@ -1,6 +1,8 @@
 # kubectl Commands
 
-Foundation build commands:
+The Node Gateway runs the local client version check. Go launches system kubectl for CLI reads, printers, apply and resource actions. With direct API reads enabled, list and watch commands below describe equivalent operations. Pod exec, terminal, port forwarding and Secrets use client-go in both Go modes.
+
+Command reference
 
 ```powershell
 kubectl version --client -o json

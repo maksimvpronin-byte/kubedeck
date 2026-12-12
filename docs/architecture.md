@@ -1,6 +1,6 @@
 # KubeDeck Architecture
 
-Этот документ описывает актуальную Node-only архитектуру KubeDeck 2.x. Историю миграции с Python/FastAPI см. в `NODE_MIGRATION_PROGRESS.md`; она не является описанием текущего runtime.
+Архитектура KubeDeck 3.x после перехода на Go. История переноса публичного Gateway с Python на Node сохранена в `NODE_MIGRATION_PROGRESS.md`.
 
 ## Process model
 
@@ -9,7 +9,7 @@ KubeDeck состоит из двух runtime-процессов:
 - Electron main process создаёт окно, владеет локальным Node Gateway, системными диалогами и ограниченным IPC;
 - изолированный React renderer отображает UI и обращается к gateway через HTTP/WebSocket.
 
-Отдельный backend-процесс не запускается. Node Gateway работает внутри Electron main process, слушает случайный порт только на `127.0.0.1` и закрывается вместе с приложением.
+Node Gateway работает внутри Electron main process и слушает случайный порт на `127.0.0.1`. Для доступа к Kubernetes он запускает `kubedeck-cluster`. Приватный HTTP/WebSocket API Go-процесса использует отдельный сеансовый токен и регистрацию поколения kubeconfig. Отключение кластера или замена файла отменяет запросы и потоки старого поколения.
 
 Renderer получает `{ baseUrl, token }` через preload bridge. `contextIsolation` включён, `nodeIntegration` выключен. Текущее решение по Chromium sandbox и его ограничения фиксируются в `docs/security.md`.
 
@@ -21,7 +21,7 @@ React renderer
   -> HTTP/WebSocket на 127.0.0.1
   -> Node Gateway route
   -> ConfigStore / AuditStore / KubectlRunner / session manager
-  -> системный kubectl, node-pty, ssh2 или внешний LLM endpoint
+  -> Go (client-go, kubectl) либо локальные сервисы Node (ssh2, LLM)
 ```
 
 Все HTTP-запросы, кроме `GET /health`, требуют `X-KubeDeck-Token`. WebSocket использует тот же token. Gateway проверяет Origin, а session token генерируется заново при каждом запуске приложения.
@@ -51,13 +51,13 @@ Resource Snapshot Cache, история потребления подов, watch
 - `gateway.ts` — HTTP/WebSocket composition root и lifecycle сервисов;
 - `config/` — пути, валидация и сохранение конфигурации;
 - `kubectl/` — безопасная сборка команд, spawn без shell, timeout и output limits;
-- `api/` — собственный HTTP-клиент к API-серверу для чтения: профиль подключения из kubeconfig, постоянное соединение на кластер, exec-плагины авторизации, CONNECT-прокси, ошибки в форме kubectl;
+- `clusterClient/` — запуск и контроль Go-процесса, регистрация кластеров и передача запросов. `api/` обслуживает резервный режим Node.
 - `routes/` — HTTP handlers по функциональным областям;
 - `cache/` — in-memory snapshots ресурсов;
-- `watch/` — lifecycle watch-сессий, invalidation cache и WebSocket events. Где kubeconfig понятен `api/`, watch — это `ApiInformer`: LIST, затем WATCH с `resourceVersion` и закладками по постоянному соединению, список держится в памяти и отвечает на перечитывание таблицы (`WatchManager.listSnapshot`; watch всех namespace отвечает и за каждый namespace). 410 Gone — новый LIST и одно событие `RESYNC`; потеря соединения — LIST после паузы; отказ (401/403/404) — `watch.ended`. Сразу после изменения из KubeDeck списки кластера до первого события (не дольше 3 с) читаются из API. Watch, который никто не слушает 5 минут, останавливается. Иначе — процесс `kubectl get --watch-only`, как раньше;
-- `terminal/` — интерактивные Pod Terminal sessions через `node-pty`;
+- `watch/` — подписки, инвалидация снимков, события WebSocket. Go выполняет LIST/WATCH через client-go либо запускает kubectl в режиме чтения через CLI.
+- `terminal/` — проксирование Pod Terminal к remotecommand в Go. Для резервного режима сохранён `node-pty`.
 - `ssh/` — Node SSH sessions через `ssh2`;
-- `portForward/` — registry и lifecycle управляемых `kubectl port-forward`;
+- `portForward/` — реестр сеансов, открытых Go на 127.0.0.1. PID обозначает общий процесс helper.
 - `resources/` — нормализация строк таблиц, метрики, кэш `kubectl api-resources` (доступные ресурсы и их scope) и история потребления подов: сэмплы снимаются самим KubeDeck, складываются в пятиминутные бакеты и живут в памяти в пределах одного запуска;
 - `resources/normalizers/` — по файлу на семейство ресурсов (`pod`, `node`, `workload`, `network`, `rbac`, `misc`) поверх общих примитивов чтения манифеста в `primitives.ts`. Единственная точка входа — `index.ts`: он держит таблицу `resource → normalizer` и экспортирует `normalizeResourceItems`, поэтому вызывающая сторона импортирует `resources/normalizers` и не знает о разбиении;
 - `search/`, `problems/`, `relations/` — diagnostic engines; `relations/` строит связи от целевого объекта по манифесту и обратные связи через discovery, поэтому CRD-маршруты (Traefik, Gateway API) опрашиваются только на кластерах, где они установлены;
@@ -68,11 +68,11 @@ Resource Snapshot Cache, история потребления подов, watch
 
 ## Kubectl transport
 
-Kubernetes API вызывается через системный `kubectl`, указанный в Settings или доступный через `PATH`. Portable/DMG payload не содержит встроенного kubectl.
+По умолчанию Go обращается к API через client-go. Для YAML, describe, большинства действий над ресурсами и чтений при отключённом directApi требуется системный `kubectl` из Settings или PATH. Установщик его не содержит.
 
-Чтения (`kubectl get --raw <path>`) `KubectlRunner` сначала отдаёт `api/DirectApiTransport`: если kubeconfig кластера понятен клиенту (`api/kubeconfigProfile.ts` — current context, сертификаты, токен, tokenFile, exec-плагин, `proxy-url`), запрос уходит прямо на API-сервер по постоянному keep-alive соединению этого кластера, без процесса kubectl. Всё, что клиент не понимает (`auth-provider`, impersonation, basic auth, SOCKS-прокси, exec с `interactiveMode: Always`), и всё, в чём Node может разойтись с Go (ошибка TLS-проверки, отказ прокси, упавший exec-плагин), уходит в kubectl, как раньше; после такого отказа kubeconfig остаётся на kubectl до его изменения. Ответы API-сервера и сетевые ошибки возвращаются как `KubectlError` с теми же кодами и формулировками, что у kubectl, потому что окно различает «кластер недоступен» и «нет прав» по тексту. Кроме `get --raw`, транспорт сам переводит `get <тип> [имя] [-n ns | -A] [--field-selector] [-l] -o json` в запрос к API — для встроенных типов по таблице `resources/rawListPaths.ts`, для `<plural>.<group>` через discovery группы — и собирает `api-resources --verbs=list -o wide` из агрегированного discovery (`/api`, `/apis`); короткие имена, неизвестные флаги, путь, который сервер не обслуживает, и сервер без агрегированного discovery остаются на kubectl. Использование подов и узлов читается из Metrics API (`metrics.k8s.io`), а не через `kubectl top`. Настройка «Читать напрямую через Kubernetes API» выключает транспорт целиком.
+В режиме Go операции с Secret, проверка доступа, exec, терминал и проброс портов используют API независимо от directApi. Параметр окружения `KUBEDECK_CLUSTER_BACKEND=node` действует при запуске. Автоматического повтора записи через другого исполнителя нет.
 
-Все команды проходят через `KubectlRunner` и command builders. Они обеспечивают:
+Gateway проверяет подтверждения, строит команды и передаёт их Go. Основные ограничения CLI
 
 - запуск без shell;
 - timeout и остановку дочерних процессов;
@@ -121,7 +121,7 @@ Resource list responses могут сохраняться в `ResourceSnapshotCa
 
 ## Contract ownership
 
-Существующие HTTP/WebSocket маршруты принадлежат Node runtime. `/migration/status` сохранён как release diagnostic и должен сообщать `node-only`, `57 Node / 0 Python` для текущего contract baseline.
+Все 60 публичных маршрутов принадлежат Node. В `/migration/status` режим `mixed` означает работу Node Gateway с Go. Исполнитель и транспорт перечислены в `clusterRuntime`.
 
 Изменение request/response shape требует синхронного обновления типов renderer/main и соответствующего contract test. План 2.1 предусматривает перенос общих публичных контрактов в `@kubedeck/shared-types`.
 

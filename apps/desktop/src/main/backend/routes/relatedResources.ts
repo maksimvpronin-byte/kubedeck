@@ -1,3 +1,5 @@
+import type { ClusterHelper } from "../clusterClient/helper";
+import { panelSignal, panelDefinitions } from "../clusterClient/panels";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { type ConfigStore } from "../config/configStore";
 import { writeJson } from "../http";
@@ -75,12 +77,12 @@ const EMPTY_CATALOG: ResourceCatalog = { available: [], clusterScoped: new Set()
 // Discovery tells the engine which route CRDs exist and which of them are
 // cluster scoped. A cluster that cannot be discovered still works: it just
 // falls back to the built-in resources.
-async function loadResourceCatalog(configStore: ConfigStore, runner: KubectlRunner, clusterId: string): Promise<ResourceCatalog> {
+async function loadResourceCatalog(configStore: ConfigStore, runner: KubectlRunner, clusterId: string, signal?: AbortSignal, helper?: ClusterHelper): Promise<ResourceCatalog> {
   try {
-    const { stdout } = await getApiResourcesOutput(configStore, runner, clusterId);
+    const definitions = helper ? await panelDefinitions(helper, clusterId, signal) : parseApiResources((await getApiResourcesOutput(configStore, runner, clusterId, Date.now, { signal })).stdout);
     const available: string[] = [];
     const clusterScoped = new Set<string>();
-    for (const definition of parseApiResources(stdout)) {
+    for (const definition of definitions) {
       const qualified = definition.apiGroup ? `${definition.name}.${definition.apiGroup}` : definition.name;
       available.push(qualified);
       if (!definition.namespaced) {
@@ -122,6 +124,7 @@ export async function buildRelatedResourcesResponse(
   runner: KubectlRunner,
   target: RelatedTarget,
   signal?: AbortSignal,
+  helper?: ClusterHelper,
 ): Promise<{
   items: RelatedLink[];
   sources: Record<string, number>;
@@ -129,17 +132,19 @@ export async function buildRelatedResourcesResponse(
 }> {
   const config = configStore.load();
   configStore.getCluster(target.clusterId, config);
+  if (!config.settings.directApi) helper = undefined;
+  signal = panelSignal(helper, target.clusterId, signal);
   // The caller already resolves cluster-scoped resources to namespace "_cluster"
   // before requesting related resources (it has its own discovery), so the
   // target fetch never actually depends on this route's own catalog lookup in
   // practice; building its args from the static set lets it run alongside the
   // catalog fetch instead of waiting on it.
   const [catalog, targetRaw] = await Promise.all([
-    // The catalog is shared through a TTL cache, so it deliberately runs
-    // without the signal of this request: one abandoned drawer must not throw
-    // away the api-resources answer every other caller is waiting for.
-    loadResourceCatalog(configStore, runner, target.clusterId),
-    runner.runJson(clusterCommand(configStore, target.clusterId, targetArgs(target, EMPTY_CATALOG), TARGET_TIMEOUT_SECONDS, TARGET_MAX_OUTPUT_BYTES), signal).then(asRecord),
+    // Cancel this reader independently of the shared discovery load.
+    loadResourceCatalog(configStore, runner, target.clusterId, signal, helper),
+    helper
+      ? helper.panelObjects("related", target.clusterId, target.resource, target.namespace, signal, target.name).then((items) => asRecord(items[0]))
+      : runner.runJson(clusterCommand(configStore, target.clusterId, targetArgs(target, EMPTY_CATALOG), TARGET_TIMEOUT_SECONDS, TARGET_MAX_OUTPUT_BYTES), signal).then(asRecord),
   ]);
   const result = await buildRelatedResources({
     resource: target.resource,
@@ -147,7 +152,10 @@ export async function buildRelatedResourcesResponse(
     targetRaw,
     availableResources: catalog.available,
     loadItems: async (resource, namespace) => {
-      const data = await runner.runJson(clusterCommand(configStore, target.clusterId, sourceArgs(resource, namespace, catalog), SOURCE_TIMEOUT_SECONDS, SOURCE_MAX_OUTPUT_BYTES), signal);
+      signal?.throwIfAborted();
+      const data = helper
+        ? { items: await helper.panelObjects("related", target.clusterId, resource, namespace, signal) }
+        : await runner.runJson(clusterCommand(configStore, target.clusterId, sourceArgs(resource, namespace, catalog), SOURCE_TIMEOUT_SECONDS, SOURCE_MAX_OUTPUT_BYTES), signal);
       return asItems(data);
     },
   });
@@ -165,6 +173,7 @@ export function handleRelatedResourcesRequest(
   configStore: ConfigStore,
   runner: KubectlRunner,
   log: (message: string) => void,
+  helper?: ClusterHelper,
 ): boolean {
   try {
     const target = matchRelatedResourcesRoute(request.method, pathname);
@@ -172,7 +181,7 @@ export function handleRelatedResourcesRequest(
     // Closing the drawer, or opening another resource in it, abandons this
     // fan-out: it walks a dozen resource lists to draw one relations tab.
     const signal = requestAbortSignal(request, response);
-    void buildRelatedResourcesResponse(configStore, runner, target, signal)
+    void buildRelatedResourcesResponse(configStore, runner, target, signal, helper)
       .then((body) => writeJson(response, body))
       .catch((error) =>
         isRequestCancelled(error, signal)

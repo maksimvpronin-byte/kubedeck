@@ -27,7 +27,17 @@ export interface InformerChange {
   name: string;
 }
 
+export interface WatchInformer {
+  readonly preview: string;
+  readonly synced: boolean;
+  readonly size: number;
+  snapshot(namespace?: string): Record<string, unknown> | null;
+  snapshotAsync?(namespace?: string): Promise<Record<string, unknown> | null>;
+  stop(): void;
+}
+
 export interface InformerCallbacks {
+  unsynced?(): void;
   // One object changed.
   changed(change: InformerChange): void;
   // The copy was rebuilt from a new list; whatever changed meanwhile is in it.

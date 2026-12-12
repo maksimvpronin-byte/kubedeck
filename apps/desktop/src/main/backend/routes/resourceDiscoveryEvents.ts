@@ -4,6 +4,7 @@ import { writeJson } from "../http";
 import { clusterCommand } from "../kubectl/clusterCommand";
 import type { KubectlRunner } from "../kubectl/runner";
 import { clearApiResourcesCache, getApiResourcesOutput } from "../resources/apiResourcesCache";
+import { requestAbortSignal } from "../requestCancellation";
 import { decodePathPart, validateIdentifier } from "../validation";
 import { writeRouteError } from "./routeErrors";
 
@@ -223,7 +224,9 @@ async function writeResourceDefinitions(response: ServerResponse, clusterId: str
   writeJson(response, { items, cached: output.cached });
 }
 
-async function writeResourceEvents(response: ServerResponse, target: ResourceEventTarget, configStore: ConfigStore, runner: KubectlRunner): Promise<void> {
+type ResourceEventsReader = (target: ResourceEventTarget, signal: AbortSignal) => Promise<Record<string, unknown>>;
+
+async function readEventsThroughKubectl(target: ResourceEventTarget, configStore: ConfigStore, runner: KubectlRunner, signal: AbortSignal): Promise<Record<string, unknown>> {
   const targetArgs = ["get", target.resource, target.name];
 
   if (target.namespace !== "_cluster") {
@@ -231,7 +234,7 @@ async function writeResourceEvents(response: ServerResponse, target: ResourceEve
   }
   targetArgs.push("-o", "json");
 
-  const targetRaw = await runner.runJson(clusterCommand(configStore, target.clusterId, targetArgs, 30, EVENTS_MAX_OUTPUT_BYTES));
+  const targetRaw = await runner.runJson(clusterCommand(configStore, target.clusterId, targetArgs, 30, EVENTS_MAX_OUTPUT_BYTES), signal);
 
   const eventsArgs = ["get", "events"];
 
@@ -242,10 +245,22 @@ async function writeResourceEvents(response: ServerResponse, target: ResourceEve
   }
   eventsArgs.push("-o", "json");
 
-  const eventList = await runner.runJson(clusterCommand(configStore, target.clusterId, eventsArgs, 30, EVENTS_MAX_OUTPUT_BYTES));
+  const eventList = await runner.runJson(clusterCommand(configStore, target.clusterId, eventsArgs, 30, EVENTS_MAX_OUTPUT_BYTES), signal);
 
-  const events = asObjectArray(eventList.items);
-  const filtered = filterEventsForTarget(events, target, targetRaw);
+  return { target: targetRaw, items: eventList.items };
+}
+
+async function writeResourceEvents(
+  response: ServerResponse,
+  target: ResourceEventTarget,
+  configStore: ConfigStore,
+  runner: KubectlRunner,
+  signal: AbortSignal,
+  read?: ResourceEventsReader,
+): Promise<void> {
+  if (read) validateClusterExists(configStore, target.clusterId);
+  const payload = read ? await read(target, signal) : await readEventsThroughKubectl(target, configStore, runner, signal);
+  const filtered = filterEventsForTarget(asObjectArray(payload.items), target, asObject(payload.target));
 
   writeJson(response, {
     items: filtered.slice(0, MAX_RETURNED_EVENTS).map(summarizeEvent),
@@ -264,6 +279,8 @@ export function handleResourceDiscoveryEventsRequest(
   configStore: ConfigStore,
   runner: KubectlRunner,
   log: (message: string) => void,
+  discover?: (clusterId: string, signal: AbortSignal) => Promise<Record<string, unknown>>,
+  readEvents?: ResourceEventsReader,
 ): boolean {
   if (request.method !== "GET") return false;
 
@@ -278,9 +295,18 @@ export function handleResourceDiscoveryEventsRequest(
       return true;
     }
 
-    void writeResourceDefinitions(response, clusterId, configStore, runner).catch((error) =>
-      writeRouteError(response, error, log, { label: "resource discovery/events", fallbackCode: "RESOURCE_DISCOVERY_EVENTS_FAILED", fallbackMessage: "Unable to load resource discovery or events" }),
-    );
+    const signal = requestAbortSignal(request, response);
+    const run = discover
+      ? (async () => {
+          validateClusterExists(configStore, clusterId);
+          const data = await discover(clusterId, signal);
+          if (!signal.aborted) writeJson(response, { items: data.items, cached: data.cached === true });
+        })()
+      : writeResourceDefinitions(response, clusterId, configStore, runner);
+    void run.catch((error) => {
+      if (!signal.aborted)
+        writeRouteError(response, error, log, { label: "resource discovery/events", fallbackCode: "RESOURCE_DISCOVERY_EVENTS_FAILED", fallbackMessage: "Unable to load resource discovery or events" });
+    });
     return true;
   }
 
@@ -295,8 +321,10 @@ export function handleResourceDiscoveryEventsRequest(
 
   if (!target) return false;
 
-  void writeResourceEvents(response, target, configStore, runner).catch((error) =>
-    writeRouteError(response, error, log, { label: "resource discovery/events", fallbackCode: "RESOURCE_DISCOVERY_EVENTS_FAILED", fallbackMessage: "Unable to load resource discovery or events" }),
-  );
+  const signal = requestAbortSignal(request, response);
+  void writeResourceEvents(response, target, configStore, runner, signal, readEvents).catch((error) => {
+    if (!signal.aborted)
+      writeRouteError(response, error, log, { label: "resource discovery/events", fallbackCode: "RESOURCE_DISCOVERY_EVENTS_FAILED", fallbackMessage: "Unable to load resource discovery or events" });
+  });
   return true;
 }

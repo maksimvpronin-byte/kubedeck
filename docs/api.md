@@ -33,6 +33,10 @@ ws://127.0.0.1:<port>/clusters/<cluster>/pods/<namespace>/<pod>/terminal?token=<
 
 `GET /health` — единственный публичный endpoint. Наличие loopback binding не отменяет обязательную token-проверку остальных маршрутов.
 
+`GET /migration/status` доступен с токеном шлюза. Блок `clusterRuntime` версии `schemaVersion: 1` показывает исполнителя по умолчанию (`defaultExecutor`) и состояние Go-процесса (`helper`). В состоянии `ready` доступны `version`, `protocolVersion` и `capabilities`. Чтение статуса не запускает Go. Поле `podLogsFollow` показывает исполнителя потока логов Pod, а `namespaces` — переопределение исполнителя для открытия кластера и чтения namespaces. По умолчанию `mode` равен `mixed`, а `defaultExecutor` равен `go`. В `operations` перечислены транспорты и зависимость от kubectl. Поле `portForwardPid: helper` указывает на общий PID. В резервном режиме `KUBEDECK_CLUSTER_BACKEND=node` возвращается `node-only`. `gateway.runtime` и `routes` описывают публичный шлюз.
+
+При `WRITE_OUTCOME_UNKNOWN` или `POD_EXEC_OUTCOME_UNKNOWN` нельзя автоматически повторять действие. Для bulk проверяйте результат каждой цели. Наличие объекта при контрольном чтении не гарантирует, что именно этот запрос его изменил.
+
 ## Отмена запроса клиентом
 
 Если соединение закрывается до того, как ответ записан (renderer прерывает

@@ -74,6 +74,11 @@ jobs:
           node-version: 22.23.5
           cache: npm
 
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/cluster-go/go.mod
+          cache-dependency-path: apps/cluster-go/go.sum
+
       # `ci`, never `install`: a lockfile refresh as a side effect of a release
       # is exactly what the release checklist forbids, and a stray lock diff is
       # indistinguishable from one.
@@ -81,7 +86,7 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       # A certificate is optional and there is none today, so macOS builds are
-      # ad-hoc signed by the afterPack hook and Windows builds are unsigned. A
+      # ad-hoc signed by electron-builder and Windows builds are unsigned. A
       # missing secret expands to an empty string rather than being unset, and
       # build-macos.sh reads "set" as "sign and notarize" - so these are only
       # exported when they actually hold something.

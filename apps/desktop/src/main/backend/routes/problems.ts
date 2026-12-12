@@ -1,3 +1,5 @@
+import type { ClusterHelper } from "../clusterClient/helper";
+import { panelSignal } from "../clusterClient/panels";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { loadAggregateSource } from "../cache/aggregateSourceCache";
 import { type ConfigStore } from "../config/configStore";
@@ -58,8 +60,16 @@ function resourceArgs(source: ProblemSourceDefinition): string[] {
   return args;
 }
 
-async function loadProblemSource(configStore: ConfigStore, runner: KubectlRunner, clusterId: string, source: ProblemSourceDefinition, signal?: AbortSignal): Promise<Array<Record<string, unknown>>> {
+async function loadProblemSource(
+  configStore: ConfigStore,
+  runner: KubectlRunner,
+  clusterId: string,
+  source: ProblemSourceDefinition,
+  signal?: AbortSignal,
+  helper?: ClusterHelper,
+): Promise<Array<Record<string, unknown>>> {
   const items = await loadAggregateSource(clusterId, sourceCacheKind(source), source.namespace, async () => {
+    if (helper) return helper.panelObjects("problems", clusterId, source.resource, source.namespace, signal);
     const data = await runner.runJson(clusterCommand(configStore, clusterId, resourceArgs(source), RESOURCE_TIMEOUT_SECONDS, RESOURCE_MAX_OUTPUT_BYTES), signal);
     return asItems(data);
   });
@@ -77,6 +87,7 @@ export async function buildProblemsResponse(
   runner: KubectlRunner,
   clusterId: string,
   signal?: AbortSignal,
+  helper?: ClusterHelper,
 ): Promise<{
   items: ReturnType<typeof buildProblemRows>;
   summary: ReturnType<typeof summarizeProblems>;
@@ -84,6 +95,8 @@ export async function buildProblemsResponse(
 }> {
   const config = configStore.load();
   configStore.getCluster(clusterId, config);
+  if (!config.settings.directApi) helper = undefined;
+  signal = panelSignal(helper, clusterId, signal);
   const configuredThreshold = Number(config.settings.restartProblemThreshold ?? 3);
   const restartThreshold = Math.max(1, Number.isFinite(configuredThreshold) ? Math.trunc(configuredThreshold) : 3);
 
@@ -92,7 +105,7 @@ export async function buildProblemsResponse(
       try {
         return {
           source,
-          rows: await loadProblemSource(configStore, runner, clusterId, source, signal),
+          rows: await loadProblemSource(configStore, runner, clusterId, source, signal, helper),
           error: null,
         };
       } catch (error) {
@@ -126,7 +139,15 @@ export async function buildProblemsResponse(
   };
 }
 
-export function handleProblemsRequest(request: IncomingMessage, response: ServerResponse, pathname: string, configStore: ConfigStore, runner: KubectlRunner, log: (message: string) => void): boolean {
+export function handleProblemsRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  pathname: string,
+  configStore: ConfigStore,
+  runner: KubectlRunner,
+  log: (message: string) => void,
+  helper?: ClusterHelper,
+): boolean {
   try {
     const target = matchProblemsRoute(request.method, pathname);
     if (!target) return false;
@@ -134,7 +155,7 @@ export function handleProblemsRequest(request: IncomingMessage, response: Server
     // nobody is looking at any more is the most expensive thing this route can
     // do.
     const signal = requestAbortSignal(request, response);
-    void buildProblemsResponse(configStore, runner, target.clusterId, signal)
+    void buildProblemsResponse(configStore, runner, target.clusterId, signal, helper)
       .then((body) => writeJson(response, body))
       .catch((error) => {
         if (isRequestCancelled(error, signal)) return;

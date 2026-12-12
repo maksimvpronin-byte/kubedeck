@@ -1,10 +1,10 @@
-# KubeDeck 2.34.1
+# KubeDeck 3.0.0
 
 [English](./README.md) | [Русский](./README.ru.md)
 
 KubeDeck is a desktop Kubernetes IDE for Windows, macOS and Linux. It combines resource browsing, diagnostics, YAML workflows, logs, terminals, SSH, port forwarding, and optional local LLM analysis in one Electron application.
 
-KubeDeck uses a **Node-only runtime inside Electron**. It does not start or package a Python/FastAPI backend, and it does not bundle `kubectl`.
+KubeDeck uses a Node gateway inside Electron. The bundled Go helper runs cluster operations by default through client-go and the system `kubectl`.
 
 ## Highlights
 
@@ -41,9 +41,9 @@ KubeDeck uses a **Node-only runtime inside Electron**. It does not start or pack
 | Layer | Technology | Responsibility |
 |---|---|---|
 | Desktop UI | Electron, React, TypeScript | Resource tables, drawers, YAML, logs, and terminals |
-| Runtime | Node.js in the Electron main process | Local REST/WebSocket gateway, direct Kubernetes API reads and watches, kubectl execution, cache, search, diagnostics, and LLM integration |
-| Kubernetes CLI | System `kubectl` | Changes, YAML, describe, logs, exec, port-forward, and every read the built-in API client cannot make |
-| Native terminal | `node-pty` | Pod Terminal and interactive sessions |
+| Runtime | Node.js + Go | Gateway, cache and audit in Electron, Kubernetes access through Go |
+| Kubernetes CLI | System `kubectl` | YAML, describe, resource actions and reads with direct API access disabled |
+| Pod terminal | client-go | The Node rollback mode uses `node-pty` |
 | SSH | `ssh2` | Kubernetes node connections |
 
 The local Gateway listens on a random `127.0.0.1` port. Every HTTP and WebSocket request requires a session token.
@@ -130,6 +130,8 @@ npm run dev
 
 Do not reuse `node_modules` across operating systems: KubeDeck includes the native `node-pty` dependency.
 
+Development, tests and packaging require Go 1.26.4. Running `npm run dev` builds the helper automatically.
+
 ## Verification
 
 Run the complete source gate:
@@ -148,7 +150,7 @@ Individual commands:
 | Renderer tests | `npm run test:renderer` |
 | Gateway tests | `npm run test:gateway` |
 | Production build | `npm run build` |
-| Node-only release check | `npm run verify:node-only` |
+| Gateway and Go release check | `npm run verify:release` |
 
 ## Windows packages
 
@@ -164,14 +166,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
   -InstallNpmDeps
 ```
 
-The builder verifies the Node-only release contract, prepares the native modules, runs the source checks, and validates the three packages.
+The builder verifies the Gateway and Go release contract, prepares the native modules, runs the source checks, and validates the three packages.
 
 Output:
 
 ```text
-apps\desktop\release\KubeDeck-Setup-2.34.1-x64.exe
-apps\desktop\release\KubeDeck-Setup-2.34.1-x64.msi
-apps\desktop\release\KubeDeck-Portable-2.34.1-x64.exe
+apps\desktop\release\KubeDeck-Setup-3.0.0-x64.exe
+apps\desktop\release\KubeDeck-Setup-3.0.0-x64.msi
+apps\desktop\release\KubeDeck-Portable-3.0.0-x64.exe
 ```
 
 The MSI installs for all users and requires administrator privileges. Update by installing the newer MSI. The EXE installer supports in-app updates.
@@ -185,8 +187,8 @@ npm run package:mac
 Outputs:
 
 ```text
-apps/desktop/release/KubeDeck-2.34.1-arm64.dmg
-apps/desktop/release/KubeDeck-2.34.1-arm64.zip
+apps/desktop/release/KubeDeck-3.0.0-arm64.dmg
+apps/desktop/release/KubeDeck-3.0.0-arm64.zip
 ```
 
 The macOS package is not signed with an Apple Developer ID and is not notarized. On first launch, use Finder → Applications → Control-click KubeDeck → Open.
@@ -200,7 +202,7 @@ npm run package:linux
 Output:
 
 ```text
-apps/desktop/release/KubeDeck-2.34.1-x86_64.AppImage
+apps/desktop/release/KubeDeck-3.0.0-x86_64.AppImage
 ```
 
 The builder runs the full source gate, rebuilds `node-pty` for Electron, produces the AppImage, and validates the release payload. The AppImage is not signed.
@@ -227,7 +229,7 @@ If Node.js must use proxy variables for an Electron download, enable environment
 
 KubeDeck uses either `kubectl` from `PATH` or an absolute executable path configured in Settings.
 
-Reads - tables, usage, search, Overview, Problems, related resources - and table watches go straight to the API server over one kept connection per cluster, using the kubeconfig's current context: client certificates, tokens, token files, exec plugins (run once per credential lifetime) and HTTP proxies from the kubeconfig or the environment. A kubeconfig that needs something else (an `auth-provider`, impersonation, basic auth, a SOCKS proxy), or a cluster whose TLS or proxy setup the client cannot use, keeps going through `kubectl`. Settings → General → "Read through the Kubernetes API directly" turns this off.
+Direct API access switches lists, watches and logs between client-go and system `kubectl`. Terminal, exec, Secrets and port forwarding use the API in both Go modes. Start with `KUBEDECK_CLUSTER_BACKEND=node` for diagnostic rollback. Check the selection at `/migration/status`.
 
 ```bash
 kubectl version --client
@@ -288,8 +290,8 @@ Linux:
 
 ## Documentation
 
-- [Release notes 2.34.1](./docs/releases/RELEASE_NOTES_2.34.1.md)
-- [Regression checklist 2.34.1](./docs/releases/REGRESSION_CHECKLIST_2.34.1.md)
+- [Release notes 3.0.0](./docs/releases/RELEASE_NOTES_3.0.0.md)
+- [Regression checklist 3.0.0](./docs/releases/REGRESSION_CHECKLIST_3.0.0.md)
 - [Node migration status](./NODE_MIGRATION_PROGRESS.md)
 - [Third-party notices](./docs/third-party-notices.md)
 

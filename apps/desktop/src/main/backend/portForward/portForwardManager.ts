@@ -93,6 +93,7 @@ export class PortForwardError extends Error {
 export type PortProbe = (port: number) => Promise<boolean>;
 
 export interface PortForwardManagerOptions {
+  helper?: import("../clusterClient/helper").ClusterHelper;
   spawnProcess?: SpawnProcess;
   portProbe?: PortProbe;
   now?: () => number;
@@ -165,7 +166,7 @@ export class PortForwardManager {
 
   constructor(
     private readonly log: (message: string) => void,
-    options: PortForwardManagerOptions = {},
+    private readonly options: PortForwardManagerOptions = {},
   ) {
     this.spawnProcess = options.spawnProcess ?? (spawn as SpawnProcess);
     this.portProbe = options.portProbe ?? canBindLocalPort;
@@ -175,16 +176,76 @@ export class PortForwardManager {
     this.readinessTimeoutMs = options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
   }
 
+  private readonly native = new Map<string, { key: string; view: PortForwardView; stop: () => Promise<void> }>();
+  private async startNative(clusterId: string, input: PortForwardStartInput, key: string, port: number): Promise<PortForwardStartResult> {
+    const helper = this.options.helper!;
+    const existing = [...this.native.values()].find((s) => s.key === key);
+    if (existing) return { ...existing.view, alreadyRunning: true };
+    const link = await helper.session(clusterId, "forward", { ...input, localPort: port }).catch(() => {
+      throw new PortForwardError(502, "PORT_FORWARD_FAILED", "Go port-forward could not be started");
+    });
+    const { socket, ready } = link;
+    if (!ready.startsWith("{") || socket.readyState !== 1 || this.closed) {
+      socket.terminate();
+      throw new PortForwardError(502, "PORT_FORWARD_FAILED", "No ready Pod or TCP port");
+    }
+    const ack = JSON.parse(ready);
+    port = ack.port;
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || (input.localPort && input.localPort !== port)) {
+      socket.terminate();
+      throw new PortForwardError(502, "PORT_FORWARD_FAILED", "Invalid port-forward response");
+    }
+    const id = randomUUID();
+    const view: PortForwardView = {
+      ...input,
+      clusterId,
+      id,
+      localPort: port,
+      status: "running",
+      pid: ack.pid,
+      startedAt: new Date(this.now()).toISOString(),
+      commandPreview: `client-go ${input.resource}/${input.name} ${port}:${input.remotePort}`,
+      url: `http://127.0.0.1:${port}`,
+      source: "kubedeck",
+      stoppable: true,
+      outputTail: [`Forwarding from 127.0.0.1:${port}`],
+      errorTail: [],
+      exitCode: null,
+      stoppedByUser: false,
+    };
+    const closed = new Promise<void>((resolve) =>
+      socket.once("close", () => {
+        view.status = view.status === "stopping" ? "stopped" : "failed";
+        view.exitCode = view.status === "stopped" ? 0 : 1;
+        this.native.delete(id);
+        resolve();
+      }),
+    );
+    this.native.set(id, {
+      key,
+      view,
+      stop: async () => {
+        view.status = "stopping";
+        socket.send("stop");
+        const timer = setTimeout(() => socket.terminate(), this.stopTimeoutMs);
+        await closed;
+        clearTimeout(timer);
+      },
+    });
+    socket.resume();
+    return { ...view, alreadyRunning: false };
+  }
   list(): PortForwardView[] {
     return [...this.sessions.values()]
       .filter((session) => ["starting", "running", "stopping"].includes(session.status))
       .map((session) => this.view(session))
+      .concat([...this.native.values()].map((s) => ({ ...s.view })))
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }
 
   get(id: string): PortForwardView | null {
     const session = this.sessions.get(id);
-    return session ? this.view(session) : null;
+    return session ? this.view(session) : (this.native.get(id)?.view ?? null);
   }
 
   activeCount(): number {
@@ -229,11 +290,15 @@ export class PortForwardManager {
       this.runningByKey.delete(key);
     }
 
+    const active = [...this.native.values()].find((s) => s.key === key);
+    if (active) return { ...active.view, alreadyRunning: true };
+    if (this.options.helper && !input.localPort) return this.startNative(clusterId, input, key, 0);
     const localPort = await this.resolveLocalPort(input.localPort);
     if (this.closed) {
       throw new PortForwardError(503, "PORT_FORWARD_MANAGER_STOPPED", "Port-forward manager is stopped");
     }
     const command = commandFactory(localPort);
+    if (this.options.helper) return this.startNative(clusterId, input, key, localPort);
     const built = buildKubectlCommand(command);
     let child: ChildProcessWithoutNullStreams;
     try {
@@ -405,27 +470,33 @@ export class PortForwardManager {
 
   async stop(id: string, stoppedByUser = true): Promise<PortForwardView | null> {
     const session = this.sessions.get(id);
+    const native = this.native.get(id);
+    if (native) {
+      native.view.stoppedByUser = stoppedByUser;
+      await native.stop();
+      return native.view;
+    }
     if (!session) return null;
     await this.stopSession(session, stoppedByUser);
     return this.view(session);
   }
 
   clusterSessionCount(clusterId: string): number {
-    return [...this.sessions.values()].filter((session) => session.clusterId === clusterId).length;
+    return this.list().filter((s) => s.clusterId === clusterId).length;
   }
 
   async stopCluster(clusterId: string): Promise<number> {
     const prefix = `${clusterId}\u0000`;
     const pending = [...this.pendingStarts.entries()].filter(([key]) => key.startsWith(prefix)).map(([, operation]) => operation);
     await Promise.allSettled(pending);
-    const sessions = [...this.sessions.values()].filter((session) => session.clusterId === clusterId);
-    await Promise.all(sessions.map((session) => this.stopSession(session, false)));
+    const sessions = this.list().filter((s) => s.clusterId === clusterId);
+    await Promise.all(sessions.map((session) => this.stop(session.id, false)));
     return sessions.length;
   }
 
   async stopAll(stoppedByUser = false): Promise<number> {
-    const sessions = [...this.sessions.values()];
-    await Promise.all(sessions.map((session) => this.stopSession(session, stoppedByUser)));
+    const sessions = this.list();
+    await Promise.all(sessions.map((session) => this.stop(session.id, stoppedByUser)));
     return sessions.length;
   }
 

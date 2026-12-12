@@ -355,6 +355,8 @@ test("Node Gateway alpha.3 kubectl runtime contract", async (t) => {
     headers: authHeaders,
   });
   const migration = await migrationResponse.json();
+  assert.equal(migration.mode, "node-only");
+  assert.deepEqual(migration.clusterRuntime, { schemaVersion: 1, defaultExecutor: "node", podLogsFollow: "node", helper: { state: "unconfigured" } });
   assert.equal(migration.routes.totalExisting, 60);
   assert.equal(migration.routes.nodeOwned, 60);
   assert.equal(migration.routes.pythonOwned, 0);

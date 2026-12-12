@@ -1,3 +1,5 @@
+import type { ClusterHelper } from "../clusterClient/helper";
+import { panelSignal, panelDefinitions } from "../clusterClient/panels";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { namespaceExclusions } from "../../../shared/namespaceScope";
 import { type ConfigStore } from "../config/configStore";
@@ -136,6 +138,7 @@ async function searchSource(
   query: string,
   limitPerResource: number,
   signal?: AbortSignal,
+  helper?: ClusterHelper,
 ): Promise<SearchSourceResult> {
   const excluded = new Set(spec.scope === "namespaced" ? namespaceExclusions(namespaces) : []);
   const namespaceModes = spec.scope === "cluster" ? ["_cluster"] : excluded.size ? ["all"] : namespaces;
@@ -143,7 +146,10 @@ async function searchSource(
   let rawCount = 0;
   try {
     for (const namespaceMode of namespaceModes) {
-      const data = await runner.runJson(clusterCommand(configStore, clusterId, resourceArgs(spec, namespaceMode), SEARCH_KUBECTL_TIMEOUT_SECONDS, SEARCH_MAX_OUTPUT_BYTES), signal);
+      signal?.throwIfAborted();
+      const data = helper
+        ? { items: await helper.panelObjects("search", clusterId, spec.resource, namespaceMode, signal) }
+        : await runner.runJson(clusterCommand(configStore, clusterId, resourceArgs(spec, namespaceMode), SEARCH_KUBECTL_TIMEOUT_SECONDS, SEARCH_MAX_OUTPUT_BYTES), signal);
       const rawItems = asItems(data);
       const items = excluded.size
         ? rawItems.filter((item) => {
@@ -152,8 +158,7 @@ async function searchSource(
           })
         : rawItems;
       rawCount += items.length;
-      collected.push(...rankRawItems(spec, items, query, Math.max(0, limitPerResource - collected.length)));
-      if (collected.length >= limitPerResource) break;
+      collected.push(...rankRawItems(spec, items, query, limitPerResource));
     }
     return {
       spec,
@@ -232,6 +237,7 @@ export async function buildSearchResponse(
   now: () => Date = () => new Date(),
   runtime: { totalTimeoutSeconds?: number; concurrency?: number } = {},
   signal?: AbortSignal,
+  helper?: ClusterHelper,
 ): Promise<{
   items: SearchResultRow[];
   summary: Record<string, unknown>;
@@ -239,6 +245,8 @@ export async function buildSearchResponse(
 }> {
   const config = configStore.load();
   configStore.getCluster(clusterId, config);
+  if (!config.settings.directApi) helper = undefined;
+  signal = panelSignal(helper, clusterId, signal);
 
   // The budget covers discovery too. It used to start after it, and discovery
   // alone may take 30 seconds on a cold cache - a search the user was told
@@ -250,7 +258,9 @@ export async function buildSearchResponse(
   const errors: Array<Record<string, unknown>> = [];
   let definitions: ApiResourceDefinition[] = [];
   try {
-    definitions = await discoverResourceDefinitions(configStore, runner, clusterId, { signal, timeoutMs: (totalTimeoutSeconds * 1000) / 2 });
+    definitions = helper
+      ? await panelDefinitions(helper, clusterId, signal, totalTimeoutSeconds * 500)
+      : await discoverResourceDefinitions(configStore, runner, clusterId, { signal, timeoutMs: (totalTimeoutSeconds * 1000) / 2 });
   } catch (error) {
     if (signal?.aborted) {
       return { items: [], summary: { query: options.query, total: 0, sources: {}, errors: 0, limited: false, generatedAt: now().toISOString() }, errors: [] };
@@ -267,7 +277,7 @@ export async function buildSearchResponse(
   const specs = buildSearchResourceSpecs(options.query, options.includeCrdInstances, definitions, SEARCH_MAX_CRD_INSTANCE_RESOURCES);
   const results: SearchResultRow[] = [];
   const sources: Record<string, number> = {};
-  const limitPerResource = Math.max(10, Math.floor(options.limit / 3));
+  const limitPerResource = options.limit;
   let stopCollecting = false;
   const controller = new AbortController();
   // The renderer aborts the previous search on every keystroke. Folding that
@@ -286,11 +296,11 @@ export async function buildSearchResponse(
     specs,
     async (spec) => {
       if (stopCollecting) return;
-      const source = await searchSource(configStore, runner, clusterId, spec, options.namespaces, options.query, limitPerResource, controller.signal);
+      const source = await searchSource(configStore, runner, clusterId, spec, options.namespaces, options.query, limitPerResource, controller.signal, helper);
+      if (stopCollecting) return;
       sources[spec.resource] = source.rawCount;
       if (source.error) errors.push(source.error);
       results.push(...source.items);
-      if (results.length >= options.limit * 2) stopCollecting = true;
     },
     remainingSeconds,
     concurrency,
@@ -300,6 +310,7 @@ export async function buildSearchResponse(
     },
   );
 
+  signal?.removeEventListener("abort", abandon);
   if (!completed) {
     errors.push({
       code: "SEARCH_TIMEOUT",
@@ -324,13 +335,21 @@ export async function buildSearchResponse(
   };
 }
 
-export function handleSearchRequest(request: IncomingMessage, response: ServerResponse, pathname: string, configStore: ConfigStore, runner: KubectlRunner, log: (message: string) => void): boolean {
+export function handleSearchRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  pathname: string,
+  configStore: ConfigStore,
+  runner: KubectlRunner,
+  log: (message: string) => void,
+  helper?: ClusterHelper,
+): boolean {
   try {
     const target = matchSearchRoute(request.method, pathname);
     if (!target) return false;
     const options = requestOptions(request);
     const signal = requestAbortSignal(request, response);
-    void buildSearchResponse(configStore, runner, target.clusterId, options, log, undefined, undefined, signal)
+    void buildSearchResponse(configStore, runner, target.clusterId, options, log, undefined, undefined, signal, helper)
       .then((body) => writeJson(response, body))
       .catch((error) => {
         if (isRequestCancelled(error, signal)) return;

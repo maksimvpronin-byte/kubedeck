@@ -7,40 +7,11 @@ const { runInNewContext } = require("node:vm");
 const repoRoot = path.resolve(__dirname, "../../..");
 const read = (relativePath) => fs.readFileSync(path.join(repoRoot, relativePath), "utf8");
 const readJson = (relativePath) => JSON.parse(read(relativePath).replace(/^﻿/, ""));
-const { signingPlan } = require("../scripts/electron-after-pack.cjs");
-
-function packContext(platform) {
-  return {
-    electronPlatformName: platform,
-    appOutDir: "/tmp/kubedeck-out",
-    packager: { appInfo: { productFilename: "KubeDeck" } },
-  };
-}
-
-// An unsigned arm64 application does not start at all - the kernel refuses it,
-// and macOS reports a perfectly good download as damaged. electron-builder
-// signs nothing when no identity is configured, so the afterPack hook signs
-// ad-hoc instead; the decision is split out of the hook so it can be tested
-// without a Mac and without a build.
-test("macOS is signed ad-hoc only when nothing else will sign it", () => {
-  assert.equal(signingPlan(packContext("win32"), { CSC_IDENTITY_AUTO_DISCOVERY: "false" }), null);
-  assert.equal(signingPlan(packContext("linux"), { CSC_IDENTITY_AUTO_DISCOVERY: "false" }), null);
-
-  // A certificate was handed to the build: electron-builder signs it properly
-  // and re-signing here would throw that away.
-  assert.equal(signingPlan(packContext("darwin"), { CSC_LINK: "certificate.p12" }), null);
-  // An identity may be waiting in the keychain. build-macos.sh turns
-  // auto-discovery off only once it has decided the build is unsigned.
-  assert.equal(signingPlan(packContext("darwin"), {}), null);
-
-  const plan = signingPlan(packContext("darwin"), { CSC_IDENTITY_AUTO_DISCOVERY: "false" });
-  assert.ok(plan, "an unsigned macOS build must be signed ad-hoc");
-  assert.equal(plan.command, "codesign");
-  // Joined rather than written out: the hook only ever runs on macOS, but this
-  // test runs wherever the gate runs, and a literal "/tmp/x/KubeDeck.app" is a
-  // backslash short of the truth on the Windows runner.
-  const bundle = path.join("/tmp/kubedeck-out", "KubeDeck.app");
-  assert.deepEqual(plan.args, ["--force", "--deep", "--sign", "-", bundle]);
+test("macOS no-certificate builds request ad-hoc signing during electron-builder's signing phase", () => {
+  const builder = read("scripts/build-macos.sh");
+  const afterPack = read("apps/desktop/scripts/electron-after-pack.cjs");
+  assert.match(builder, /if \[\[ "\$SIGNING_ENABLED" == false && -z "\$\{CSC_LINK:-\}" \]\]; then\s+BUILDER_ARGS\+=\("--config\.mac\.sign\.identity=-"\)/);
+  assert.doesNotMatch(afterPack, /codesign/);
 });
 
 // release contract: asserts on the shape of a release, which has no behaviour.

@@ -1,3 +1,5 @@
+import type { ClusterHelper } from "../clusterClient/helper";
+import { requestAbortSignal } from "../requestCancellation";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { type ConfigStore } from "../config/configStore";
 import { writeJson } from "../http";
@@ -133,12 +135,16 @@ function deploymentSelector(deploymentValue: unknown): JsonObject {
 
 export function matchingDeploymentPods(deploymentValue: unknown, podListValue: unknown): DeploymentLogPod[] {
   const selector = compileSelector(deploymentSelector(deploymentValue));
+  return sortedPods(podListValue, selector);
+}
+
+function sortedPods(podListValue: unknown, selector?: CompiledSelector) {
   const podList = asObject(podListValue);
   const pods: DeploymentLogPod[] = [];
 
   for (const item of asObjectArray(podList.items)) {
     const metadata = asObject(item.metadata);
-    if (!matchesCompiledSelector(metadata.labels, selector)) continue;
+    if (selector && !matchesCompiledSelector(metadata.labels, selector)) continue;
 
     const podSpec = asObject(item.spec);
     const status = asObject(item.status);
@@ -224,14 +230,19 @@ export async function mapWithConcurrency<T, R>(items: readonly T[], concurrency:
   return results;
 }
 
-async function loadDeploymentAndPods(target: DeploymentLogTarget, configStore: ConfigStore, runner: KubectlRunner): Promise<DeploymentLogPod[]> {
+async function loadDeploymentAndPods(target: DeploymentLogTarget, configStore: ConfigStore, runner: KubectlRunner, signal: AbortSignal, helper?: ClusterHelper): Promise<DeploymentLogPod[]> {
+  if (helper) {
+    configStore.getCluster(target.clusterId);
+    return sortedPods(await helper.deploymentLogTargets(target, signal));
+  }
   const deployment = await runner.runJson(
     clusterCommand(configStore, target.clusterId, ["get", "deployment", target.name, "-n", target.namespace, "-o", "json"], 30, DEPLOYMENT_JSON_MAX_OUTPUT_BYTES),
+    signal,
   );
 
   deploymentSelector(deployment);
 
-  const podList = await runner.runJson(clusterCommand(configStore, target.clusterId, ["get", "pods", "-n", target.namespace, "-o", "json"], 30, POD_LIST_MAX_OUTPUT_BYTES));
+  const podList = await runner.runJson(clusterCommand(configStore, target.clusterId, ["get", "pods", "-n", target.namespace, "-o", "json"], 30, POD_LIST_MAX_OUTPUT_BYTES), signal);
 
   return matchingDeploymentPods(deployment, podList);
 }
@@ -243,8 +254,15 @@ function writePlainText(response: ServerResponse, body: string): void {
   response.end(body);
 }
 
-async function writeDeploymentLogTargets(response: ServerResponse, target: DeploymentLogTarget, configStore: ConfigStore, runner: KubectlRunner): Promise<void> {
-  const pods = await loadDeploymentAndPods(target, configStore, runner);
+async function writeDeploymentLogTargets(
+  response: ServerResponse,
+  target: DeploymentLogTarget,
+  configStore: ConfigStore,
+  runner: KubectlRunner,
+  signal: AbortSignal,
+  helper?: ClusterHelper,
+): Promise<void> {
+  const pods = await loadDeploymentAndPods(target, configStore, runner, signal, helper);
   const containers = [...new Set(pods.flatMap((pod) => pod.containers))].sort((left, right) => left.localeCompare(right));
 
   writeJson(response, {
@@ -259,9 +277,17 @@ async function writeDeploymentLogTargets(response: ServerResponse, target: Deplo
   });
 }
 
-async function writeDeploymentLogs(request: IncomingMessage, response: ServerResponse, target: DeploymentLogTarget, configStore: ConfigStore, runner: KubectlRunner): Promise<void> {
+async function writeDeploymentLogs(
+  request: IncomingMessage,
+  response: ServerResponse,
+  target: DeploymentLogTarget,
+  configStore: ConfigStore,
+  runner: KubectlRunner,
+  signal: AbortSignal,
+  helper?: ClusterHelper,
+): Promise<void> {
   const options = parseDeploymentLogOptions(request.url ?? "/");
-  let pods = await loadDeploymentAndPods(target, configStore, runner);
+  let pods = await loadDeploymentAndPods(target, configStore, runner, signal, helper);
 
   if (options.pod) {
     pods = pods.filter((pod) => pod.name === options.pod);
@@ -273,11 +299,14 @@ async function writeDeploymentLogs(request: IncomingMessage, response: ServerRes
   }
 
   const blocks = await mapWithConcurrency(pods, LOG_LOAD_CONCURRENCY, async (pod): Promise<string> => {
+    signal.throwIfAborted();
     const invocation = buildDeploymentPodLogInvocation(target.namespace, pod, options);
 
     try {
-      const result = await runner.run(clusterCommand(configStore, target.clusterId, invocation.args, invocation.timeoutSeconds, invocation.maxOutputBytes));
-      const output = result.stdout.trimEnd() || "<no log lines>";
+      const stdout = helper
+        ? await helper.getPodLogs({ ...target, name: pod.name }, { ...options, allContainers: !options.container && pod.containers.length > 1 }, signal)
+        : (await runner.run(clusterCommand(configStore, target.clusterId, invocation.args, invocation.timeoutSeconds, invocation.maxOutputBytes), signal)).stdout;
+      const output = stdout.trimEnd() || "<no log lines>";
       return `${invocation.header}\n${output}`;
     } catch (error) {
       if (error instanceof KubectlError) {
@@ -310,8 +339,20 @@ export function handleDeploymentLogsRequest(
 
   if (!target) return false;
 
-  const operation = target.operation === "log-targets" ? writeDeploymentLogTargets(response, target, configStore, runner) : writeDeploymentLogs(request, response, target, configStore, runner);
-
-  void operation.catch((error) => writeRouteError(response, error, log, { label: "deployment logs", fallbackCode: "DEPLOYMENT_LOGS_FAILED", fallbackMessage: "Unable to load deployment logs" }));
+  const caller = requestAbortSignal(request, response);
+  try {
+    const helper = runner.helper && configStore.load().settings.directApi ? runner.helper : undefined;
+    const lifetime = runner.helper?.clusterSignal(target.clusterId);
+    const signal = lifetime ? AbortSignal.any([caller, lifetime]) : caller;
+    const operation =
+      target.operation === "log-targets"
+        ? writeDeploymentLogTargets(response, target, configStore, runner, signal, helper)
+        : writeDeploymentLogs(request, response, target, configStore, runner, signal, helper);
+    void operation.catch((error) => {
+      if (!caller.aborted) writeRouteError(response, error, log, { label: "deployment logs", fallbackCode: "DEPLOYMENT_LOGS_FAILED", fallbackMessage: "Unable to load deployment logs" });
+    });
+  } catch (error) {
+    writeRouteError(response, error, log, { label: "deployment logs", fallbackCode: "DEPLOYMENT_LOGS_FAILED", fallbackMessage: "Unable to load deployment logs" });
+  }
   return true;
 }

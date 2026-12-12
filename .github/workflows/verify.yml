@@ -39,6 +39,11 @@ jobs:
           node-version: 22.23.5
           cache: npm
 
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/cluster-go/go.mod
+          cache-dependency-path: apps/cluster-go/go.sum
+
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
@@ -52,3 +57,38 @@ jobs:
       # with `--tag`, which is the check this one cannot make.
       - name: Verify release contract
         run: npm run verify:release
+
+  cluster-helper:
+    name: Go helper (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.23.5
+          cache: npm
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/cluster-go/go.mod
+          cache-dependency-path: apps/cluster-go/go.sum
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Verify Go module
+        run: |
+          go -C apps/cluster-go vet ./...
+          go -C apps/cluster-go test ./...
+
+      - name: Build Gateway
+        run: npm exec -- tsc -p apps/desktop/tsconfig.main.json
+
+      - name: Test Gateway with the native Go binary
+        run: node --test apps/desktop/tests/cluster-helper.integration.test.cjs

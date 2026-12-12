@@ -8,20 +8,30 @@ import { clearAggregateSourceCache } from "./cache/aggregateSourceCache";
 import { ResourceSnapshotCache } from "./cache/resourceSnapshotCache";
 import { ResourceWatchEventHub } from "./watch/eventHub";
 import { ResourceWatchWebSocketServer } from "./watch/webSocket";
-import { WatchManager } from "./watch/watchManager";
+import { type ApiWatchSource, WatchManager } from "./watch/watchManager";
 import { PortForwardManager } from "./portForward/portForwardManager";
 import { PodTerminalWebSocketServer } from "./terminal/podTerminalWebSocket";
-import { PodLogsWebSocketServer } from "./logs/podLogsWebSocket";
+import { PodLogsWebSocketServer, podLogsArgs } from "./logs/podLogsWebSocket";
 import { NodeSshWebSocketServer } from "./ssh/nodeSshWebSocket";
 import { SshHostKeyStore } from "./ssh/sshHostKeyStore";
-import { ConfigStore } from "./config/configStore";
+import { ClusterNotFoundError, ConfigStore } from "./config/configStore";
 import { MemorySecretStore } from "./security/memorySecretStore";
 import type { SecretStore } from "./security/secretStore";
 import { writeError } from "./errors";
 import { KubectlRunner, type SpawnProcess } from "./kubectl/runner";
 import { writeAppInfo } from "./routes/appInfo";
 import { writeAudit } from "./routes/audit";
-import { writeClusters, writeImportCluster, writeNamespaces, writeOpenCluster, writeOpenLastCluster, writeRemoveCluster, writeReorderClusters, writeRenameCluster } from "./routes/clusters";
+import {
+  writeClusters,
+  writeImportCluster,
+  writeNamespaces,
+  writeOpenCluster,
+  writeOpenLastCluster,
+  writeRemoveCluster,
+  writeReorderClusters,
+  writeRenameCluster,
+  type NamespaceReader,
+} from "./routes/clusters";
 import { handleClusterKubeconfigRequest } from "./routes/clusterKubeconfig";
 import { writeConfig, writeSettings } from "./routes/config";
 import { writeHealth } from "./routes/health";
@@ -53,11 +63,16 @@ import { handleRelatedResourcesRequest } from "./routes/relatedResources";
 import { handleLlmRequest } from "./routes/llm";
 import { handleSshHostKeyRequest } from "./routes/sshHostKeys";
 import type { GatewayHandle, GatewayOptions } from "./types";
+import { requestAbortSignal } from "./requestCancellation";
+import { goMetricsReader } from "./clusterClient/metrics";
+import { ClusterHelper } from "./clusterClient/helper";
 
 const ALLOWED_METHODS = "GET,POST,PUT,PATCH,DELETE,OPTIONS";
 const ALLOWED_HEADERS = "Content-Type,X-KubeDeck-Token";
 
 interface GatewayServices {
+  clusterHelper: ClusterHelper | null;
+  readNamespaces?: NamespaceReader;
   configStore: ConfigStore;
   auditStore: AuditStore;
   kubectlRunner: KubectlRunner;
@@ -125,10 +140,22 @@ function clusterLiveSessions(services: GatewayServices, clusterId: string): Clus
   };
 }
 
+function connectCluster(services: GatewayServices, clusterId: string): void {
+  services.connections.connect(clusterId);
+  if (!services.clusterHelper) return;
+  try {
+    const profile = services.configStore.getCluster(clusterId);
+    services.clusterHelper.connectCluster(clusterId, profile.kubeconfigPath);
+  } catch (error) {
+    if (!(error instanceof ClusterNotFoundError)) throw error;
+  }
+}
+
 async function releaseClusterRuntime(services: GatewayServices, clusterId: string, reason: string): Promise<void> {
   // The registry is cleared first so a list load racing with the teardown
   // cannot start a fresh sampler behind it.
   services.connections.disconnect(clusterId);
+  services.clusterHelper?.disconnectCluster(clusterId);
   services.logsWebSocket.stopCluster(clusterId);
   await Promise.all([
     services.watchManager.stopCluster(clusterId),
@@ -200,15 +227,27 @@ function handleRequest(request: IncomingMessage, response: ServerResponse, optio
     return;
   }
 
+  if (guardedCluster && services.clusterHelper && ["POST", "PUT", "DELETE"].includes(request.method ?? "")) {
+    services.clusterHelper.withGeneration(guardedCluster, () => dispatch(request, response, options, services, pathname));
+    return;
+  }
+  dispatch(request, response, options, services, pathname);
+}
+function dispatch(request: IncomingMessage, response: ServerResponse, options: GatewayOptions, services: GatewayServices, pathname: string) {
   if (request.method === "GET" && pathname === "/migration/status") {
-    void writeMigrationStatus(
-      response,
-      options,
-      services.watchManager.activeCount(),
-      services.terminalWebSocket.activeCount(),
-      services.sshWebSocket.activeCount(),
-      services.portForwardManager.activeCount(),
-    ).catch((error) => {
+    void (async () => {
+      const helper = await services.clusterHelper?.status();
+      await writeMigrationStatus(
+        response,
+        options,
+        services.watchManager.activeCount(),
+        services.terminalWebSocket.activeCount(),
+        services.sshWebSocket.activeCount(),
+        services.portForwardManager.activeCount(),
+        helper,
+        services.configStore.load().settings.directApi,
+      );
+    })().catch((error) => {
       options.log(`gateway migration status failed: ${String(error)}`);
       writeError(response, 500, "MIGRATION_STATUS_FAILED", "Unable to build migration status");
     });
@@ -287,7 +326,14 @@ function handleRequest(request: IncomingMessage, response: ServerResponse, optio
   }
 
   if (request.method === "POST" && pathname === "/clusters/last/open") {
-    void writeOpenLastCluster(response, services.configStore, services.kubectlRunner, (clusterId) => services.connections.connect(clusterId)).catch((error) => {
+    void writeOpenLastCluster(
+      response,
+      services.configStore,
+      services.kubectlRunner,
+      (clusterId) => connectCluster(services, clusterId),
+      services.readNamespaces,
+      requestAbortSignal(request, response),
+    ).catch((error) => {
       options.log(`gateway last cluster open failed: ${String(error)}`);
       writeError(response, 500, "CLUSTER_OPEN_FAILED", "Unable to open last cluster");
     });
@@ -299,8 +345,8 @@ function handleRequest(request: IncomingMessage, response: ServerResponse, optio
     const clusterId = decodePathPart(openClusterMatch[1], response);
     if (clusterId === null) return;
 
-    services.connections.connect(clusterId);
-    void writeOpenCluster(response, clusterId, services.configStore, services.kubectlRunner).catch((error) => {
+    connectCluster(services, clusterId);
+    void writeOpenCluster(response, clusterId, services.configStore, services.kubectlRunner, services.readNamespaces, requestAbortSignal(request, response)).catch((error) => {
       options.log(`gateway cluster open failed cluster=${clusterId}: ${String(error)}`);
       writeError(response, 500, "CLUSTER_OPEN_FAILED", "Unable to open cluster");
     });
@@ -312,7 +358,7 @@ function handleRequest(request: IncomingMessage, response: ServerResponse, optio
     const clusterId = decodePathPart(namespacesMatch[1], response);
     if (clusterId === null) return;
 
-    void writeNamespaces(response, clusterId, services.configStore, services.kubectlRunner).catch((error) => {
+    void writeNamespaces(response, clusterId, services.configStore, services.kubectlRunner, services.readNamespaces, requestAbortSignal(request, response)).catch((error) => {
       options.log(`gateway namespaces failed cluster=${clusterId}: ${String(error)}`);
       writeError(response, 500, "NAMESPACES_FAILED", "Unable to load namespaces");
     });
@@ -365,19 +411,20 @@ function handleRequest(request: IncomingMessage, response: ServerResponse, optio
     return;
   }
 
-  if (handleOverviewRequest(request, response, pathname, services.configStore, services.kubectlRunner, options.log)) {
+  const helper = services.kubectlRunner.helper;
+  if (handleOverviewRequest(request, response, pathname, services.configStore, services.kubectlRunner, options.log, helper)) {
     return;
   }
-  if (handleProblemsRequest(request, response, pathname, services.configStore, services.kubectlRunner, options.log)) {
+  if (handleProblemsRequest(request, response, pathname, services.configStore, services.kubectlRunner, options.log, helper)) {
     return;
   }
-  if (handleSearchRequest(request, response, pathname, services.configStore, services.kubectlRunner, options.log)) {
+  if (handleSearchRequest(request, response, pathname, services.configStore, services.kubectlRunner, options.log, helper)) {
     return;
   }
   if (handleLlmRequest(request, response, pathname, services.configStore, services.secretStore, options.log)) {
     return;
   }
-  if (handleRelatedResourcesRequest(request, response, pathname, services.configStore, services.kubectlRunner, options.log)) {
+  if (handleRelatedResourcesRequest(request, response, pathname, services.configStore, services.kubectlRunner, options.log, helper)) {
     return;
   }
   if (handlePodUsageRequest(request, response, pathname, services.configStore, services.usageHistory, options.log)) {
@@ -400,6 +447,8 @@ function handleRequest(request: IncomingMessage, response: ServerResponse, optio
     return;
   }
 
+  let directReads: boolean | undefined;
+  const directEnabled = () => (directReads ??= services.configStore.load().settings.directApi);
   if (
     handleResourceListRequest(
       request,
@@ -416,6 +465,13 @@ function handleRequest(request: IncomingMessage, response: ServerResponse, optio
         services.connections.isConnected(clusterId)
           ? services.watchManager.listFromApiWatch(clusterCommand(services.configStore, clusterId, watchArgs(resource, namespace), 0, 0), resource, namespace)
           : services.watchManager.listSnapshot(clusterId, resource, namespace),
+      helper && directEnabled()
+        ? (target, signal) => {
+            if (!services.configStore.load().settings.directApi) throw new Error("Go lists require the Go helper and direct Kubernetes API reads");
+            return helper.listObjects(target.clusterId, target.resource, target.namespace, signal);
+          }
+        : undefined,
+      helper ? (clusterId) => helper.clusterSignal(clusterId) : undefined,
     )
   ) {
     return;
@@ -425,37 +481,24 @@ function handleRequest(request: IncomingMessage, response: ServerResponse, optio
     return;
   }
 
-  if (handleSecretRequest(request, response, pathname, services.configStore, services.auditStore, services.kubectlRunner, options.log)) {
+  const invalidateMutation = async (clusterId: string) => {
+    services.resourceCache.clear(clusterId, "mutation");
+    services.watchManager.noteMutation(clusterId);
+    clearClusterReadCaches(clusterId);
+  };
+  if (handleSecretRequest(request, response, pathname, services.configStore, services.auditStore, services.kubectlRunner, options.log, invalidateMutation)) {
     return;
   }
 
-  if (
-    handleResourceActionRequest(request, response, pathname, services.configStore, services.auditStore, services.kubectlRunner, options.log, async (clusterId) => {
-      services.resourceCache.clear(clusterId, "mutation");
-      services.watchManager.noteMutation(clusterId);
-      clearClusterReadCaches(clusterId);
-    })
-  ) {
+  if (handleResourceActionRequest(request, response, pathname, services.configStore, services.auditStore, services.kubectlRunner, options.log, invalidateMutation)) {
     return;
   }
 
-  if (
-    handleBulkResourceActionRequest(request, response, pathname, services.configStore, services.auditStore, services.kubectlRunner, options.log, async (clusterId) => {
-      services.resourceCache.clear(clusterId, "mutation");
-      services.watchManager.noteMutation(clusterId);
-      clearClusterReadCaches(clusterId);
-    })
-  ) {
+  if (handleBulkResourceActionRequest(request, response, pathname, services.configStore, services.auditStore, services.kubectlRunner, options.log, invalidateMutation)) {
     return;
   }
 
-  if (
-    handleYamlRequest(request, response, pathname, services.configStore, services.auditStore, services.kubectlRunner, options.log, async (clusterId) => {
-      services.resourceCache.clear(clusterId, "mutation");
-      services.watchManager.noteMutation(clusterId);
-      clearClusterReadCaches(clusterId);
-    })
-  ) {
+  if (handleYamlRequest(request, response, pathname, services.configStore, services.auditStore, services.kubectlRunner, options.log, invalidateMutation)) {
     return;
   }
 
@@ -463,11 +506,54 @@ function handleRequest(request: IncomingMessage, response: ServerResponse, optio
     return;
   }
 
-  if (handleResourceDiscoveryEventsRequest(request, response, pathname, services.configStore, services.kubectlRunner, options.log)) {
+  if (
+    handleResourceDiscoveryEventsRequest(
+      request,
+      response,
+      pathname,
+      services.configStore,
+      services.kubectlRunner,
+      options.log,
+      helper && directEnabled()
+        ? (clusterId, signal) => {
+            if (!services.configStore.load().settings.directApi) throw new Error("Go discovery requires the Go helper and direct Kubernetes API reads");
+            return helper.discoverResources(clusterId, signal);
+          }
+        : undefined,
+      helper && directEnabled()
+        ? (target, signal) => {
+            if (!services.configStore.load().settings.directApi) throw new Error("Go resource details require the Go helper and direct Kubernetes API reads");
+            return helper.objectDetails("events", target, signal);
+          }
+        : undefined,
+    )
+  ) {
     return;
   }
 
-  if (handleResourceDetailsRequest(request, response, pathname, services.configStore, services.kubectlRunner, services.usageHistory, options.log)) {
+  if (
+    handleResourceDetailsRequest(
+      request,
+      response,
+      pathname,
+      services.configStore,
+      services.kubectlRunner,
+      services.usageHistory,
+      options.log,
+      helper && directEnabled()
+        ? (target, signal) => {
+            if (!services.configStore.load().settings.directApi) throw new Error("Go resource details require the Go helper and direct Kubernetes API reads");
+            return helper.objectDetails("endpoints", target, signal);
+          }
+        : undefined,
+      helper
+        ? (operation, target, command, signal) => {
+            return helper.kubectlDetail(operation, target, command, signal);
+          }
+        : undefined,
+      helper,
+    )
+  ) {
     return;
   }
 
@@ -517,18 +603,29 @@ function handleUpgrade(
 }
 
 export async function startGateway(options: GatewayOptions): Promise<GatewayHandle> {
+  if (options.clusterBackend === "go" && !options.clusterHelperPath) throw new Error("Missing Go cluster runtime path");
   const resourceCache = new ResourceSnapshotCache();
   const watchEvents = new ResourceWatchEventHub();
-  const directApi = options.directApi ? new DirectApiTransport(options.log) : null;
-  const watchManager = new WatchManager(options.log, resourceCache, watchEvents, options.spawnKubectl, undefined, undefined, directApi);
+  const directApi = options.directApi && options.clusterBackend !== "go" ? new DirectApiTransport(options.log) : null;
+  const clusterHelper = options.clusterHelperPath ? new ClusterHelper(options.clusterHelperPath, options.spawnClusterHelper) : null;
+  const helper = options.clusterBackend === "go" ? (clusterHelper ?? undefined) : undefined;
+  const watchSource: ApiWatchSource | null = helper
+    ? {
+        informerFor: (command, resource, namespace, callbacks) =>
+          command.directApi ? helper.startObjectWatch(command.clusterId, resource, namespace, callbacks) : helper.cliWatch(command, callbacks),
+      }
+    : directApi;
+  const watchManager = new WatchManager(options.log, resourceCache, watchEvents, options.spawnKubectl, undefined, undefined, watchSource);
   const watchWebSocket = new ResourceWatchWebSocketServer(watchEvents, options.log);
   const configStore = new ConfigStore(options.appDataRoot);
   const auditStore = new AuditStore(options.appDataRoot, options.log);
-  const kubectlRunner = new KubectlRunner(options.log, options.spawnKubectl, directApi);
+  const kubectlRunner = new KubectlRunner(options.log, options.spawnKubectl, directApi, helper ? goMetricsReader(helper) : undefined, helper);
   const portForwardManager = new PortForwardManager(options.log, {
+    helper,
     spawnProcess: options.spawnKubectl,
   });
   const terminalWebSocket = new PodTerminalWebSocketServer(configStore, auditStore, kubectlRunner, options.log, {
+    helper,
     ptyFactory: options.terminalPtyFactory,
   });
   const sshHostKeys = new SshHostKeyStore(configStore.paths.knownHosts);
@@ -536,11 +633,28 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
     clientFactory: options.sshClientFactory,
     hostKeyDecisionTimeoutMs: options.sshHostKeyDecisionTimeoutMs,
   });
-  const logsWebSocket = new PodLogsWebSocketServer(configStore, options.log, options.spawnKubectl ?? (spawn as SpawnProcess));
+  const logsWebSocket = new PodLogsWebSocketServer(
+    configStore,
+    options.log,
+    options.spawnKubectl ?? (spawn as SpawnProcess),
+    helper
+      ? async (target, signal) => {
+          if (!configStore.load().settings.directApi) return helper.cliStream(clusterCommand(configStore, target.clusterId, podLogsArgs(target), 0, 0), signal);
+          return helper.followPodLogs(target, signal);
+        }
+      : undefined,
+  );
   const secretStore = options.secretStore ?? new MemorySecretStore();
   const usageHistory = new UsageHistorySampler(configStore, kubectlRunner, options.log);
   const connections = new ClusterConnectionRegistry();
   const services: GatewayServices = {
+    clusterHelper,
+    readNamespaces: helper
+      ? (clusterId, signal) => {
+          if (!configStore.load().settings.directApi) return kubectlRunner.runJson(clusterCommand(configStore, clusterId, ["get", "namespaces", "-o", "json"], 30, 64 * 1024 * 1024), signal);
+          return helper.listNamespaces(clusterId, signal);
+        }
+      : undefined,
     configStore,
     auditStore,
     kubectlRunner,
@@ -606,6 +720,9 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
 
   return {
     baseUrl,
+    listGoNamespaces: clusterHelper ? (clusterId, signal) => clusterHelper.listNamespaces(clusterId, signal) : undefined,
+    checkClusterHelper: clusterHelper ? (signal) => clusterHelper.health(signal) : undefined,
+    streamClusterHelperProbe: clusterHelper ? (mode, signal) => clusterHelper.streamProbe(mode, signal) : undefined,
     close: () => {
       if (closing) return closing;
 
@@ -628,6 +745,7 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
           server.close(() => resolve());
         });
 
+        await clusterHelper?.close();
         options.log("node gateway stopped");
       })();
 

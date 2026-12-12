@@ -450,7 +450,9 @@ export async function verifyAuthorization(configStore: ConfigStore, runner: Kube
   }
 
   const command = clusterCommand(configStore, clusterId, args, AUTH_TIMEOUT_SECONDS, AUTH_MAX_OUTPUT_BYTES);
-  const result = await runner.run(command);
+  const result = runner.helper
+    ? await runner.helper.canI(clusterId, { verb: check.verb, resource, subresource, namespace: check.allNamespaces || check.namespace === "_cluster" ? "" : check.namespace })
+    : await runner.run(command);
   const output = result.stdout.trim().toLowerCase();
 
   if (!new Set(["yes", "y"]).has(output)) {
@@ -467,7 +469,7 @@ export function appendActionAudit(
   auditStore: AuditStore,
   target: ResourceActionRouteTarget,
   plan: ResourceActionPlan,
-  outcome: { status: "success" | "failed"; commandPreview: string; message?: string },
+  outcome: { status: "success" | "failed" | "unknown"; commandPreview: string; message?: string },
 ): void {
   auditStore.append({
     action: `resource.${plan.action}`,
@@ -522,7 +524,14 @@ async function executeResourceAction(
     writePlainText(response, result.stdout);
   } catch (error) {
     if (error instanceof KubectlError) {
-      appendActionAudit(auditStore, target, plan, { status: "failed", commandPreview: error.info.commandPreview, message: error.info.message });
+      const unknown = error.info.code === "WRITE_OUTCOME_UNKNOWN";
+      if (unknown && plan.action === "trigger" && plan.jobName && runner.helper) {
+        const args = ["get", "jobs", plan.jobName, "-n", target.namespace, "--ignore-not-found", "-o", "name"];
+        const names = await runner.helper.checkNames(clusterCommand(configStore, target.clusterId, args, 10, 65536)).catch(() => null);
+        if (names) error.info.message += names.has(plan.jobName) ? " A Job with that name exists. Verify its owner." : " No Job with that name was found on refresh.";
+      }
+      if (unknown || plan.action === "drain") await Promise.resolve(invalidateResourceCache(target.clusterId)).catch(() => {});
+      appendActionAudit(auditStore, target, plan, { status: unknown ? "unknown" : "failed", commandPreview: error.info.commandPreview, message: error.info.message });
     }
     throw error;
   }

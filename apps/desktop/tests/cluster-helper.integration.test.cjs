@@ -1,0 +1,1699 @@
+const assert = require("node:assert/strict");
+const { execFileSync, spawn } = require("node:child_process");
+const { EventEmitter, once } = require("node:events");
+const { createInterface } = require("node:readline");
+const fs = require("node:fs/promises");
+const { createServer } = require("node:http");
+const { PassThrough } = require("node:stream");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+const { setTimeout: delay } = require("node:timers/promises");
+const { ConfigStore } = require("../dist/main/backend/config/configStore");
+const { WebSocket } = require("ws");
+const { startGateway } = require("../dist/main/backend/gateway");
+
+const { runtimeOptions } = require("../dist/main/backend/clusterClient/runtime");
+
+test("one startup choice covers every cluster operation and never silently falls back", async (t) => {
+  const appDataRoot = await fs.mkdtemp(path.join(os.tmpdir(), "kubedeck-backend-"));
+  t.after(() => fs.rm(appDataRoot, { recursive: true, force: true }));
+  const options = { appDataRoot, sessionToken: "test", appVersion: "test", log() {} };
+  await assert.rejects(startGateway({ ...options, ...runtimeOptions(undefined) }), /Missing Go cluster runtime path/);
+  for (const selection of [undefined, "auto", "go", "node"]) {
+    const gateway = await startGateway({ ...options, ...runtimeOptions(selection), clusterHelperPath: path.join(appDataRoot, "missing") });
+    try {
+      const runtime = await migrationRuntime(gateway);
+      const expected = selection === "node" ? "node" : "go";
+      assert.equal(runtime.defaultExecutor, expected);
+      assert.equal(runtime.podLogsFollow, expected);
+      if (expected === "go") {
+        assert.ok(runtime.operations.length);
+        assert.ok(runtime.operations.every((row) => row.executor === "go"));
+        for (const operation of ["forward", "terminal", "writes", "secrets", "podExec", "watches", "namespaces"]) assert.equal(runtime[operation], "go");
+      } else assert.equal(runtime.operations, undefined);
+    } finally {
+      await gateway.close();
+    }
+  }
+});
+
+function namespaceFixture() {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.stdin = new PassThrough();
+  child.kill = () => true;
+  queueMicrotask(() => {
+    child.stdout.end('{"items":[]}');
+    child.stderr.end();
+    child.emit("close", 0);
+  });
+  return child;
+}
+
+async function buildHelper(t) {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "kubedeck-helper-test-"));
+  const executable = path.join(temp, process.platform === "win32" ? "kubedeck-cluster.exe" : "kubedeck-cluster");
+  t.after(() => fs.rm(temp, { recursive: true, force: true }));
+  execFileSync("go", ["build", "-o", executable, "./cmd/kubedeck-cluster"], {
+    cwd: path.join(__dirname, "../../cluster-go"),
+    timeout: 90_000,
+  });
+  return { temp, executable };
+}
+
+async function buildKubectlFixture(temp) {
+  const source = path.join(temp, "kubectl.go");
+  const executable = path.join(temp, process.platform === "win32" ? "fixture-kubectl.exe" : "fixture-kubectl");
+  await fs.writeFile(
+    source,
+    String.raw`
+package main
+import (
+  "fmt"
+  "os"
+  "slices"
+  "strings"
+)
+func main() {
+  args := os.Args[1:]
+  if len(args) < 7 || args[0] != "--kubeconfig" || args[2] != "--request-timeout=25s" || !slices.Contains(args, "--") {
+    fmt.Fprintln(os.Stderr, "unexpected invocation")
+    os.Exit(1)
+  }
+  profile, err := os.ReadFile(args[1])
+  if err != nil || !strings.Contains(string(profile), "fixture") { os.Exit(2) }
+  if args[len(args)-1] == "denied" {
+    fmt.Fprintln(os.Stderr, "Error from server (Forbidden)")
+    fmt.Fprintln(os.Stderr, "token: fixture-private-stderr")
+    os.Exit(1)
+  }
+  switch args[3] {
+  case "get":
+    fmt.Print("apiVersion: example.com/v1\nkind: Widget\nspec:\n  number: 0\n  text: \"0\"\n  note: |\n    first\n    second\n")
+  case "describe":
+    fmt.Printf("Name: %s\n", args[len(args)-1])
+  default:
+    os.Exit(3)
+  }
+}
+`,
+  );
+  execFileSync("go", ["build", "-o", executable, source], { cwd: temp, timeout: 90_000 });
+  return executable;
+}
+
+async function migrationRuntime(gateway) {
+  const response = await fetch(`${gateway.baseUrl}/migration/status`, { headers: { "X-KubeDeck-Token": "test" } });
+  assert.equal(response.status, 200);
+  return (await response.json()).clusterRuntime;
+}
+
+test("Gateway streams bytes from the real Go helper and cancels open reads", { timeout: 120_000 }, async (t) => {
+  const { temp, executable } = await buildHelper(t);
+  const children = [];
+  const gateway = await startGateway({
+    appDataRoot: temp,
+    appVersion: "test",
+    clusterHelperPath: executable,
+    spawnClusterHelper: (binary) => {
+      const child = spawn(binary, [], { stdio: "pipe", windowsHide: true });
+      children.push(child);
+      return child;
+    },
+    sessionToken: "test",
+    log() {},
+  });
+
+  try {
+    assert.deepEqual(await migrationRuntime(gateway), { schemaVersion: 1, defaultExecutor: "node", podLogsFollow: "node", helper: { state: "idle" } });
+    assert.equal(children.length, 0, "reading diagnostics must not launch Go");
+    let output = "";
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    for await (const chunk of gateway.streamClusterHelperProbe("finite")) {
+      output += decoder.decode(chunk, { stream: true });
+    }
+    assert.equal(output + decoder.decode(), "first\npart €\nlast");
+    assert.deepEqual((await migrationRuntime(gateway)).helper, {
+      state: "ready",
+      version: "dev",
+      protocolVersion: 1,
+      capabilities: [
+        "Health",
+        "StreamProbe",
+        "RegisterCluster",
+        "ListNamespaces",
+        "FollowPodLogs",
+        "DiscoverResources",
+        "ListObjects",
+        "WatchObjects",
+        "ObjectDetails",
+        "KubectlDetail",
+        "ReadMetrics",
+        "PanelObjects",
+        "GetPodLogs",
+        "DeploymentLogTargets",
+        "CanI",
+        "PodExec",
+        "PodTerminal",
+        "PortForward",
+        "Secret",
+        "Write",
+        "BulkPlan",
+        "CliRead",
+      ],
+    });
+
+    const bulk = gateway.streamClusterHelperProbe("bulk")[Symbol.asyncIterator]();
+    const first = await bulk.next();
+    assert.equal(first.done, false);
+    await delay(100);
+    await gateway.checkClusterHelper();
+    let bytes = first.value.length;
+    for (let next = await bulk.next(); !next.done; next = await bulk.next()) {
+      bytes += next.value.length;
+    }
+    assert.equal(bytes, 8 * 1024 * 1024);
+
+    const beforeFirst = new AbortController();
+    const waiting = gateway.streamClusterHelperProbe("before-first", beforeFirst.signal).next();
+    const rejected = assert.rejects(waiting, { name: "AbortError" });
+    await delay(50);
+    beforeFirst.abort();
+    await rejected;
+
+    const duringRead = new AbortController();
+    const reader = gateway.streamClusterHelperProbe("idle", duringRead.signal)[Symbol.asyncIterator]();
+    assert.equal((await reader.next()).done, false);
+    const interrupted = assert.rejects(reader.next(), { name: "AbortError" });
+    duringRead.abort();
+    await interrupted;
+
+    const crashReader = gateway.streamClusterHelperProbe("idle")[Symbol.asyncIterator]();
+    assert.equal((await crashReader.next()).done, false);
+    assert.equal(children.length, 1);
+    const childExited = once(children[0], "close");
+    const brokenRead = assert.rejects(crashReader.next(), { code: "ECONNRESET" });
+    assert.ok(children[0].kill("SIGKILL"));
+    await childExited;
+    await brokenRead;
+    assert.deepEqual((await migrationRuntime(gateway)).helper, { state: "failed" });
+
+    await gateway.checkClusterHelper();
+    assert.equal(children.length, 2);
+    const closingReader = gateway.streamClusterHelperProbe("idle")[Symbol.asyncIterator]();
+    assert.equal((await closingReader.next()).done, false);
+    const closedRead = assert.rejects(closingReader.next(), { name: "AbortError" });
+    await gateway.close();
+    await closedRead;
+  } finally {
+    await gateway.close();
+  }
+});
+
+test("migration diagnostics distinguish an absent binary from a failed launch", async (t) => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "kubedeck-helper-test-"));
+  const gateway = await startGateway({
+    appDataRoot: temp,
+    appVersion: "test",
+    clusterHelperPath: path.join(temp, "missing-helper"),
+    sessionToken: "test",
+    log() {},
+  });
+  t.after(async () => {
+    await gateway.close();
+    await fs.rm(temp, { recursive: true, force: true });
+  });
+  assert.deepEqual((await migrationRuntime(gateway)).helper, { state: "unavailable" });
+  await assert.rejects(gateway.checkClusterHelper(), /Unable to start Go helper/);
+  assert.deepEqual((await migrationRuntime(gateway)).helper, { state: "failed" });
+});
+
+test("Go helper closes an active stream and releases its port when its parent is killed", { timeout: 120_000 }, async (t) => {
+  const { executable } = await buildHelper(t);
+  const token = "ab".repeat(32);
+  const parent = spawn(
+    process.execPath,
+    [
+      "-e",
+      String.raw`
+    const { spawn } = require("node:child_process");
+    const { createInterface } = require("node:readline");
+    const child = spawn(process.argv[1]);
+    createInterface({ input: child.stdout }).once("line", (line) => {
+      process.stdout.write(JSON.stringify({ pid: child.pid, ...JSON.parse(line) }) + "\n");
+    });
+    child.stdin.write(process.argv[2] + "\n");
+  `,
+      executable,
+      token,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const exited = once(parent, "close");
+  const stdout = createInterface({ input: parent.stdout });
+  let helperPid;
+  try {
+    const [line] = await Promise.race([
+      once(stdout, "line", { signal: AbortSignal.timeout(3000) }),
+      exited.then(() => {
+        throw new Error("Helper parent exited before reporting its port");
+      }),
+    ]);
+    const { pid, port } = JSON.parse(line);
+    helperPid = pid;
+    const url = `http://127.0.0.1:${port}`;
+    const stream = await fetch(`${url}/stream-probe?mode=idle`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(4500),
+    });
+    assert.equal(stream.status, 200);
+    const reader = stream.body.getReader();
+    assert.equal((await reader.read()).done, false);
+    assert.ok(parent.kill("SIGKILL"));
+    await exited;
+
+    const ended = await reader.read();
+    assert.equal(ended.done, true);
+    await assert.rejects(fetch(`${url}/health`, { signal: AbortSignal.timeout(1000) }), (error) => error.cause?.code === "ECONNREFUSED");
+    helperPid = undefined;
+  } finally {
+    stdout.close();
+    if (parent.exitCode === null && parent.signalCode === null) parent.kill();
+    await exited;
+    // In case of an assertion failure, do not leave a helper alive.
+    if (helperPid !== undefined) {
+      try {
+        process.kill(helperPid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }
+  }
+});
+
+test("Gateway releases Go requests on disconnect and on a successful kubeconfig replacement", { timeout: 120_000 }, async (t) => {
+  const { executable, temp } = await buildHelper(t);
+  const apiEvents = new EventEmitter();
+  const api = createServer((request, response) => {
+    if (request.url === "/old/api/v1/namespaces") {
+      const canceled = once(response, "close");
+      apiEvents.emit("request", response, canceled);
+      return;
+    }
+    assert.equal(request.url, "/new/api/v1/namespaces");
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify({ kind: "NamespaceList", apiVersion: "v1", items: [{ metadata: { name: "replacement" } }] }));
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  t.after(() => {
+    api.closeAllConnections();
+    return new Promise((resolve) => api.close(resolve));
+  });
+  const address = `http://127.0.0.1:${api.address().port}`;
+  function config(prefix) {
+    return JSON.stringify({
+      apiVersion: "v1",
+      kind: "Config",
+      "current-context": "fixture",
+      contexts: [{ name: "fixture", context: { cluster: "fixture" } }],
+      clusters: [{ name: "fixture", cluster: { server: `${address}/${prefix}` } }],
+    });
+  }
+
+  const appDataRoot = path.join(temp, "profile");
+  const source = path.join(temp, "kubeconfig");
+  await fs.writeFile(source, config("old"));
+  const cluster = new ConfigStore(appDataRoot).importCluster(source, "fixture");
+  const gateway = await startGateway({
+    appDataRoot,
+    appVersion: "test",
+    clusterHelperPath: executable,
+    sessionToken: "test",
+    log() {},
+    spawnKubectl: namespaceFixture,
+  });
+  function call(method, route, body) {
+    return fetch(`${gateway.baseUrl}/clusters/${cluster.id}/${route}`, {
+      method,
+      headers: { "X-KubeDeck-Token": "test", "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+
+  try {
+    await assert.rejects(gateway.listGoNamespaces(cluster.id), /disconnected/);
+    for (const action of ["disconnect", "kubeconfig"]) {
+      assert.equal((await call("POST", "open")).status, 200);
+      const requested = once(apiEvents, "request", { signal: AbortSignal.timeout(6000) });
+      const canceledRead = assert.rejects(gateway.listGoNamespaces(cluster.id), { name: "AbortError" });
+      const [upstreamResponse, closedByGo] = await requested;
+      if (action === "kubeconfig") {
+        const invalid = await call("PUT", "kubeconfig", { content: config("new"), confirmation: { typedName: "wrong-name" } });
+        assert.equal(invalid.status, 422);
+        assert.equal(upstreamResponse.destroyed, false, "refusing an edit must preserve the active Go request");
+        const saved = await call("PUT", "kubeconfig", { content: config("new"), confirmation: { typedName: "fixture" } });
+        assert.equal(saved.status, 200);
+      } else {
+        assert.equal((await call("POST", "disconnect")).status, 200);
+      }
+      await canceledRead;
+      await closedByGo;
+      await assert.rejects(gateway.listGoNamespaces(cluster.id), /disconnected/);
+    }
+
+    assert.equal((await call("POST", "open")).status, 200);
+    const data = await gateway.listGoNamespaces(cluster.id);
+    assert.deepEqual(
+      data.items.map(({ metadata }) => metadata.name),
+      ["replacement"],
+    );
+  } finally {
+    await gateway.close();
+  }
+});
+
+test("Logs tab displays Go Pod log lines and closing it cancels the real upstream stream", { timeout: 120_000 }, async (t) => {
+  const { executable, temp } = await buildHelper(t);
+  const apiEvents = new EventEmitter();
+  let namespaceReads = 0;
+  let discoveryReads = 0;
+  const objectReads = [];
+  let rejectNextPage = false;
+  const discoveryGate = Promise.withResolvers();
+  const discovery = {
+    "/api": { kind: "APIVersions", apiVersion: "v1", versions: ["v1"] },
+    "/apis": {
+      kind: "APIGroupList",
+      apiVersion: "v1",
+      groups: [{ name: "example.com", versions: [{ groupVersion: "example.com/v1", version: "v1" }], preferredVersion: { groupVersion: "example.com/v1", version: "v1" } }],
+    },
+    "/api/v1": { kind: "APIResourceList", apiVersion: "v1", groupVersion: "v1", resources: [{ name: "pods", kind: "Pod", namespaced: true, verbs: ["get", "list"] }] },
+    "/apis/example.com/v1": {
+      kind: "APIResourceList",
+      apiVersion: "v1",
+      groupVersion: "example.com/v1",
+      resources: [{ name: "widgets", kind: "Widget", namespaced: false, shortNames: ["wd"], verbs: ["get", "list"] }],
+    },
+  };
+  let denyNamespaces = true;
+  const apiServer = createServer((request, response) => {
+    const url = new URL(request.url, "http://127.0.0.1");
+    if (Object.hasOwn(discovery, url.pathname)) {
+      discoveryReads++;
+      response.setHeader("Content-Type", "application/json");
+      if (url.pathname === "/apis") {
+        apiEvents.emit("discovery");
+        void discoveryGate.promise.then(() => response.end(JSON.stringify(discovery[url.pathname])));
+      } else {
+        response.end(JSON.stringify(discovery[url.pathname]));
+      }
+      return;
+    }
+    if (url.pathname === "/apis/example.com/v1/widgets") {
+      const cursor = url.searchParams.get("continue");
+      objectReads.push([url.pathname, url.searchParams.get("limit"), cursor]);
+      response.setHeader("Content-Type", "application/json");
+      if (cursor && rejectNextPage) {
+        response.writeHead(403);
+        response.end(JSON.stringify({ kind: "Status", apiVersion: "v1", status: "Failure", reason: "Forbidden", code: 403 }));
+        return;
+      }
+      response.end(
+        JSON.stringify({
+          kind: "WidgetList",
+          apiVersion: "example.com/v1",
+          metadata: cursor ? {} : { continue: "page-two" },
+          items: [{ metadata: { name: cursor ? "second" : "first", uid: cursor ? "widget-2" : "widget-1" } }],
+        }),
+      );
+      return;
+    }
+    if (url.pathname === "/api/v1/namespaces") {
+      namespaceReads++;
+      response.setHeader("Content-Type", "application/json");
+      if (denyNamespaces) {
+        response.writeHead(403);
+        response.end(JSON.stringify({ kind: "Status", apiVersion: "v1", status: "Failure", reason: "Forbidden", code: 403 }));
+      } else {
+        response.end(JSON.stringify({ kind: "NamespaceList", apiVersion: "v1", items: [{ metadata: { name: "test" } }] }));
+      }
+      return;
+    }
+    if (url.pathname === "/api/v1/namespaces/test/pods/logger") {
+      response.setHeader("Content-Type", "application/json");
+      response.end(
+        JSON.stringify({
+          kind: "Pod",
+          apiVersion: "v1",
+          metadata: { name: "logger", namespace: "test", annotations: { "kubectl.kubernetes.io/default-container": "app" } },
+          spec: { containers: [{ name: "sidecar" }, { name: "app" }] },
+        }),
+      );
+      return;
+    }
+    if (url.pathname !== "/api/v1/namespaces/test/pods/logger/log") {
+      response.writeHead(404).end();
+      return;
+    }
+    if (url.searchParams.get("previous") === "true") {
+      assert.equal(url.searchParams.get("container"), "app");
+      response.writeHead(200, { "Content-Type": "text/plain" });
+      response.end(`${"x".repeat(9000)}\nlast without newline`);
+      return;
+    }
+    apiEvents.emit("request", url, once(response, "close"));
+    response.writeHead(200, { "Content-Type": "text/plain" });
+    response.write(Buffer.from([0x66, 0x69, 0x72, 0x73, 0x74, 0x0d]));
+    response.write(Buffer.from([0x0a, 0xe2]));
+    setTimeout(() => {
+      if (!response.destroyed) response.write(Buffer.from([0x82, 0xac, 0x0a]));
+    }, 20);
+  });
+  apiServer.listen(0, "127.0.0.1");
+  await once(apiServer, "listening");
+  t.after(() => {
+    apiServer.closeAllConnections();
+    return new Promise((resolve) => apiServer.close(resolve));
+  });
+  const appDataRoot = path.join(temp, "profile");
+  const source = path.join(temp, "kubeconfig");
+  await fs.writeFile(
+    source,
+    JSON.stringify({
+      apiVersion: "v1",
+      kind: "Config",
+      "current-context": "fixture",
+      contexts: [{ name: "fixture", context: { cluster: "fixture" } }],
+      clusters: [{ name: "fixture", cluster: { server: `http://127.0.0.1:${apiServer.address().port}` } }],
+    }),
+  );
+  const cluster = new ConfigStore(appDataRoot).importCluster(source, "fixture");
+  const gateway = await startGateway({
+    appDataRoot,
+    appVersion: "test",
+    sessionToken: "test",
+    log() {},
+    clusterHelperPath: executable,
+    ...runtimeOptions(undefined),
+    spawnKubectl() {
+      assert.fail("Go mode must not spawn kubectl for namespaces or Pod follow");
+    },
+  });
+  try {
+    const call = (route, method = "POST") => fetch(`${gateway.baseUrl}/clusters/${route}`, { method, headers: { "X-KubeDeck-Token": "test" } });
+    assert.equal((await call(`${cluster.id}/namespaces`, "GET")).status, 409);
+    const denied = await call(`${cluster.id}/open`);
+    assert.equal(denied.status, 502);
+    assert.equal((await denied.json()).detail.code, "FORBIDDEN");
+    assert.deepEqual(await (await call("last/open")).json(), { cluster: null });
+
+    denyNamespaces = false;
+    const opened = await call(`${cluster.id}/open`);
+    assert.equal(opened.status, 200);
+    assert.equal((await opened.json()).namespaces[0].metadata.name, "test");
+    assert.equal((await call("last/open")).status, 200);
+    assert.equal((await (await call(`${cluster.id}/namespaces`, "GET")).json()).items[0].metadata.name, "test");
+    assert.equal(namespaceReads, 4, "each operation reads namespaces once");
+    const runtime = await migrationRuntime(gateway);
+    assert.equal(runtime.podLogsFollow, "go");
+    assert.equal(runtime.namespaces, "go");
+    assert.equal(runtime.discovery, "go");
+    assert.equal(runtime.resourceLists, "go");
+    const discoveryRoute = `${gateway.baseUrl}/clusters/${cluster.id}/resource-definitions`;
+    const headers = { "X-KubeDeck-Token": "test" };
+    const started = once(apiEvents, "discovery", { signal: AbortSignal.timeout(6000) });
+    const abort = new AbortController();
+    const abandoned = assert.rejects(fetch(discoveryRoute, { headers, signal: abort.signal }), { name: "AbortError" });
+    await started;
+    const anotherReader = fetch(discoveryRoute, { headers });
+    abort.abort();
+    await abandoned;
+    discoveryGate.resolve();
+    const definitions = await (await anotherReader).json();
+    assert.deepEqual(
+      definitions.items.find((item) => item.name === "widgets"),
+      {
+        name: "widgets",
+        namespaced: false,
+        shortNames: "wd",
+        kind: "Widget",
+        apiGroup: "example.com/v1",
+        verbs: "get,list",
+      },
+    );
+    const discoveryCount = discoveryReads;
+    assert.equal(discoveryCount, 4);
+    assert.deepEqual(await (await call(`${cluster.id}/resource-definitions`, "GET")).json(), { ...definitions, cached: true });
+    assert.equal(discoveryReads, discoveryCount);
+
+    const listed = await call(`${cluster.id}/resources/wd?namespace=test`, "GET");
+    assert.equal(listed.status, 200);
+    const list = await listed.json();
+    assert.equal(list.rawCount, 2);
+    assert.deepEqual(
+      list.items.map((row) => [row.name, row.kind, row.uid]),
+      [
+        ["first", "Widget", "widget-1"],
+        ["second", "Widget", "widget-2"],
+      ],
+    );
+    assert.deepEqual(objectReads, [
+      ["/apis/example.com/v1/widgets", "500", null],
+      ["/apis/example.com/v1/widgets", "500", "page-two"],
+    ]);
+    assert.equal(discoveryReads, discoveryCount, "the table reuses the discovery catalog");
+
+    rejectNextPage = true;
+    const rejectedList = await call(`${cluster.id}/resources/widgets.example.com?namespace=all`, "GET");
+    assert.equal(rejectedList.status, 502);
+    const failure = await rejectedList.json();
+    assert.equal(failure.detail.code, "FORBIDDEN");
+    assert.equal(failure.items, undefined, "a failed final page must not publish the first page");
+
+    const { loadComponent, mount, React } = require("./helpers/dom.cjs");
+    const { usePodDrawerLogs } = loadComponent("hooks/usePodDrawerLogs.ts");
+    const savedSocket = globalThis.WebSocket;
+    globalThis.WebSocket = class extends WebSocket {
+      constructor(url) {
+        super(url, { origin: "http://127.0.0.1:5173" });
+      }
+    };
+    const displayed = new EventEmitter();
+    let text = "";
+    let logs;
+    const setContent = (next) => {
+      text = typeof next === "function" ? next(text) : next;
+      if (text.includes("€")) displayed.emit("lines", text);
+    };
+    const row = { uid: "logger", name: "logger", namespace: "test", containers: ["app"] };
+    const setError = () => {};
+    const api = {
+      podLogs: async () => "",
+      podLogsStreamUrl: () => `${gateway.baseUrl.replace("http:", "ws:")}/clusters/${cluster.id}/pods/test/logger/logs/stream?token=test&container=app&tail=17&timestamps=1`,
+      parsePodLogsStreamMessage: JSON.parse,
+    };
+    function Tab() {
+      logs = usePodDrawerLogs({
+        api,
+        clusterId: cluster.id,
+        pod: row,
+        resource: "pods",
+        tab: "logs",
+        currentObjectKey: "pods/test/logger",
+        isDeploymentResource: false,
+        setContent,
+        setError,
+      });
+      return null;
+    }
+    const view = mount(React.createElement(Tab));
+    let unmounted = false;
+    try {
+      const requested = once(apiEvents, "request", { signal: AbortSignal.timeout(6000) });
+      const lines = once(displayed, "lines", { signal: AbortSignal.timeout(6000) });
+      void lines.catch(() => {});
+      await React.act(async () => {
+        logs.setLogsFollow(true);
+      });
+      let canceled;
+      await React.act(async () => {
+        const [request, completion] = await requested;
+        assert.deepEqual(Object.fromEntries(request.searchParams), { container: "app", follow: "true", tailLines: "17", timestamps: "true" });
+        assert.deepEqual(await lines, ["first\n€"]);
+        canceled = completion;
+      });
+      view.unmount();
+      unmounted = true;
+      await canceled;
+
+      const finite = new WebSocket(`${gateway.baseUrl.replace("http:", "ws:")}/clusters/${cluster.id}/pods/test/logger/logs/stream?token=test&previous=1`, { origin: "http://127.0.0.1:5173" });
+      const frames = [];
+      finite.on("message", (data) => frames.push(JSON.parse(String(data))));
+      try {
+        const [code] = await once(finite, "close", { signal: AbortSignal.timeout(6000) });
+        assert.equal(code, 1000);
+        assert.deepEqual(
+          frames.filter((frame) => frame.type === "lines").flatMap((frame) => frame.lines),
+          [`${"x".repeat(8000)}…`, "last without newline"],
+        );
+        assert.deepEqual(frames.at(-1), { type: "ended", exitCode: 0 });
+      } finally {
+        finite.terminate();
+      }
+    } finally {
+      if (!unmounted) view.unmount();
+      globalThis.WebSocket = savedSocket;
+    }
+  } finally {
+    await gateway.close();
+  }
+});
+
+test("Go LIST/WATCH shares the initial snapshot, resumes after 410 and cancels on disconnect", { timeout: 120_000 }, async (t) => {
+  const { executable, temp } = await buildHelper(t);
+  const started = new EventEmitter();
+  let lists = 0;
+  let revision = "10";
+  const fixtures = {
+    "/api": { kind: "APIVersions", apiVersion: "v1", versions: ["v1"] },
+    "/apis": {
+      kind: "APIGroupList",
+      apiVersion: "v1",
+      groups: [{ name: "example.com", versions: [{ groupVersion: "example.com/v1", version: "v1" }], preferredVersion: { groupVersion: "example.com/v1", version: "v1" } }],
+    },
+    "/api/v1": { kind: "APIResourceList", apiVersion: "v1", groupVersion: "v1", resources: [] },
+    "/apis/example.com/v1": {
+      kind: "APIResourceList",
+      apiVersion: "v1",
+      groupVersion: "example.com/v1",
+      resources: [{ name: "widgets", kind: "Widget", namespaced: true, verbs: ["get", "list", "watch"] }],
+    },
+    "/api/v1/namespaces": { kind: "NamespaceList", apiVersion: "v1", items: [] },
+  };
+  const widget = (name, namespace, resourceVersion) => ({
+    kind: "Widget",
+    apiVersion: "example.com/v1",
+    metadata: { name, namespace, uid: name, resourceVersion },
+  });
+  const event = (reason, timestamp, involved) => ({
+    kind: "Event",
+    apiVersion: "v1",
+    metadata: { uid: reason, name: reason, namespace: "shop" },
+    involvedObject: { name: "initial", kind: "Widget", namespace: "shop", ...involved },
+    reason,
+    lastTimestamp: timestamp,
+  });
+  fixtures["/apis/example.com/v1/namespaces/shop/widgets/initial"] = widget("initial", "shop", "10");
+  fixtures["/api/v1/namespaces/shop/events"] = {
+    kind: "EventList",
+    apiVersion: "v1",
+    items: [
+      event("older", "2026-01-01T10:00:00Z", { uid: "initial" }),
+      event("newer", "2026-01-01T11:00:00Z", { uid: "initial" }),
+      event("recreated", "2026-01-01T12:00:00Z", { uid: "different-object" }),
+      event("other-kind", "2026-01-01T13:00:00Z", { kind: "Pod" }),
+      event("other-namespace", "2026-01-01T14:00:00Z", { namespace: "other" }),
+    ],
+  };
+  let endpointSelector;
+  const api = createServer((request, response) => {
+    const url = new URL(request.url, "http://127.0.0.1");
+    response.setHeader("Content-Type", "application/json");
+    if (Object.hasOwn(fixtures, url.pathname)) {
+      response.end(JSON.stringify(fixtures[url.pathname]));
+      return;
+    }
+    if (url.pathname === "/apis/discovery.k8s.io/v1/namespaces/all/endpointslices") {
+      endpointSelector = url.searchParams.get("labelSelector");
+      response.end(
+        JSON.stringify({
+          kind: "EndpointSliceList",
+          apiVersion: "discovery.k8s.io/v1",
+          items: [{ endpoints: [{ addresses: Array.from({ length: 100 }, (_, index) => `10.0.0.${index + 1}`) }, { addresses: ["10.0.1.1"], conditions: { ready: false } }] }],
+        }),
+      );
+      return;
+    }
+    if (url.pathname !== "/apis/example.com/v1/widgets") {
+      response.writeHead(404).end();
+      return;
+    }
+    if (url.searchParams.get("watch") === "true") {
+      response.flushHeaders();
+      started.emit("watch", { url, response, closed: once(response, "close") });
+      return;
+    }
+    lists++;
+    response.end(
+      JSON.stringify({
+        kind: "WidgetList",
+        apiVersion: "example.com/v1",
+        metadata: { resourceVersion: revision },
+        items: [widget(revision === "10" ? "initial" : "after-relist", "shop", revision), widget("other-namespace", "other", revision)],
+      }),
+    );
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  t.after(() => {
+    api.closeAllConnections();
+    return new Promise((resolve) => api.close(resolve));
+  });
+  const source = path.join(temp, "profile.yaml");
+  await fs.writeFile(
+    source,
+    JSON.stringify({
+      apiVersion: "v1",
+      kind: "Config",
+      "current-context": "fixture",
+      contexts: [{ name: "fixture", context: { cluster: "fixture" } }],
+      clusters: [{ name: "fixture", cluster: { server: `http://127.0.0.1:${api.address().port}` } }],
+    }),
+  );
+  const appDataRoot = path.join(temp, "profile");
+  const store = new ConfigStore(appDataRoot);
+  const cluster = store.importCluster(source, "fixture");
+  const settings = store.load();
+  settings.settings.kubectlPath = await buildKubectlFixture(temp);
+  store.save(settings, false);
+  const gateway = await startGateway({
+    appDataRoot,
+    appVersion: "test",
+    sessionToken: "test",
+    log() {},
+    clusterHelperPath: executable,
+    ...runtimeOptions(undefined),
+    spawnKubectl() {
+      assert.fail("Go watch must not spawn kubectl");
+    },
+  });
+  const headers = { "X-KubeDeck-Token": "test", "Content-Type": "application/json" };
+  const clusterRoute = `/clusters/${cluster.id}`;
+  function call(route, method = "GET", body) {
+    return fetch(`${gateway.baseUrl}${clusterRoute}${route}`, { method, headers, body: body && JSON.stringify(body) });
+  }
+  let ws;
+  try {
+    assert.equal((await call("/open", "POST")).status, 200);
+    const eventsResponse = await call("/resources/widgets.example.com/shop/initial/events");
+    assert.equal(eventsResponse.status, 200);
+    const events = await eventsResponse.json();
+    assert.equal(events.rawCount, 2);
+    assert.deepEqual(
+      events.items.map(({ reason, lastTimestamp }) => [reason, lastTimestamp]),
+      [
+        ["newer", "2026-01-01T11:00:00Z"],
+        ["older", "2026-01-01T10:00:00Z"],
+      ],
+    );
+
+    const endpointResponse = await call("/resources/services/all/web/endpoints");
+    assert.equal(endpointResponse.status, 200);
+    const endpoints = await endpointResponse.json();
+    assert.equal(endpointSelector, "kubernetes.io/service-name=web");
+    assert.deepEqual([endpoints.ready, endpoints.notReady, endpoints.total, endpoints.items.length, endpoints.truncated], [100, 1, 101, 100, true]);
+    const unsupported = await call("/resources/pods/all/web/endpoints");
+    assert.equal(unsupported.status, 400);
+    assert.equal((await unsupported.json()).detail.code, "UNSUPPORTED_RESOURCE_ENDPOINTS");
+
+    const yaml = await call("/resources/widgets.example.com/shop/initial/yaml");
+    assert.equal(yaml.headers.get("content-type"), "text/plain; charset=utf-8");
+    assert.equal(await yaml.text(), 'apiVersion: example.com/v1\nkind: Widget\nspec:\n  number: 0\n  text: "0"\n  note: |\n    first\n    second\n');
+    const described = await call("/pods/shop/logger/describe");
+    assert.equal(described.headers.get("content-type"), "text/plain; charset=utf-8");
+    assert.equal(await described.text(), "Name: logger\n");
+    const deniedDescribe = await call("/pods/shop/denied/describe");
+    assert.equal(deniedDescribe.status, 502);
+    const deniedBody = await deniedDescribe.json();
+    assert.equal(deniedBody.detail.code, "FORBIDDEN");
+    assert.match(deniedBody.detail.rawStderr, /redacted sensitive line/);
+    assert.doesNotMatch(deniedBody.detail.rawStderr, /fixture-private-stderr/);
+
+    const received = new EventEmitter();
+    ws = new WebSocket(`${gateway.baseUrl.replace("http:", "ws:")}${clusterRoute}/resources/widgets.example.com/watch-events?namespace=all&token=test`, {
+      origin: "http://127.0.0.1:5173",
+    });
+    ws.on("message", (frame) => {
+      const event = JSON.parse(String(frame));
+      if (event.type === "resource.changed") received.emit(event.eventType, event);
+      if (event.type === "watch.ended") received.emit("ended", event);
+    });
+    await once(ws, "open", { signal: AbortSignal.timeout(6000) });
+    const firstStarted = once(started, "watch", { signal: AbortSignal.timeout(6000) });
+    const [watchReply, tableReply] = await Promise.all([call("/watches", "POST", { resource: "widgets.example.com", namespace: "all" }), call("/resources/widgets.example.com?namespace=all")]);
+    assert.equal(watchReply.status, 200);
+    assert.equal((await tableReply.json()).rawCount, 2);
+    const [first] = await firstStarted;
+    assert.equal(first.url.searchParams.get("resourceVersion"), "10");
+    assert.equal(lists, 1);
+
+    const change = once(received, "ADDED", { signal: AbortSignal.timeout(3000) });
+    first.response.write(`${JSON.stringify({ type: "ADDED", object: widget("live", "shop", "11") })}\n`);
+    assert.equal((await change)[0].name, "live");
+    const scoped = await (await call("/resources/widgets.example.com?namespace=shop&forceRefresh=1")).json();
+    assert.deepEqual(scoped.items.map((row) => row.name).sort(), ["initial", "live"]);
+    assert.equal(lists, 1);
+
+    revision = "20";
+    const resynced = once(received, "RESYNC", { signal: AbortSignal.timeout(6000) });
+    const resumed = once(started, "watch", { signal: AbortSignal.timeout(6000) });
+    first.response.end(`${JSON.stringify({ type: "ERROR", object: { kind: "Status", apiVersion: "v1", status: "Failure", reason: "Expired", code: 410 } })}\n`);
+    await resynced;
+    const [second] = await resumed;
+    assert.equal(second.url.searchParams.get("resourceVersion"), "20");
+    assert.equal(lists, 2);
+    const after = await (await call("/resources/widgets.example.com?namespace=shop&forceRefresh=1")).json();
+    assert.deepEqual(
+      after.items.map((row) => row.name),
+      ["after-relist"],
+    );
+    revision = "30";
+    const relistedAfterReset = once(received, "RESYNC", { signal: AbortSignal.timeout(6000) });
+    const restartedAfterReset = once(started, "watch", { signal: AbortSignal.timeout(6000) });
+    second.response.destroy();
+    await relistedAfterReset;
+    const [third] = await restartedAfterReset;
+    assert.equal(third.url.searchParams.get("resourceVersion"), "30");
+    assert.equal(lists, 3);
+
+    const stoppedByRBAC = once(received, "ended", { signal: AbortSignal.timeout(6000) });
+    third.response.end(`${JSON.stringify({ type: "ERROR", object: { kind: "Status", apiVersion: "v1", status: "Failure", reason: "Forbidden", code: 403 } })}\n`);
+    assert.equal((await stoppedByRBAC)[0].status, "failed");
+    await third.closed;
+
+    const restarted = once(started, "watch", { signal: AbortSignal.timeout(6000) });
+    assert.equal((await call("/watches", "POST", { resource: "widgets.example.com", namespace: "all" })).status, 200);
+    const [active] = await restarted;
+    assert.equal((await call("/disconnect", "POST")).status, 200);
+    await active.closed;
+  } finally {
+    ws?.terminate();
+    await gateway.close();
+  }
+});
+
+test("Go serves table metrics, quotas, disk and sampled history on the selected cluster", { timeout: 120_000 }, async (t) => {
+  const { executable, temp } = await buildHelper(t);
+  const startedDisk = new EventEmitter();
+  const calls = [];
+  let metricsAvailable = true;
+  let diskAllowed = false;
+  let heldPodMetrics;
+  const sampledAt = new Date().toISOString();
+  const typedList = (kind, items, version = "v1") => ({ kind: `${kind}List`, apiVersion: version, items });
+  const fixtures = {
+    "/api": { kind: "APIVersions", apiVersion: "v1", versions: ["v1"] },
+    "/apis": { kind: "APIGroupList", apiVersion: "v1", groups: [] },
+    "/api/v1": {
+      kind: "APIResourceList",
+      apiVersion: "v1",
+      groupVersion: "v1",
+      resources: [
+        { name: "pods", kind: "Pod", namespaced: true, verbs: ["get", "list"] },
+        { name: "namespaces", kind: "Namespace", namespaced: false, verbs: ["get", "list"] },
+        { name: "nodes", kind: "Node", namespaced: false, verbs: ["get", "list"] },
+      ],
+    },
+    "/api/v1/namespaces": typedList("Namespace", [{ metadata: { name: "shop", uid: "shop" } }]),
+    "/api/v1/namespaces/shop/pods": typedList("Pod", [{ metadata: { name: "observer", namespace: "shop", uid: "observer" } }, { metadata: { name: "zero", namespace: "shop", uid: "zero" } }]),
+    "/api/v1/nodes": typedList("Node", [{ metadata: { name: "control", uid: "control" }, status: { allocatable: { cpu: "2", memory: "2Gi" } } }]),
+    "/api/v1/resourcequotas": typedList("ResourceQuota", [{ metadata: { namespace: "shop" }, status: { hard: { "limits.cpu": "2" } } }]),
+    "/apis/metrics.k8s.io/v1beta1/nodes": typedList("NodeMetrics", [{ metadata: { name: "control" }, usage: { cpu: "1000m", memory: "1Gi" } }], "metrics.k8s.io/v1beta1"),
+  };
+  const sampledPods = typedList(
+    "PodMetrics",
+    [
+      { metadata: { name: "observer", namespace: "shop" }, timestamp: sampledAt, containers: [{ usage: { cpu: "1234567n" } }] },
+      { metadata: { name: "zero", namespace: "shop" }, timestamp: sampledAt, containers: [{ usage: { cpu: "0", memory: "0" } }] },
+    ],
+    "metrics.k8s.io/v1beta1",
+  );
+  const diskPath = "/api/v1/nodes/control/proxy/stats/summary";
+  const api = createServer((request, response) => {
+    const url = new URL(request.url, "http://127.0.0.1");
+    calls.push(url.pathname);
+    response.setHeader("Content-Type", "application/json");
+    const fail = (status, reason) => {
+      response.writeHead(status);
+      response.end(JSON.stringify({ kind: "Status", apiVersion: "v1", status: "Failure", reason, code: status }));
+    };
+    if (url.pathname === `/slow${diskPath}`) {
+      startedDisk.emit("started", once(response, "close"));
+      return;
+    }
+    const pathname = url.pathname.replace(/^\/slow(?=\/)/, "");
+    if (pathname === diskPath) {
+      if (!diskAllowed) fail(403, "Forbidden");
+      else response.end(JSON.stringify({ node: { fs: { usedBytes: 40, availableBytes: 60, capacityBytes: 100 } } }));
+    } else if (pathname.startsWith("/apis/metrics.k8s.io/") && !metricsAvailable) {
+      fail(404, "NotFound");
+    } else if (pathname === "/apis/metrics.k8s.io/v1beta1/pods" || pathname === "/apis/metrics.k8s.io/v1beta1/namespaces/shop/pods") {
+      if (heldPodMetrics && pathname.includes("/namespaces/")) {
+        heldPodMetrics = response;
+        startedDisk.emit("pod-metrics");
+      } else {
+        response.end(JSON.stringify(sampledPods));
+      }
+    } else if (Object.hasOwn(fixtures, pathname)) {
+      response.end(JSON.stringify(fixtures[pathname]));
+    } else {
+      fail(404, "NotFound");
+    }
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  t.after(() => {
+    api.closeAllConnections();
+    return new Promise((resolve) => api.close(resolve));
+  });
+  const appDataRoot = path.join(temp, "profile");
+  const store = new ConfigStore(appDataRoot);
+  async function importProfile(name, prefix) {
+    const file = path.join(temp, name);
+    await fs.writeFile(
+      file,
+      JSON.stringify({
+        apiVersion: "v1",
+        kind: "Config",
+        "current-context": "fixture",
+        contexts: [{ name: "fixture", context: { cluster: "fixture", namespace: "shop" } }],
+        clusters: [{ name: "fixture", cluster: { server: `http://127.0.0.1:${api.address().port}${prefix}` } }],
+      }),
+    );
+    return store.importCluster(file, name);
+  }
+  const main = await importProfile("main", "");
+  const slow = await importProfile("slow", "/slow");
+  const gateway = await startGateway({
+    appDataRoot,
+    appVersion: "test",
+    sessionToken: "test",
+    log() {},
+    clusterHelperPath: executable,
+    ...runtimeOptions(undefined),
+    spawnKubectl() {
+      assert.fail("metrics fixtures use Go without kubectl");
+    },
+  });
+  const headers = { "X-KubeDeck-Token": "test" };
+  function call(profile, route, method = "GET") {
+    return fetch(`${gateway.baseUrl}/clusters/${profile.id}${route}`, { method, headers });
+  }
+  try {
+    assert.equal((await call(main, "/open", "POST")).status, 200);
+    const pods = await (await call(main, "/resources/pods?namespace=_cluster")).json();
+    assert.equal(pods.rawCount, 2);
+    assert.equal(pods.items.find((row) => row.name === "observer").podCpuUsageValue, 2);
+    assert.equal(pods.items.find((row) => row.name === "observer").podMemoryUsageValue, undefined);
+    assert.equal(pods.items.find((row) => row.name === "zero").podMemoryUsageValue, 0);
+    assert.ok(calls.includes("/apis/metrics.k8s.io/v1beta1/namespaces/shop/pods"));
+
+    let usage;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      usage = (await (await call(main, "/pod-usage?namespace=shop")).json()).items.find((row) => row.pod === "observer");
+      if (usage) break;
+      await delay(25);
+    }
+    assert.equal(usage?.cpuMillicores, 1);
+    assert.equal(usage.memoryBytes, null);
+    const history = await (await call(main, "/resources/pods/shop/observer/usage-history")).json();
+    assert.equal(history.pod.cpu.avg, 1.235, "the stored series keeps precision before rounding for pod-usage");
+
+    heldPodMetrics = true;
+    const pendingMetrics = once(startedDisk, "pod-metrics", { signal: AbortSignal.timeout(6000) });
+    const slowPods = call(main, "/resources/pods?namespace=_cluster");
+    await pendingMetrics;
+    try {
+      const rowResponse = await Promise.race([slowPods, delay(3000, null, { ref: false })]);
+      assert.ok(rowResponse, "pod table waited for a blocked metrics response");
+      assert.equal((await rowResponse.json()).rawCount, 2);
+    } finally {
+      if (heldPodMetrics && typeof heldPodMetrics.end === "function") heldPodMetrics.end(JSON.stringify(sampledPods));
+      heldPodMetrics = undefined;
+    }
+
+    const denied = await call(main, "/resources/nodes/_cluster/control/metrics");
+    assert.equal(denied.status, 502);
+    assert.equal((await denied.json()).detail.code, "FORBIDDEN");
+    diskAllowed = true;
+    const disk = await (await call(main, "/resources/nodes/_cluster/control/metrics")).json();
+    assert.equal(disk.diskUsagePercent, 40);
+    const nodes = await (await call(main, "/resources/nodes")).json();
+    assert.equal(nodes.items[0].cpuUsagePercentValue, 50);
+
+    metricsAvailable = false;
+    const namespaces = await (await call(main, "/resources/namespaces")).json();
+    assert.equal(namespaces.items[0].namespaceCpuUsedValue, null);
+    assert.equal(namespaces.items[0].namespaceCpuQuotaValue, 2000);
+
+    assert.equal((await call(slow, "/open", "POST")).status, 200);
+    const starting = once(startedDisk, "started", { signal: AbortSignal.timeout(6000) });
+    const slowRead = call(slow, "/resources/nodes/_cluster/control/metrics");
+    const [closed] = await starting;
+    assert.equal((await call(slow, "/disconnect", "POST")).status, 200);
+    await closed;
+    assert.equal((await slowRead).status, 502);
+    assert.equal((await (await call(main, "/resources/nodes/_cluster/control/metrics")).json()).diskUsagePercent, 40);
+  } finally {
+    await gateway.close();
+  }
+});
+
+test("Go panels share warning lists, retain partial results and cancel upstream reads", { timeout: 120000 }, async (t) => {
+  const { executable, temp } = await buildHelper(t);
+  const { Agent } = require("node:http");
+  const { clearAggregateSourceCache } = require("../dist/main/backend/cache/aggregateSourceCache");
+  // Gateway calls use fetch. The helper uses node:http, so its sockets
+  // include response headers and errors, even when the body is discarded.
+  const sockets = [];
+  const connect = Agent.prototype.createConnection;
+  t.mock.method(Agent.prototype, "createConnection", function (...args) {
+    const socket = connect.apply(this, args);
+    sockets.push(socket);
+    return socket;
+  });
+  const totalBytes = () => sockets.reduce((total, socket) => total + socket.bytesRead, 0);
+  const discovery = {
+    "/api": { kind: "APIVersions", apiVersion: "v1", versions: ["v1"] },
+    "/apis": {
+      kind: "APIGroupList",
+      apiVersion: "v1",
+      groups: [{ name: "example.com", versions: [{ groupVersion: "example.com/v1", version: "v1" }], preferredVersion: { groupVersion: "example.com/v1", version: "v1" } }],
+    },
+    "/api/v1": { kind: "APIResourceList", apiVersion: "v1", groupVersion: "v1", resources: [{ name: "pods", kind: "Pod", namespaced: true, verbs: ["get", "list"] }] },
+    "/apis/example.com/v1": {
+      kind: "APIResourceList",
+      apiVersion: "v1",
+      groupVersion: "example.com/v1",
+      resources: [{ name: "widgets", kind: "Widget", namespaced: false, shortNames: ["wd"], verbs: ["get", "list"] }],
+    },
+  };
+
+  const calls = [];
+  let hold;
+  let denyDiscovery = false;
+  const pod = { kind: "Pod", apiVersion: "v1", metadata: { name: "widget", namespace: "shop", uid: "p", ownerReferences: [{ kind: "ReplicaSet", name: "rs" }] } };
+  const api = createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    const route = url.pathname;
+    const kind = route.split("/").at(-1);
+    calls.push(url);
+    res.setHeader("Content-Type", "application/json");
+    const send = (value) => res.end(JSON.stringify(value));
+    if (hold && !route.endsWith("/pods/widget")) {
+      const closed = Promise.withResolvers();
+      res.once("close", closed.resolve);
+      hold.closed.push(closed.promise);
+      hold.started.resolve();
+      return;
+    }
+    if ((denyDiscovery && Object.hasOwn(discovery, route)) || kind === "deployments" || kind === "services") {
+      res.statusCode = 403;
+      return send({ kind: "Status", apiVersion: "v1", status: "Failure", code: 403, reason: "Forbidden" });
+    }
+    if (Object.hasOwn(discovery, route)) return send(discovery[route]);
+    if (kind === "namespaces") return send({ kind: "NamespaceList", apiVersion: "v1", items: [] });
+    if (route.endsWith("/pods/widget")) return send(pod);
+    let items = [];
+    if (kind === "pods") items = route.includes("/first/") ? Array.from({ length: 12 }, (_, i) => ({ metadata: { name: "widget-" + i, namespace: "first", uid: String(i) } })) : [pod];
+    if (kind === "widgets") items = [{ kind: "Widget", apiVersion: "example.com/v1", metadata: { name: "widget-test", uid: "cr" } }];
+    if (kind === "replicasets") items = [{ metadata: { name: "rs", namespace: "shop", ownerReferences: [{ kind: "Deployment", name: "web" }] } }];
+    return send({ kind: "List", apiVersion: "v1", items });
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  t.after(() => {
+    api.closeAllConnections();
+    return new Promise((resolve) => api.close(resolve));
+  });
+  const appDataRoot = path.join(temp, "profile");
+  const store = new ConfigStore(appDataRoot);
+  async function importProfile(name, prefix) {
+    const file = path.join(temp, name);
+    await fs.writeFile(
+      file,
+      JSON.stringify({
+        apiVersion: "v1",
+        kind: "Config",
+        "current-context": "fixture",
+        contexts: [{ name: "fixture", context: { cluster: "fixture", namespace: "shop" } }],
+        clusters: [{ name: "fixture", cluster: { server: `http://127.0.0.1:${api.address().port}${prefix}` } }],
+      }),
+    );
+    return store.importCluster(file, name);
+  }
+  const main = await importProfile("main", "");
+  const gateway = await startGateway({
+    appDataRoot,
+    appVersion: "test",
+    sessionToken: "test",
+    log() {},
+    clusterHelperPath: executable,
+    ...runtimeOptions(undefined),
+    spawnKubectl() {
+      assert.fail("Unexpected CLI read");
+    },
+  });
+  const headers = { "X-KubeDeck-Token": "test" };
+  const base = gateway.baseUrl + "/clusters/" + main.id;
+  const routes = ["/overview?namespace=!hidden", "/problems", "/search?q=widget", "/resources/pods/shop/widget/related"];
+  async function measure(route) {
+    calls.length = 0;
+    const before = totalBytes();
+    const start = performance.now();
+    const response = await fetch(base + route, { headers });
+    const body = await response.json();
+    const bytes = totalBytes() - before;
+    t.diagnostic(route + " calls=" + calls.length + " helperHttpBytes=" + bytes + " ms=" + (performance.now() - start).toFixed(1));
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.ok(bytes > 0);
+    return body;
+  }
+  try {
+    assert.equal((await fetch(base + "/open", { headers, method: "POST" })).status, 200);
+    const overview = await measure(routes[0]);
+    assert.deepEqual(
+      overview.errors.map((e) => e.resource),
+      ["deployments"],
+    );
+    assert.equal(calls.find((u) => u.pathname.endsWith("/events")).searchParams.get("fieldSelector"), "type=Warning");
+    const problems = await measure(routes[1]);
+    assert.deepEqual(
+      problems.errors.map((e) => e.resource),
+      ["deployments"],
+    );
+    assert.deepEqual(
+      calls.map((u) => u.pathname),
+      ["/apis/apps/v1/deployments"],
+    );
+    const search = await measure(routes[2]);
+    assert.ok(search.errors.some((e) => e.resource === "services"));
+    assert.ok(
+      search.items.some((i) => i.resource === "widgets.example.com"),
+      JSON.stringify(search),
+    );
+    assert.equal(calls.find((u) => u.pathname.endsWith("/events")).searchParams.get("fieldSelector"), null);
+    const ranked = await measure(routes[2] + "&namespace=first,shop&limit=1&includeCrdInstances=false");
+    assert.equal(ranked.items[0].name, "widget");
+    assert.ok(!calls.some((u) => u.pathname.endsWith("/widgets")));
+    const related = await measure(routes[3]);
+    assert.ok(related.errors.some((e) => e.resource === "services"));
+    assert.ok(related.items.some((i) => i.name === "web"));
+    for (const route of routes) {
+      clearAggregateSourceCache(main.id);
+      const controller = new AbortController();
+      hold = { started: Promise.withResolvers(), closed: [] };
+      const rejected = assert.rejects(fetch(base + route, { headers, signal: controller.signal }), { name: "AbortError" });
+      await hold.started.promise;
+      controller.abort();
+      await rejected;
+      await delay(50);
+      await Promise.all(hold.closed);
+      assert.ok(hold.closed.length <= (route === routes[1] ? 5 : 3));
+      hold = null;
+    }
+    assert.equal((await fetch(base + "/disconnect", { headers, method: "POST" })).status, 200);
+    denyDiscovery = true;
+    assert.equal((await fetch(base + "/open", { headers, method: "POST" })).status, 200);
+    const fallback = await measure(routes[3]);
+    assert.ok(fallback.items.some((i) => i.name === "web"));
+  } finally {
+    await gateway.close();
+  }
+});
+
+test("Go bounded Pod downloads and Deployment logs preserve text, selection, partial errors and cancellation", { timeout: 120000 }, async (t) => {
+  const { temp, executable } = await buildHelper(t);
+  const line = "строка ".repeat(12000);
+  const pod = (name) => ({
+    kind: "Pod",
+    apiVersion: "v1",
+    metadata: { name, namespace: "shop", labels: { app: "web", track: "blue" }, annotations: { "kubectl.kubernetes.io/default-container": "side" } },
+    spec: { containers: [{ name: "app" }, { name: "side" }] },
+    status: { phase: "Running", containerStatuses: [{ name: "app", lastState: { terminated: { exitCode: 1 } } }] },
+  });
+  const calls = [];
+  let hold,
+    oversize = false,
+    missing = false;
+  const api = createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    const path = url.pathname;
+    const send = (data) => {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(data));
+    };
+    if (path === "/api") return send({ kind: "APIVersions", apiVersion: "v1", versions: ["v1"] });
+    if (path === "/apis") return send({ kind: "APIGroupList", apiVersion: "v1", groups: [] });
+    if (path === "/api/v1") return send({ kind: "APIResourceList", apiVersion: "v1", groupVersion: "v1", resources: [{ name: "pods", kind: "Pod", namespaced: true, verbs: ["get", "list"] }] });
+    if (path === "/api/v1/namespaces") return send({ kind: "NamespaceList", apiVersion: "v1", items: [] });
+    if (path === "/apis/apps/v1/namespaces/shop/deployments/web")
+      return send({
+        kind: "Deployment",
+        apiVersion: "apps/v1",
+        metadata: { name: "web" },
+        spec: {
+          selector: missing
+            ? {}
+            : {
+                matchLabels: { app: "web" },
+                matchExpressions: [
+                  { key: "track", operator: "In", values: ["blue", "green"] },
+                  { key: "disabled", operator: "DoesNotExist" },
+                ],
+              },
+        },
+      });
+    if (path === "/api/v1/namespaces/shop/pods") {
+      assert.equal(url.searchParams.get("labelSelector"), "app=web,!disabled,track in (blue,green)");
+      return send({ kind: "PodList", apiVersion: "v1", items: ["f", "e", "d", "c", "b", "a"].map(pod) });
+    }
+    if (path.endsWith("/log")) {
+      calls.push(url);
+      if (hold) {
+        const done = Promise.withResolvers();
+        hold.wait.push(done.promise);
+        res.once("close", done.resolve);
+        if (hold.wait.length === hold.count) hold.ready.resolve();
+        return;
+      }
+      if (path.endsWith("/b/log")) {
+        res.statusCode = 403;
+        return send({ kind: "Status", apiVersion: "v1", status: "Failure", code: 403, reason: "Forbidden" });
+      }
+      res.setHeader("Content-Type", "text/plain");
+      if (oversize) return res.end("x".repeat(8 * 1024 * 1024 + 1));
+      return res.end(url.searchParams.get("container") === "app" ? line + "\nlast\n" : "side\n");
+    }
+    if (path.startsWith("/api/v1/namespaces/shop/pods/")) return send(pod(path.split("/").at(-1)));
+    res.statusCode = 404;
+    send({});
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  t.after(() => {
+    api.closeAllConnections();
+    return new Promise((resolve) => api.close(resolve));
+  });
+  const appDataRoot = path.join(temp, "profile");
+  const file = path.join(temp, "kubeconfig");
+  await fs.writeFile(
+    file,
+    JSON.stringify({
+      kind: "Config",
+      apiVersion: "v1",
+      "current-context": "local",
+      contexts: [{ name: "local", context: { cluster: "local", namespace: "shop" } }],
+      clusters: [{ name: "local", cluster: { server: "http://127.0.0.1:" + api.address().port } }],
+    }),
+  );
+  const cluster = await new ConfigStore(appDataRoot).importCluster(file, "logs");
+  const gateway = await startGateway({
+    appDataRoot,
+    appVersion: "test",
+    sessionToken: "test",
+    log() {},
+    clusterHelperPath: executable,
+    ...runtimeOptions(undefined),
+    spawnKubectl() {
+      assert.fail("Unexpected CLI read");
+    },
+  });
+  const call = (route, options = {}) => fetch(gateway.baseUrl + "/clusters/" + cluster.id + route, { headers: { "X-KubeDeck-Token": "test" }, ...options });
+  const single = "/pods/shop/a/logs",
+    group = "/deployments/shop/web/";
+  try {
+    assert.equal((await call("/open", { method: "POST" })).status, 200);
+    const runtime = await migrationRuntime(gateway);
+    assert.equal(runtime.podLogsOnce, "go");
+    assert.equal(runtime.deploymentLogs, "go");
+    assert.equal(runtime.podLogsFollow, "go");
+    assert.equal((await (await call(single + "?follow=true")).json()).detail.code, "FOLLOW_LOGS_REQUIRES_STREAM");
+    assert.equal(await (await call(single + "?tail=2")).text(), "side\n");
+    assert.equal(calls.at(-1).searchParams.get("tailLines"), "2");
+    const download = await call(single + "?all=true&previous=true&timestamps=true&container=app");
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), Buffer.from(line + "\nlast\n"));
+    const query = calls.at(-1).searchParams;
+    assert.ok(!query.has("tailLines") && !query.has("follow"));
+    assert.equal(query.get("previous"), "true");
+    assert.equal(query.get("timestamps"), "true");
+    oversize = true;
+    const tooLarge = await call(single + "?container=app");
+    assert.equal((await tooLarge.json()).detail.code, "OUTPUT_TOO_LARGE");
+    assert.equal((await (await call(single + "?all=true&container=app")).arrayBuffer()).byteLength, 8 * 1024 * 1024 + 1);
+    oversize = false;
+    missing = true;
+    assert.equal((await call(group + "log-targets")).status, 400);
+    missing = false;
+    const targets = await (await call(group + "log-targets")).json();
+    assert.deepEqual(targets.containers, ["app", "side"]);
+    assert.deepEqual(
+      targets.pods.map((p) => p.name),
+      ["a", "b", "c", "d", "e", "f"],
+    );
+    const combined = await (await call(group + "logs?pod=a&all=true")).text();
+    const header = "===== pod/a · all containers =====\n";
+    assert.equal(combined, header + "[pod/a/app] " + line + "\n[pod/a/app] last\n[pod/a/side] side\n");
+    if (process.env.KUBEDECK_COMPARE_KUBECTL) {
+      const exec = require("node:util").promisify(require("node:child_process").execFile);
+      const cli = await exec(
+        process.env.KUBEDECK_COMPARE_KUBECTL,
+        ["--kubeconfig", file, "--cache-dir", path.join(temp, "cache"), "logs", "a", "-n", "shop", "--prefix=true", "--tail=-1", "--all-containers=true"],
+        { timeout: 10000 },
+      );
+      assert.ok(combined === header + cli.stdout, "kubectl download differs");
+    }
+    const partial = await (await call(group + "logs?container=side&prefix=false&previous=true")).text();
+    assert.match(partial, /pod\/a · side =====\nside\n===== pod\/b · side =====\n<failed to load logs:/);
+    assert.ok(partial.endsWith("===== pod/f · side =====\nside\n"));
+    assert.equal(await (await call(group + "logs?pod=none")).text(), "No pods matched deployment/web in namespace shop.");
+    for (const [route, count] of [
+      [single + "?container=side", 1],
+      [group + "logs?container=side", 4],
+    ]) {
+      hold = { count, ready: Promise.withResolvers(), wait: [] };
+      const controller = new AbortController();
+      const rejected = assert.rejects(call(route, { signal: controller.signal }), { name: "AbortError" });
+      await hold.ready.promise;
+      controller.abort();
+      await rejected;
+      await Promise.all(hold.wait);
+      await delay(100);
+      assert.equal(hold.wait.length, count);
+      hold = null;
+    }
+  } finally {
+    await gateway.close();
+  }
+});
+
+test("Go exec validates confirmation, separates RBAC and execution failures, and never replays", { timeout: 90000 }, async (t) => {
+  const { executable, temp } = await buildHelper(t);
+  const { WebSocketServer } = require("ws");
+  const sockets = new WebSocketServer({ noServer: true });
+  const reviews = [],
+    attempts = [];
+  let mode = "deny";
+  const api = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/v1/namespaces") return res.end(JSON.stringify({ kind: "NamespaceList", apiVersion: "v1", items: [] }));
+    if (req.url !== "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews") {
+      res.statusCode = 404;
+      return res.end("{}");
+    }
+    let body = "";
+    for await (const part of req) body += part;
+    const attrs = JSON.parse(body).spec.resourceAttributes;
+    reviews.push(attrs);
+    res.end(JSON.stringify({ kind: "SelfSubjectAccessReview", apiVersion: "authorization.k8s.io/v1", status: { allowed: mode !== "deny" } }));
+  });
+  const waiting = Promise.withResolvers();
+  const connected = Promise.withResolvers();
+  api.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url, "http://localhost");
+    attempts.push({ method: req.method, url });
+    if (mode === "forbidden") {
+      socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    sockets.handleUpgrade(req, socket, head, (ws) => {
+      const send = (stream, body) => ws.send(Buffer.concat([Buffer.from([stream]), Buffer.from(body)]));
+      if (url.searchParams.get("tty") === "true") {
+        assert.equal(url.searchParams.get("stdin"), "true");
+        ws.on("message", (raw) => {
+          if (raw[0] === 0 || raw[0] === 4) send(1, raw.subarray(1));
+        });
+        return;
+      }
+      if (mode === "wait") {
+        waiting.resolve(once(ws, "close"));
+        connected.resolve();
+        return;
+      }
+      if (mode === "drop") {
+        send(1, "partial");
+        ws.terminate();
+        return;
+      }
+      send(1, "hello\n");
+      send(2, "notice\n");
+      const status =
+        mode === "exit"
+          ? { status: "Failure", reason: "NonZeroExitCode", details: { causes: [{ reason: "ExitCode", message: "7" }] } }
+          : mode === "missing"
+            ? { status: "Failure", reason: "InternalError", code: 500, message: "shell not found" }
+            : { status: "Success" };
+      send(3, JSON.stringify(status));
+      ws.close();
+    });
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  t.after(() => {
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
+    api.closeAllConnections();
+    api.close();
+  });
+  const appDataRoot = path.join(temp, "profile");
+  const file = path.join(temp, "kubeconfig");
+  await fs.writeFile(
+    file,
+    JSON.stringify({
+      kind: "Config",
+      apiVersion: "v1",
+      "current-context": "local",
+      contexts: [{ name: "local", context: { cluster: "local" } }],
+      clusters: [{ name: "local", cluster: { server: "http://127.0.0.1:" + api.address().port } }],
+    }),
+  );
+  const cluster = await new ConfigStore(appDataRoot).importCluster(file, "exec");
+  const gateway = await startGateway({
+    appDataRoot,
+    appVersion: "test",
+    sessionToken: "test",
+    log() {},
+    clusterHelperPath: executable,
+    ...runtimeOptions(undefined),
+    terminalPtyFactory: null,
+    spawnKubectl() {
+      assert.fail("Unexpected CLI invocation");
+    },
+  });
+  const headers = { "X-KubeDeck-Token": "test", "Content-Type": "application/json" };
+  const call = (route, payload, signal) => fetch(gateway.baseUrl + "/clusters/" + cluster.id + route, { headers, method: "POST", body: JSON.stringify(payload), signal });
+  const confirmation = { clusterId: cluster.id, action: "exec", resource: "pods", namespace: "shop", name: "demo", typedName: "demo" };
+  const command = "printf 'private-value & $HOME'";
+  const run = (signal) => call("/pods/shop/demo/exec", { command, container: "side", shell: "ash", confirmation }, signal);
+  try {
+    assert.equal((await call("/open")).status, 200);
+    assert.equal((await call("/pods/shop/demo/exec", { command })).status, 400);
+    assert.equal(reviews.length, 0);
+    const denied = await run();
+    assert.equal(denied.status, 403, await denied.text());
+    assert.deepEqual(reviews[0], { verb: "create", namespace: "shop", resource: "pods", subresource: "exec" });
+    assert.equal(attempts.length, 0);
+    const scale = await call("/resources/deployments/shop/demo/action", { action: "scale", replicas: 2, confirmation: { ...confirmation, resource: "deployments", action: "scale" } });
+    assert.equal(scale.status, 403, await scale.text());
+    assert.deepEqual(reviews.at(-1), { verb: "update", group: "apps", namespace: "shop", resource: "deployments", subresource: "scale" });
+    for (const [scenario, code] of [
+      ["forbidden", "FORBIDDEN"],
+      ["drop", "POD_EXEC_OUTCOME_UNKNOWN"],
+      ["missing", "POD_EXEC_FAILED"],
+      ["exit", 7],
+      ["success", 0],
+    ]) {
+      mode = scenario;
+      const before = attempts.length;
+      const response = await run();
+      const body = await response.json();
+      assert.equal(attempts.length, before + 1);
+      const { method, url } = attempts.at(-1);
+      assert.equal(method, "GET");
+      assert.equal(url.pathname, "/api/v1/namespaces/shop/pods/demo/exec");
+      assert.equal(url.searchParams.get("container"), "side");
+      assert.deepEqual(url.searchParams.getAll("command"), ["ash", "-lc", command]);
+      if (typeof code === "string") {
+        assert.equal(body.detail.code, code, JSON.stringify(body));
+        continue;
+      }
+      assert.equal(body.returnCode, code);
+      assert.equal(body.ok, code === 0);
+      assert.equal(body.stdout, "hello\n");
+      assert.equal(body.stderr, "notice\n");
+      assert.ok(!body.commandPreview.includes("private-value"));
+    }
+    const audit = await (await fetch(gateway.baseUrl + "/audit", { headers })).text();
+    assert.match(audit, /pod.exec/);
+    assert.doesNotMatch(audit, /private-value/);
+    mode = "wait";
+    const abort = new AbortController();
+    const pending = assert.rejects(run(abort.signal), { name: "AbortError" });
+    await connected.promise;
+    abort.abort();
+    await pending;
+    await waiting.promise;
+    mode = "tty";
+    async function terminal() {
+      const socket = new WebSocket(gateway.baseUrl.replace("http:", "ws:") + "/clusters/" + cluster.id + "/pods/shop/demo/terminal?token=test&container=side&cols=132&rows=31", {
+        origin: "http://127.0.0.1:5173",
+      });
+      const msgs = [];
+      socket.on("message", (raw) => msgs.push(JSON.parse(raw.toString())));
+      async function waitFor(text) {
+        for (let i = 0; i < 200; i++) {
+          if (msgs.some((m) => m.data?.includes(text))) return;
+          await delay(20);
+        }
+        assert.fail(JSON.stringify(msgs));
+      }
+      await waitFor("connected");
+      await waitFor('"Width":132');
+      return { socket, waitFor };
+    }
+    const a = await terminal(),
+      b = await terminal();
+    a.socket.send(JSON.stringify({ type: "resize", cols: 110, rows: 42 }));
+    await a.waitFor('"Height":42');
+    a.socket.close();
+    await once(a.socket, "close");
+    b.socket.send(JSON.stringify({ type: "input", data: "Привет\n\u0003" }));
+    await b.waitFor("Привет\n\u0003");
+    b.socket.close();
+    await once(b.socket, "close");
+  } finally {
+    await gateway.close();
+  }
+});
+
+test("Go Secret updates, YAML and action batches use one writer and preserve partial results", { timeout: 90000 }, async (t) => {
+  const { executable, temp } = await buildHelper(t);
+  const writes = [];
+  let conflict = false,
+    drop = false;
+  const secret = { kind: "Secret", apiVersion: "v1", metadata: { name: "demo", namespace: "shop", resourceVersion: "5", labels: { test: "kept" } }, data: { a: "YWJj", b: "AP8=" } };
+  const api = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const send = (value) => res.end(JSON.stringify(value));
+    if (req.url === "/api/v1/namespaces") return send({ kind: "NamespaceList", apiVersion: "v1", items: [] });
+    if (req.url.includes("selfsubjectaccessreviews")) return send({ kind: "SelfSubjectAccessReview", apiVersion: "authorization.k8s.io/v1", status: { allowed: true } });
+    if (req.url === "/api/v1/namespaces/shop/secrets/demo") {
+      if (req.method === "GET") return send(secret);
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      writes.push(JSON.parse(body));
+      if (drop) {
+        res.destroy();
+        return;
+      }
+      if (conflict) {
+        res.statusCode = 409;
+        return send({ message: "private-marker" });
+      }
+      return send(secret);
+    }
+    res.statusCode = 404;
+    send({});
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  t.after(() => {
+    api.closeAllConnections();
+    api.close();
+  });
+  const appDataRoot = path.join(temp, "profile");
+  const file = path.join(temp, "kubeconfig");
+  await fs.writeFile(
+    file,
+    JSON.stringify({
+      kind: "Config",
+      apiVersion: "v1",
+      "current-context": "local",
+      contexts: [{ name: "local", context: { cluster: "local" } }],
+      clusters: [{ name: "local", cluster: { server: "http://127.0.0.1:" + api.address().port } }],
+    }),
+  );
+  const store = new ConfigStore(appDataRoot);
+  const cluster = await store.importCluster(file, "write");
+  const config = store.load();
+  const src = path.join(temp, "write.go"),
+    cli = path.join(temp, process.platform === "win32" ? "write.exe" : "write");
+  await fs.writeFile(
+    src,
+    String.raw`package main
+ import("os";"io";"fmt";"strings";"slices")
+ func main(){
+ args:=os.Args[4:]
+ file,_:=os.OpenFile(os.Args[0]+".calls",os.O_APPEND|os.O_CREATE|os.O_WRONLY,0600)
+ fmt.Fprintln(file,strings.Join(args," "));file.Close()
+ if args[0]=="apply"{
+ data,_:=io.ReadAll(os.Stdin)
+ if slices.Contains(args,"--dry-run=server"){os.Stdout.Write(data);return}
+ if !strings.Contains(string(data),"name: demo"){os.Exit(1)}
+ fmt.Print("configmap/demo configured");return
+ }
+ if args[0]=="get"{fmt.Print("pods/lost");return}
+ if args[0]=="delete"{
+ fmt.Println("pod/demo");fmt.Fprintln(os.Stderr,"unexpected EOF");os.Exit(1)
+ }
+ if args[0]=="cordon"&&slices.Contains(args,"bad"){
+ fmt.Println("node/good cordoned");fmt.Fprintln(os.Stderr,"node \"bad\" not found");os.Exit(1)
+ }
+ fmt.Print("ok")
+ }`,
+  );
+  execFileSync("go", ["build", "-o", cli, src], { cwd: temp });
+  config.settings.kubectlPath = cli;
+  store.save(config, false);
+  const logs = [];
+  const gateway = await startGateway({
+    appDataRoot,
+    appVersion: "test",
+    sessionToken: "test",
+    log: (s) => logs.push(s),
+    clusterHelperPath: executable,
+    ...runtimeOptions(undefined),
+    spawnKubectl() {
+      assert.fail("Unexpected CLI invocation");
+    },
+  });
+  const headers = { "X-KubeDeck-Token": "test", "Content-Type": "application/json" };
+  const call = (route, payload, method = "POST") => fetch(gateway.baseUrl + "/clusters/" + cluster.id + route, { headers, method, body: JSON.stringify(payload) });
+  try {
+    assert.equal((await call("/open")).status, 200);
+    const base = "/secrets/shop/demo/";
+    const keys = await (await call(base + "keys", undefined, "GET")).json();
+    assert.equal(keys.keys.length, 2);
+    assert.equal(keys.keys[1].binary, true);
+    assert.equal((await (await call(base + "reveal", { key: "a" })).json()).value, "abc");
+    const update = (body = { key: "a", value: "private-marker" }) => call(base + "update", body);
+    assert.equal((await update({ key: "a", encoded: "AQI=" })).status, 200);
+    assert.deepEqual(writes[0], { ...secret, data: { a: "AQI=", b: "AP8=" } });
+    secret.immutable = true;
+    assert.equal((await update()).status, 409);
+    secret.immutable = false;
+    assert.equal((await update({ key: "missing", value: "x" })).status, 404);
+    secret.metadata.resourceVersion = "";
+    assert.equal((await update()).status, 409);
+    secret.metadata.resourceVersion = "6";
+    conflict = true;
+    const denied = await update();
+    assert.equal(denied.status, 409);
+    assert.doesNotMatch(await denied.text(), /private-marker/);
+    conflict = false;
+    drop = true;
+    assert.equal((await update()).status, 502);
+    assert.equal(writes.length, 3);
+    const yaml = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\n  namespace: shop\n";
+    assert.equal(await (await call("/yaml/dry-run", { yaml })).text(), yaml);
+    const confirmation = { clusterId: cluster.id, resource: "yaml", name: "demo", typedName: "demo", namespace: "shop", action: "apply" };
+    assert.equal((await call("/yaml/apply", { yaml }, "PUT")).status, 400);
+    assert.equal(await (await call("/yaml/apply", { yaml, confirmation }, "PUT")).text(), "configmap/demo configured");
+    assert.equal((await call("/resources/deployments/shop/demo/action", { action: "scale", replicas: 0, confirmation: { ...confirmation, resource: "deployments", action: "scale" } })).status, 200);
+    for (const [action, resource, namespace, names] of [
+      ["delete", "pods", "shop", ["demo", "lost"]],
+      ["drain", "nodes", "_cluster", ["good", "bad"]],
+    ]) {
+      const targets = names.map((name) => ({ name, namespace }));
+      const result = await (await call("/resources/" + resource + "/bulk-action", { action, targets, confirmation: { clusterId: cluster.id, action, resource, targets } })).json();
+      assert.deepEqual(
+        result.results?.map((i) => i.ok),
+        [true, false],
+        JSON.stringify(result),
+      );
+      if (action === "delete") assert.equal(result.results[1].error.code, "WRITE_OUTCOME_UNKNOWN");
+    }
+    const calls = (await fs.readFile(cli + ".calls", "utf8")).trim().split(/\r?\n/);
+    assert.equal(calls.filter((s) => s.startsWith("delete")).length, 1);
+    assert.equal(calls.filter((s) => s.startsWith("get pods lost ")).length, 1);
+    assert.ok(calls.includes("scale deployments/demo --replicas=0 -n shop"));
+    assert.deepEqual(calls.slice(-2), ["cordon good bad", "drain good --ignore-daemonsets --delete-emptydir-data --timeout=300s"]);
+    const audit = await (await fetch(gateway.baseUrl + "/audit", { headers })).text();
+    assert.doesNotMatch(audit + logs.join(""), /private-marker|cHJpdmF0ZS1tYXJrZXI=/);
+  } finally {
+    await gateway.close();
+  }
+});

@@ -6,6 +6,7 @@ import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 
 import { writePolicyViolation } from "../auth";
+import { boundedLogLines } from "./boundedLogLines";
 import type { ConfigStore } from "../config/configStore";
 import { buildKubectlCommand } from "../kubectl/command";
 import { clusterCommand } from "../kubectl/clusterCommand";
@@ -31,7 +32,7 @@ const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 const MAX_LINE_CHARS = 8000;
 const DEFAULT_TAIL_LINES = 500;
 
-interface PodLogsTarget {
+export interface PodLogsTarget {
   clusterId: string;
   namespace: string;
   pod: string;
@@ -80,12 +81,12 @@ export function podLogsArgs(target: PodLogsTarget): string[] {
 interface LogsSession {
   clusterId: string;
   socket: WebSocket;
-  child: ChildProcessWithoutNullStreams;
+  stop: (reason: string) => void;
 }
 
 // Following a pod used to mean re-running `kubectl logs --tail=500` every three
 // seconds and transferring the whole tail again, whatever had changed. This
-// keeps one `kubectl logs -f` per open tab and sends the lines as they arrive.
+// keeps one source per open tab and sends the lines as they arrive.
 export class PodLogsWebSocketServer {
   private readonly server = new WebSocketServer({ noServer: true, clientTracking: true, maxPayload: MAX_CLIENT_MESSAGE_BYTES });
   private readonly sessions = new Set<LogsSession>();
@@ -94,6 +95,7 @@ export class PodLogsWebSocketServer {
     private readonly configStore: ConfigStore,
     private readonly log: (message: string) => void,
     private readonly spawnProcess: SpawnProcess,
+    private readonly followThroughGo?: (target: PodLogsTarget, signal: AbortSignal) => Promise<IncomingMessage>,
   ) {}
 
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): boolean {
@@ -114,29 +116,30 @@ export class PodLogsWebSocketServer {
   }
 
   private open(socket: WebSocket, target: PodLogsTarget): void {
-    let built: ReturnType<typeof buildKubectlCommand>;
-    try {
-      // No timeout and no output cap: this command is meant to run until the
-      // tab is closed, and its output is bounded by what the socket accepts.
-      built = buildKubectlCommand(clusterCommand(this.configStore, target.clusterId, podLogsArgs(target), 0, 0));
-    } catch (error) {
-      this.send(socket, { type: "error", message: error instanceof Error ? error.message : "Unable to build the kubectl command" });
-      socket.close(1011, "Unable to start log stream");
-      return;
+    const go = this.followThroughGo;
+    let cli: { child: ChildProcessWithoutNullStreams; preview: string } | undefined;
+    if (!go) {
+      let built: ReturnType<typeof buildKubectlCommand>;
+      try {
+        built = buildKubectlCommand(clusterCommand(this.configStore, target.clusterId, podLogsArgs(target), 0, 0));
+      } catch (error) {
+        this.send(socket, { type: "error", message: error instanceof Error ? error.message : "Unable to build the kubectl command" });
+        socket.close(1011, "Unable to start log stream");
+        return;
+      }
+      try {
+        cli = { child: this.spawnProcess(built.executable, built.args, { shell: false, windowsHide: true, env: built.environment }), preview: built.preview };
+      } catch (error) {
+        this.send(socket, { type: "error", message: `kubectl could not be started: ${error instanceof Error ? error.message : String(error)}` });
+        socket.close(1011, "Unable to start log stream");
+        return;
+      }
     }
 
-    let child: ChildProcessWithoutNullStreams;
-    try {
-      child = this.spawnProcess(built.executable, built.args, { shell: false, windowsHide: true, env: built.environment });
-    } catch (error) {
-      this.send(socket, { type: "error", message: `kubectl could not be started: ${error instanceof Error ? error.message : String(error)}` });
-      socket.close(1011, "Unable to start log stream");
-      return;
-    }
-
-    const session: LogsSession = { clusterId: target.clusterId, socket, child };
-    this.sessions.add(session);
-
+    const abort = new AbortController();
+    const child = cli?.child;
+    const stdout = child && createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY });
+    const stderr = child && createInterface({ input: child.stderr, crlfDelay: Number.POSITIVE_INFINITY });
     let pending: string[] = [];
     let dropped = 0;
     let flushTimer: NodeJS.Timeout | undefined;
@@ -172,32 +175,26 @@ export class PodLogsWebSocketServer {
       heartbeat.unref?.();
     };
 
-    const stdout = createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY });
-    stdout.on("line", (line) => {
+    const addLine = (line: string) => {
       if (closed) return;
       if (pending.length >= MAX_PENDING_LINES) {
         pending.shift();
         dropped += 1;
       }
-      pending.push(line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS)}…` : line);
+      pending.push(line);
       scheduleFlush();
-    });
-
-    const stderr = createInterface({ input: child.stderr, crlfDelay: Number.POSITIVE_INFINITY });
-    stderr.on("line", (line) => {
-      if (closed || !line.trim()) return;
-      this.send(socket, { type: "error", message: truncateKubectlText(sanitizeKubectlText(line), 2000) });
-    });
+    };
 
     const cleanup = (reason: string) => {
       if (closed) return;
       closed = true;
       if (flushTimer) clearTimeout(flushTimer);
       if (heartbeat) clearTimeout(heartbeat);
-      stdout.close();
-      stderr.close();
+      abort.abort();
+      stdout?.close();
+      stderr?.close();
       this.sessions.delete(session);
-      if (child.exitCode === null && !child.killed) {
+      if (child && child.exitCode === null && !child.killed) {
         try {
           child.kill();
         } catch {
@@ -207,20 +204,25 @@ export class PodLogsWebSocketServer {
       this.log(`node pod logs stream closed cluster=${target.clusterId} pod=${target.pod} reason=${reason}`);
     };
 
-    child.on("error", (error) => {
-      this.send(socket, { type: "error", message: `kubectl failed: ${error.message}` });
-      cleanup("spawn-error");
-      if (socket.readyState === WebSocket.OPEN) socket.close(1011, "kubectl failed");
-    });
+    const session: LogsSession = { clusterId: target.clusterId, socket, stop: cleanup };
+    this.sessions.add(session);
 
-    child.on("close", (code) => {
+    const fail = (message: string) => {
+      if (closed) return;
       flush();
-      // A pod that is deleted, or a container that ends, ends the stream too -
-      // the tab says so rather than silently stopping.
-      this.send(socket, { type: "ended", exitCode: typeof code === "number" ? code : null });
-      cleanup("kubectl-exit");
+      this.send(socket, { type: "error", message });
+      cleanup("source-error");
+      if (socket.readyState === WebSocket.OPEN) socket.close(1011, "Log stream failed");
+    };
+
+    const end = (code: number | null) => {
+      if (closed) return;
+      if (flushTimer) clearTimeout(flushTimer);
+      flush();
+      this.send(socket, { type: "ended", exitCode: code });
+      cleanup("source-ended");
       if (socket.readyState === WebSocket.OPEN) socket.close(1000, "Log stream ended");
-    });
+    };
 
     socket.once("close", () => cleanup("client-closed"));
     socket.once("error", (error) => {
@@ -236,10 +238,35 @@ export class PodLogsWebSocketServer {
       scheduleHeartbeat();
     });
 
-    child.stdin.end();
-    this.send(socket, { type: "status", data: "connected", clusterId: target.clusterId, namespace: target.namespace, pod: target.pod, container: target.container, commandPreview: built.preview });
-    scheduleHeartbeat();
-    this.log(`node pod logs stream started preview=${built.preview}`);
+    const connected = (commandPreview: string) => {
+      if (closed) return;
+      this.send(socket, { type: "status", data: "connected", clusterId: target.clusterId, namespace: target.namespace, pod: target.pod, container: target.container, commandPreview });
+      scheduleHeartbeat();
+      this.log(`node pod logs stream started preview=${commandPreview}`);
+    };
+
+    if (go) {
+      void (async () => {
+        const response = await go(target, abort.signal);
+        if (closed) {
+          response.destroy();
+          return;
+        }
+        connected("Kubernetes API pods/log");
+        for await (const line of boundedLogLines(response, MAX_LINE_CHARS)) addLine(line);
+        end(0);
+      })().catch((error: unknown) => fail(error instanceof Error ? error.message : "Go log stream failed"));
+    } else if (cli) {
+      stdout?.on("line", (line) => addLine(line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS)}…` : line));
+      stderr?.on("line", (line) => {
+        if (closed || !line.trim() || /^Defaulted container "[^"]+" out of: /.test(line)) return;
+        this.send(socket, { type: "error", message: truncateKubectlText(sanitizeKubectlText(line), 2000) });
+      });
+      cli.child.on("error", (error) => fail(`kubectl failed: ${error.message}`));
+      cli.child.on("close", (code) => end(typeof code === "number" ? code : null));
+      cli.child.stdin.end();
+      connected(cli.preview);
+    }
   }
 
   private send(socket: WebSocket, payload: unknown): void {
@@ -273,6 +300,7 @@ export class PodLogsWebSocketServer {
   stopCluster(clusterId: string): void {
     for (const session of [...this.sessions]) {
       if (session.clusterId !== clusterId) continue;
+      session.stop("cluster-disconnected");
       try {
         session.socket.close(1001, "Cluster disconnected");
       } catch {
@@ -283,6 +311,7 @@ export class PodLogsWebSocketServer {
 
   close(): void {
     for (const session of [...this.sessions]) {
+      session.stop("gateway-closed");
       try {
         session.socket.close(1001, "KubeDeck is shutting down");
       } catch {

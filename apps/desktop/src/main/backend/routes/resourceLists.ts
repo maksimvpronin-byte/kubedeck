@@ -1,3 +1,4 @@
+import { writeError } from "../errors";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { ResourceSnapshotCache } from "../cache/resourceSnapshotCache";
@@ -115,12 +116,25 @@ async function rawListPathFor(configStore: ConfigStore, runner: KubectlRunner, t
   }
 }
 
-async function listResource(configStore: ConfigStore, runner: KubectlRunner, target: ResourceListTarget, signal?: AbortSignal, watched?: WatchedListSnapshot): Promise<Record<string, unknown>> {
+type ResourceListReader = (target: ResourceListTarget, signal?: AbortSignal) => Promise<Record<string, unknown>>;
+
+async function listResource(
+  configStore: ConfigStore,
+  runner: KubectlRunner,
+  target: ResourceListTarget,
+  signal?: AbortSignal,
+  watched?: WatchedListSnapshot,
+  read?: ResourceListReader,
+): Promise<Record<string, unknown>> {
   // A scope an API watch keeps current is answered from memory: the reload a
   // watch event asks for no longer goes back to the API server.
   const snapshot = await watched?.(target.clusterId, target.resource, target.namespace);
   if (isRequestCancelled(null, signal)) throw new KubectlError({ code: "KUBECTL_CANCELLED", message: "kubectl command cancelled", rawStderr: "", commandPreview: "" });
   if (snapshot) return snapshot;
+  if (read) {
+    configStore.getCluster(target.clusterId);
+    return read(target, signal);
+  }
   const path = await rawListPathFor(configStore, runner, target, signal);
   if (path) {
     try {
@@ -250,6 +264,7 @@ async function loadResources(
   isConnected: (clusterId: string) => boolean,
   signal?: AbortSignal,
   watched?: WatchedListSnapshot,
+  read?: ResourceListReader,
 ): Promise<void> {
   // Browsing a connected cluster is what starts its usage history: sampling
   // every configured cluster regardless of use would spend kubectl processes
@@ -271,6 +286,7 @@ async function loadResources(
         throw error;
       }
 
+      signal?.throwIfAborted();
       writeJson(response, cached);
       return;
     }
@@ -283,13 +299,14 @@ async function loadResources(
   const metrics = startListMetrics(target, configStore, runner, signal);
 
   try {
-    const data = await listResource(configStore, runner, target, signal, watched);
+    const data = await listResource(configStore, runner, target, signal, watched, read);
 
     const rawItems = asItems(data);
     const rows = normalizeResourceItems(target.resource, rawItems);
 
     await applyListMetrics(metrics, rows, configStore, runner, target, usageHistory);
 
+    signal?.throwIfAborted();
     const result = cache.set(target.clusterId, target.resource, target.namespace, {
       items: rows,
       rawCount: rawItems.length,
@@ -336,6 +353,8 @@ export function handleResourceListRequest(
   isConnected: (clusterId: string) => boolean,
   log: (message: string) => void,
   watched?: WatchedListSnapshot,
+  read?: ResourceListReader,
+  clusterSignal?: (clusterId: string) => AbortSignal | undefined,
 ): boolean {
   try {
     if (handleCacheStatus(request, response, pathname, cache, clearDiscoveryCache)) {
@@ -349,8 +368,14 @@ export function handleResourceListRequest(
     // this the kubectl process behind it kept running for an answer that could
     // no longer be delivered.
     const signal = requestAbortSignal(request, response);
-    void loadResources(response, target, configStore, runner, cache, usageHistory, isConnected, signal, watched).catch((error) => {
+    const generation = clusterSignal?.(target.clusterId);
+    const operationSignal = generation ? AbortSignal.any([signal, generation]) : signal;
+    void loadResources(response, target, configStore, runner, cache, usageHistory, isConnected, operationSignal, watched, read).catch((error) => {
       if (isRequestCancelled(error, signal)) return;
+      if (error instanceof Error && error.name === "AbortError") {
+        writeError(response, 409, "CLUSTER_NOT_CONNECTED", "Cluster is disconnected");
+        return;
+      }
       writeRouteError(response, error, log, { label: "resource list", fallbackCode: "RESOURCE_LIST_FAILED", fallbackMessage: "Unable to load Kubernetes resources" });
     });
 

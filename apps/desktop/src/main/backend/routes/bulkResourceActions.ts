@@ -165,6 +165,16 @@ export async function mapWithConcurrency<T, R>(items: T[], limit: number, run: (
   return results;
 }
 
+function legacyBatches(targets: { name: string; namespace: string; labels: string[] }[]) {
+  const groups = new Map<string, number[]>();
+  targets.forEach(({ namespace, labels }, i) => {
+    const key = JSON.stringify([namespace, labels]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(i);
+  });
+  return [...groups.values()].flatMap((indices) => chunkNames(indices.map((i) => targets[i].name)).map((names) => indices.filter((i) => names.includes(targets[i].name))));
+}
+
 export function chunkNames(names: string[]): string[][] {
   const chunks: string[][] = [];
   let current: string[] = [];
@@ -199,6 +209,7 @@ function stderrLineFor(name: string, error: ErrorInfo): string | undefined {
 }
 
 function failureFor(name: string, error: ErrorInfo): ErrorInfo {
+  if (error.code === "WRITE_OUTCOME_UNKNOWN") return error;
   const line = stderrLineFor(name, error);
   if (!line) return error;
   return { code: classifyKubectlError(line), message: line.trim(), rawStderr: line.trim(), commandPreview: error.commandPreview };
@@ -240,7 +251,7 @@ export async function executeBulkResourceAction(
 
   const record = ({ target, plan }: PlannedTarget, commandPreview: string, error?: ErrorInfo) => {
     if (error) {
-      appendActionAudit(auditStore, target, plan, { status: "failed", commandPreview, message: error.message });
+      appendActionAudit(auditStore, target, plan, { status: error.code === "WRITE_OUTCOME_UNKNOWN" ? "unknown" : "failed", commandPreview, message: error.message });
       fail(target, error);
     } else {
       appendActionAudit(auditStore, target, plan, { status: "success", commandPreview });
@@ -269,10 +280,18 @@ export async function executeBulkResourceAction(
     } catch (error) {
       const info = errorInfoOf(error, "kubectl command failed");
       const changed = error instanceof KubectlError ? changedNames(error.stdout) : new Set<string>();
-      const stoppedEarly = retryUnnamed && changed.size === 0 && entries.some((entry) => stderrLineFor(entry.target.name, info));
+      const pending = entries.filter((entry) => !changed.has(entry.target.name));
+      let observed: Set<string | undefined> | null = null;
+      if (info.code === "WRITE_OUTCOME_UNKNOWN" && pending.length && runner.helper) {
+        const ns = pending[0].target.namespace;
+        const args = ["get", route.resource, ...pending.map((entry) => entry.target.name), ...(ns === "_cluster" ? [] : ["-n", ns]), "--ignore-not-found", "-o", "name"];
+        observed = await runner.helper.checkNames(clusterCommand(configStore, route.clusterId, args, 10, 65536)).catch(() => null);
+      }
+      const stoppedEarly = retryUnnamed && info.code !== "WRITE_OUTCOME_UNKNOWN" && changed.size === 0 && entries.some((entry) => stderrLineFor(entry.target.name, info));
       const again: PlannedTarget[] = [];
       for (const entry of entries) {
         if (changed.has(entry.target.name)) record(entry, info.commandPreview);
+        else if (observed) record(entry, info.commandPreview, { ...info, message: info.message + (observed.has(entry.target.name) ? " Object present on refresh." : " Object absent on refresh.") });
         else if (stoppedEarly && !stderrLineFor(entry.target.name, info)) again.push(entry);
         else record(entry, info.commandPreview, failureFor(entry.target.name, info));
       }
@@ -280,57 +299,30 @@ export async function executeBulkResourceAction(
     }
   };
 
-  const chunked = (entries: PlannedTarget[]) => {
-    const chunks = chunkNames(entries.map((entry) => entry.target.name));
-    return chunks.map((names) => entries.filter((entry) => names.includes(entry.target.name)));
-  };
-  const namesOf = (entries: PlannedTarget[]) => entries.map((entry) => entry.target.name);
-
-  // Every selected node in one command, so no node is left schedulable while
-  // the others are already closed.
-  const cordonAll = async (entries: PlannedTarget[], verb: "cordon" | "uncordon") => {
-    await Promise.all(
-      chunked(entries).map(async (chunk) => {
-        const again = await runNamed(chunk, [verb, ...namesOf(chunk)], true);
-        if (again.length) await runNamed(again, [verb, ...namesOf(again)], false);
-      }),
-    );
-  };
-
-  if (payload.action === "delete") {
-    const byNamespace = new Map<string, PlannedTarget[]>();
-    for (const entry of allowed) byNamespace.set(entry.target.namespace, [...(byNamespace.get(entry.target.namespace) ?? []), entry]);
-    const groups = [...byNamespace.entries()].flatMap(([namespace, entries]) => chunked(entries).map((chunk) => ({ namespace, chunk })));
-    await mapWithConcurrency(groups, BULK_CONCURRENCY, ({ namespace, chunk }) => runNamed(chunk, [...deleteArgs(route.resource, namesOf(chunk), namespace), "-o", "name"], false));
-  } else if (payload.action === "cordon" || payload.action === "uncordon") {
-    await cordonAll(allowed, payload.action);
-  } else if (payload.action === "drain") {
-    // Every node is cordoned before the first one is drained, so a pod evicted
-    // from one node cannot land on another that is waiting for its own drain.
-    // The drains then run five at a time; a node that could not be cordoned is
-    // not drained.
-    await cordonAll(
-      allowed.map((entry) => ({ target: entry.target, plan: buildResourceActionPlan(entry.target, "cordon") })),
-      "cordon",
-    );
-    const cordoned = allowed.filter((entry) => results.get(targetKey(entry.target))?.ok);
-    await mapWithConcurrency(cordoned, BULK_CONCURRENCY, runOne);
-  } else {
-    // Nodes that get the same changes share one `kubectl label nodes a b c ...`.
-    // Unlike cordon, label goes on past a node it cannot find.
-    const byChanges = new Map<string, PlannedTarget[]>();
-    for (const entry of allowed) {
-      const key = JSON.stringify(labelArgs([], entry.plan.labels ?? { set: {}, remove: [] }));
-      byChanges.set(key, [...(byChanges.get(key) ?? []), entry]);
-    }
-    const groups = [...byChanges.values()].flatMap(chunked);
-    await mapWithConcurrency(groups, BULK_CONCURRENCY, async (chunk) => {
-      const changes = chunk[0].plan.labels ?? { set: {}, remove: [] };
-      const again = await runNamed(chunk, labelArgs(namesOf(chunk), changes), true);
-      if (again.length) await runNamed(again, labelArgs(namesOf(again), changes), false);
+  if (allowed.length) {
+    const targets = allowed.map(({ target, plan }) => ({ name: target.name, namespace: target.namespace, labels: plan.labels ? labelArgs([], plan.labels) : [] }));
+    const batches = runner.helper ? await runner.helper.bulkPlan(route.clusterId, payload.action, targets) : legacyBatches(targets);
+    const groups = batches.map((group) => group.map((i) => allowed[i]));
+    const namesOf = (entries: PlannedTarget[]) => entries.map((entry) => entry.target.name);
+    await mapWithConcurrency(groups, BULK_CONCURRENCY, async (entries) => {
+      if (payload.action === "delete") {
+        await runNamed(entries, [...deleteArgs(route.resource, namesOf(entries), entries[0].target.namespace), "-o", "name"], false);
+        return;
+      }
+      const batch = payload.action === "drain" ? entries.map(({ target }) => ({ target, plan: buildResourceActionPlan(target, "cordon") })) : entries;
+      const args = (items: PlannedTarget[]) =>
+        payload.action === "label" ? labelArgs(namesOf(items), batch[0].plan.labels ?? { set: {}, remove: [] }) : [payload.action === "uncordon" ? "uncordon" : "cordon", ...namesOf(items)];
+      const again = await runNamed(batch, args(batch), true);
+      if (again.length) await runNamed(again, args(again), false);
     });
+    // No eviction starts until every cordon batch has settled.
+    if (payload.action === "drain")
+      await mapWithConcurrency(
+        allowed.filter(({ target }) => results.get(targetKey(target))?.ok),
+        BULK_CONCURRENCY,
+        runOne,
+      );
   }
-
   return planned.map(({ target }) => results.get(targetKey(target)) ?? { namespace: target.namespace, name: target.name, ok: false, error: errorInfoOf(null, "Not run") });
 }
 
@@ -357,7 +349,7 @@ export function handleBulkResourceActionRequest(
   void (async () => {
     const payload = parseBulkPayload(await readJsonBody(request, BULK_REQUEST_MAX_BYTES), target);
     const results = await executeBulkResourceAction(target, payload, configStore, auditStore, runner);
-    if (results.some((result) => result.ok)) {
+    if (results.some((result) => result.ok || result.error?.code === "WRITE_OUTCOME_UNKNOWN") || payload.action === "drain") {
       try {
         await invalidateResourceCache(target.clusterId);
       } catch (error) {

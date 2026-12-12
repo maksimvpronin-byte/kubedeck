@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import { requestAbortSignal } from "../requestCancellation";
 import type { AuditStore } from "../audit/auditStore";
 import { type ConfigStore } from "../config/configStore";
 import { readJsonBody, writeJson } from "../http";
@@ -158,10 +159,10 @@ export function buildPodExecPlan(target: PodExecRouteTarget, payload: Pick<PodEx
   };
 }
 
-async function verifyPodExecAuthorization(configStore: ConfigStore, runner: KubectlRunner, target: PodExecRouteTarget): Promise<void> {
+async function verifyPodExecAuthorization(configStore: ConfigStore, runner: KubectlRunner, target: PodExecRouteTarget, signal: AbortSignal): Promise<void> {
   const authCommand = clusterCommand(configStore, target.clusterId, ["auth", "can-i", "create", "pods", "--subresource=exec", "-n", target.namespace], AUTH_TIMEOUT_SECONDS, AUTH_MAX_OUTPUT_BYTES);
 
-  const result = await runner.run(authCommand);
+  const result = await runner.run(authCommand, signal);
   const output = result.stdout.trim().toLowerCase();
 
   if (!new Set(["yes", "y"]).has(output)) {
@@ -175,16 +176,22 @@ async function verifyPodExecAuthorization(configStore: ConfigStore, runner: Kube
 }
 
 async function executePodExec(request: IncomingMessage, response: ServerResponse, target: PodExecRouteTarget, configStore: ConfigStore, auditStore: AuditStore, runner: KubectlRunner): Promise<void> {
+  const caller = requestAbortSignal(request, response);
+  const { helper } = runner;
+  const lifetime = helper?.clusterSignal(target.clusterId);
+  const signal = lifetime ? AbortSignal.any([caller, lifetime]) : caller;
   const payload = await readExecPayload(request);
   requirePodExecConfirmation(payload.confirmation, target);
 
   const plan = buildPodExecPlan(target, payload);
-  await verifyPodExecAuthorization(configStore, runner, target);
+  signal.throwIfAborted();
 
   const command = clusterCommand(configStore, target.clusterId, plan.args, plan.timeoutSeconds, plan.maxOutputBytes);
 
+  if (!helper) await verifyPodExecAuthorization(configStore, runner, target, signal);
   try {
-    const result = await runner.run(command);
+    signal.throwIfAborted();
+    const result = helper ? await helper.podExec(target, plan, signal) : await runner.run(command, signal);
     const status = result.returnCode === 0 ? "success" : "failed";
 
     auditStore.append({
@@ -213,7 +220,7 @@ async function executePodExec(request: IncomingMessage, response: ServerResponse
     if (error instanceof KubectlError) {
       auditStore.append({
         action: "pod.exec",
-        status: "failed",
+        status: helper && ["TIMEOUT", "OUTPUT_TOO_LARGE", "POD_EXEC_OUTCOME_UNKNOWN"].includes(error.info.code) ? "unknown" : "failed",
         clusterId: target.clusterId,
         namespace: target.namespace,
         resource: "pods",
@@ -227,6 +234,7 @@ async function executePodExec(request: IncomingMessage, response: ServerResponse
       });
     }
 
+    if (error instanceof KubectlError && error.info.code === "KUBECTL_AUTH_DENIED") throw new RouteInfoError(403, error.info);
     throw error;
   }
 }

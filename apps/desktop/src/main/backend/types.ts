@@ -2,6 +2,7 @@ import type { SpawnProcess } from "./kubectl/runner";
 import type { TerminalPtyFactory } from "./terminal/podTerminalWebSocket";
 import type { SshClientFactory } from "./ssh/nodeSshWebSocket";
 import type { SecretStore } from "./security/secretStore";
+import type { ClusterHelperSpawn, ClusterHelperStatus, StreamProbeMode } from "./clusterClient/helper";
 
 export type RouteOwner = "node" | "python";
 export type RouteTransport = "http" | "websocket";
@@ -18,7 +19,32 @@ export interface RouteOwnership {
 }
 
 export interface MigrationStatus {
-  mode: "node-only";
+  mode: "node-only" | "mixed";
+  clusterRuntime: {
+    schemaVersion: 1;
+    defaultExecutor: "node" | "go";
+    operations?: ReturnType<typeof import("./clusterClient/runtime").operationRegistry>;
+    portForwardPid?: "helper";
+    access?: "go";
+    terminal?: "go";
+    forward?: "go";
+    secrets?: "go";
+    writes?: "go";
+    podExec?: "go";
+    podLogsOnce?: "go";
+    deploymentLogs?: "go";
+    podLogsFollow: "node" | "go";
+    namespaces?: "go";
+    discovery?: "go";
+    resourceLists?: "go";
+    watches?: "go";
+    resourceEvents?: "go";
+    serviceEndpoints?: "go";
+    yamlDescribe?: "go";
+    metrics?: "go";
+    panels?: readonly import("./clusterClient/panels").Panel[];
+    helper: ClusterHelperStatus;
+  };
   gateway: {
     runtime: "node";
     version: string;
@@ -60,6 +86,9 @@ export interface GatewayOptions {
   appDataRoot: string;
   appVersion: string;
   log: (message: string) => void;
+  clusterHelperPath?: string;
+  clusterBackend?: "go" | "node";
+  spawnClusterHelper?: ClusterHelperSpawn;
   spawnKubectl?: SpawnProcess;
   terminalPtyFactory?: TerminalPtyFactory | null;
   sshClientFactory?: SshClientFactory;
@@ -72,5 +101,8 @@ export interface GatewayOptions {
 
 export interface GatewayHandle {
   baseUrl: string;
+  listGoNamespaces?: (clusterId: string, signal?: AbortSignal) => Promise<unknown>;
+  checkClusterHelper?: (signal?: AbortSignal) => Promise<void>;
+  streamClusterHelperProbe?: (mode: StreamProbeMode, signal?: AbortSignal) => AsyncIterable<Buffer>;
   close: () => Promise<void>;
 }

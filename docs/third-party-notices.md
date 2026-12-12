@@ -9,7 +9,7 @@ electron-builder, test helpers and type definitions — is not redistributed and
 is therefore not listed here.
 
 The versions below were verified against the committed `package-lock.json` for
-KubeDeck 2.34.1. Update this document whenever a production dependency is
+KubeDeck 3.0.0. Update this document whenever a production dependency is
 added, removed or upgraded.
 
 ## Runtime platform
@@ -17,11 +17,21 @@ added, removed or upgraded.
 | Component | Version | License |
 |---|---|---|
 | Electron | 43.8.3 | MIT |
+| Go runtime and standard library | 1.26.4 (release builds) | BSD-3-Clause |
 
 Electron itself bundles Chromium and Node.js. Their license texts are shipped
 inside the packaged application in `LICENSE.electron.txt` and
 `LICENSES.chromium.html`, as produced by electron-builder. KubeDeck does not
-modify those files.
+modify those files. The Go license is included as
+`cluster-go/GO-LICENSE.txt` alongside the helper.
+
+The helper uses Kubernetes client-go, api and apimachinery v0.35.12 (Apache-2.0).
+The full Go module list is recorded in `apps/cluster-go/go.mod`.
+
+The helper also includes Gorilla WebSocket v1.5.4-0.20250319132907-e064f32e3674
+(BSD-2-Clause), moby/spdystream v0.5.1 (Apache-2.0) and go-flowrate
+v0.0.0-20140419014527-cca7078d478f (BSD-3-Clause). Their licenses are
+included in `cluster-go/STREAM-LICENSES.txt`.
 
 ## Direct production dependencies
 

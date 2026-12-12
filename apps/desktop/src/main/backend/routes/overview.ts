@@ -1,3 +1,5 @@
+import type { ClusterHelper } from "../clusterClient/helper";
+import { panelSignal } from "../clusterClient/panels";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { namespaceExclusions } from "../../../shared/namespaceScope";
 import { loadAggregateSource } from "../cache/aggregateSourceCache";
@@ -46,10 +48,17 @@ async function loadSource(
   resource: (typeof SOURCES)[number],
   namespaces: string[],
   signal?: AbortSignal,
+  helper?: ClusterHelper,
 ): Promise<Array<Record<string, unknown>>> {
+  signal?.throwIfAborted();
   if (!CLUSTER_SCOPED.has(resource) && namespaces.length > 1 && namespaces[0] !== "all") {
-    const rows: Array<Array<Record<string, unknown>>> = await Promise.all(namespaces.map((namespace) => loadSource(configStore, runner, clusterId, resource, [namespace], signal)));
-    return rows.flat();
+    // Keep each of the three workers on one namespace at a time.
+    const rows: Array<Record<string, unknown>> = [];
+    for (const namespace of namespaces) {
+      const batch = await loadSource(configStore, runner, clusterId, resource, [namespace], signal, helper);
+      for (const row of batch) rows.push(row);
+    }
+    return rows;
   }
   const args = ["get", resource];
   if (!CLUSTER_SCOPED.has(resource)) {
@@ -68,9 +77,11 @@ async function loadSource(
   // other - the time it takes to switch panels - the second reader gets the
   // answer the first one already paid for.
   const items = await loadAggregateSource(clusterId, resource === "events" ? "events:warning" : resource, CLUSTER_SCOPED.has(resource) ? "_cluster" : namespaces[0], async () => {
+    if (helper) return helper.panelObjects("overview", clusterId, resource, namespaces[0], signal);
     const data = await runner.runJson(clusterCommand(configStore, clusterId, args, 45, 64 * 1024 * 1024), signal);
     return data && typeof data === "object" && Array.isArray((data as Record<string, unknown>).items) ? (data as { items: unknown[] }).items : [];
   });
+  signal?.throwIfAborted();
   const rows = normalizeResourceItems(resource, items);
   if (nodeMetrics) {
     const [snapshot] = await Promise.all([nodeMetrics, applyNodeDiskMetrics(configStore, runner, clusterId, rows)]);
@@ -94,14 +105,16 @@ async function collectSources<T, R>(sources: readonly T[], load: (source: T) => 
   return results;
 }
 
-export async function buildOverviewResponse(configStore: ConfigStore, runner: KubectlRunner, clusterId: string, namespaces: string[], signal?: AbortSignal) {
+export async function buildOverviewResponse(configStore: ConfigStore, runner: KubectlRunner, clusterId: string, namespaces: string[], signal?: AbortSignal, helper?: ClusterHelper) {
   const config = configStore.load();
   configStore.getCluster(clusterId, config);
+  if (!config.settings.directApi) helper = undefined;
+  signal = panelSignal(helper, clusterId, signal);
   const excluded = new Set(namespaceExclusions(namespaces));
   const sourceNamespaces = excluded.size ? ["all"] : namespaces;
   const results = await collectSources(SOURCES, async (resource) => {
     try {
-      const rows = await loadSource(configStore, runner, clusterId, resource, sourceNamespaces, signal);
+      const rows = await loadSource(configStore, runner, clusterId, resource, sourceNamespaces, signal, helper);
       return { resource, rows: excluded.size && !CLUSTER_SCOPED.has(resource) ? rows.filter((row) => !excluded.has(String(row.namespace ?? ""))) : rows, error: null };
     } catch (error) {
       if (!(error instanceof KubectlError)) throw error;
@@ -118,7 +131,15 @@ export async function buildOverviewResponse(configStore: ConfigStore, runner: Ku
   return buildOverviewSnapshot(clusterId, namespaces, sources, errors, threshold);
 }
 
-export function handleOverviewRequest(request: IncomingMessage, response: ServerResponse, pathname: string, configStore: ConfigStore, runner: KubectlRunner, log: (message: string) => void): boolean {
+export function handleOverviewRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  pathname: string,
+  configStore: ConfigStore,
+  runner: KubectlRunner,
+  log: (message: string) => void,
+  helper?: ClusterHelper,
+): boolean {
   try {
     const clusterId = match(request.method, pathname);
     if (!clusterId) return false;
@@ -126,7 +147,7 @@ export function handleOverviewRequest(request: IncomingMessage, response: Server
     // Nine cluster-wide lists per refresh - the heaviest recurring request the
     // app makes, and the one worth stopping the moment nobody is reading it.
     const signal = requestAbortSignal(request, response);
-    void buildOverviewResponse(configStore, runner, clusterId, namespaces, signal)
+    void buildOverviewResponse(configStore, runner, clusterId, namespaces, signal, helper)
       .then((body) => writeJson(response, body))
       .catch((error) => {
         if (isRequestCancelled(error, signal)) return;

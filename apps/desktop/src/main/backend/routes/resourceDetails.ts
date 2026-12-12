@@ -1,7 +1,10 @@
+import type { ClusterHelper } from "../clusterClient/helper";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { type ConfigStore } from "../config/configStore";
 import { clusterCommand } from "../kubectl/clusterCommand";
+import type { KubectlCommand } from "../kubectl/command";
 import type { KubectlRunner } from "../kubectl/runner";
+import { requestAbortSignal } from "../requestCancellation";
 import { loadNodeDiskMetrics } from "../resources/metrics";
 import { normalizeServiceEndpoints } from "../resources/serviceEndpoints";
 import type { UsageHistorySampler } from "../resources/usageHistorySampler";
@@ -59,6 +62,21 @@ export function matchResourceDetailsPath(pathname: string): ResourceDetailsTarge
   };
 }
 
+function podLogOptions(requestUrl: string) {
+  const url = new URL(requestUrl, "http://127.0.0.1");
+  const allLogs = parseBooleanQuery(url.searchParams.get("all"), "all");
+  const follow = parseBooleanQuery(url.searchParams.get("follow"), "follow");
+  const previous = parseBooleanQuery(url.searchParams.get("previous"), "previous");
+  const timestamps = parseBooleanQuery(url.searchParams.get("timestamps"), "timestamps");
+
+  if (follow) {
+    throw new RequestValidationError(400, "FOLLOW_LOGS_REQUIRES_STREAM", "HTTP logs endpoint is bounded; KubeDeck uses bounded polling for follow mode");
+  }
+
+  const container = url.searchParams.get("container");
+  return { tail: allLogs ? -1 : normalizeTailLines(url.searchParams.get("tail")), container: container ? validateIdentifier(container, "container", 253) : "", previous, timestamps };
+}
+
 export function buildResourceDetailsInvocation(target: ResourceDetailsTarget, requestUrl: string): ResourceDetailsInvocation {
   if (target.operation === "usage-history") {
     // Usage history is served from what KubeDeck already sampled, so this
@@ -94,33 +112,23 @@ export function buildResourceDetailsInvocation(target: ResourceDetailsTarget, re
   }
 
   if (target.operation === "logs") {
-    const url = new URL(requestUrl, "http://127.0.0.1");
-    const allLogs = parseBooleanQuery(url.searchParams.get("all"), "all");
-    const follow = parseBooleanQuery(url.searchParams.get("follow"), "follow");
-    const previous = parseBooleanQuery(url.searchParams.get("previous"), "previous");
-    const timestamps = parseBooleanQuery(url.searchParams.get("timestamps"), "timestamps");
-
-    if (follow) {
-      throw new RequestValidationError(400, "FOLLOW_LOGS_REQUIRES_STREAM", "HTTP logs endpoint is bounded; KubeDeck uses bounded polling for follow mode");
-    }
-
+    const { tail, container, previous, timestamps } = podLogOptions(requestUrl);
     const args = ["--request-timeout=20s", "logs", target.name, "-n", target.namespace];
     let timeoutSeconds: number;
     let maxOutputBytes: number;
 
-    if (allLogs) {
+    if (tail === -1) {
       args.push("--tail=-1");
       timeoutSeconds = 60;
       maxOutputBytes = LOGS_FULL_MAX_OUTPUT_BYTES;
     } else {
-      args.push(`--tail=${normalizeTailLines(url.searchParams.get("tail"))}`);
+      args.push(`--tail=${tail}`);
       timeoutSeconds = 35;
       maxOutputBytes = LOGS_MAX_OUTPUT_BYTES;
     }
 
-    const container = url.searchParams.get("container");
     if (container) {
-      args.push("-c", validateIdentifier(container, "container", 253));
+      args.push("-c", container);
     }
     if (previous) args.push("--previous");
     if (timestamps) args.push("--timestamps");
@@ -145,6 +153,7 @@ export function buildResourceDetailsInvocation(target: ResourceDetailsTarget, re
 }
 
 function writePlainText(response: ServerResponse, body: string): void {
+  if (response.destroyed || response.writableEnded) return;
   response.statusCode = 200;
   response.setHeader("Content-Type", "text/plain; charset=utf-8");
   response.setHeader("Content-Length", Buffer.byteLength(body));
@@ -157,6 +166,10 @@ function writeJsonBody(response: ServerResponse, body: unknown): void {
   response.end(JSON.stringify(body));
 }
 
+type TextDetailReader = (operation: "yaml" | "describe", target: ResourceDetailsTarget, command: KubectlCommand, signal: AbortSignal) => Promise<string>;
+
+type EndpointSliceReader = (target: ResourceDetailsTarget, signal: AbortSignal) => Promise<Record<string, unknown>>;
+
 async function executeResourceDetails(
   request: IncomingMessage,
   response: ServerResponse,
@@ -164,6 +177,10 @@ async function executeResourceDetails(
   configStore: ConfigStore,
   runner: KubectlRunner,
   usageHistory: UsageHistorySampler,
+  signal: AbortSignal,
+  readEndpoints?: EndpointSliceReader,
+  readText?: TextDetailReader,
+  logHelper?: ClusterHelper,
 ): Promise<void> {
   if (target.operation === "usage-history") {
     if (!POD_RESOURCES.has(target.resource)) {
@@ -180,14 +197,27 @@ async function executeResourceDetails(
     writeJsonBody(response, await loadNodeDiskMetrics(configStore, runner, target.clusterId, target.name));
     return;
   }
+  if (target.operation === "logs" && logHelper && configStore.load().settings.directApi) {
+    const options = podLogOptions(request.url ?? "/");
+    configStore.getCluster(target.clusterId);
+    const text = await logHelper.getPodLogs(target, options, signal);
+    signal.throwIfAborted();
+    writePlainText(response, text);
+    return;
+  }
   const invocation = buildResourceDetailsInvocation(target, request.url ?? "/");
   if (target.operation === "endpoints") {
-    const payload = await runner.runJson(clusterCommand(configStore, target.clusterId, invocation.args, invocation.timeoutSeconds, invocation.maxOutputBytes));
+    if (readEndpoints) configStore.getCluster(target.clusterId);
+    const payload = readEndpoints
+      ? await readEndpoints(target, signal)
+      : await runner.runJson(clusterCommand(configStore, target.clusterId, invocation.args, invocation.timeoutSeconds, invocation.maxOutputBytes), signal);
     writeJsonBody(response, normalizeServiceEndpoints(payload));
     return;
   }
-  const result = await runner.run(clusterCommand(configStore, target.clusterId, invocation.args, invocation.timeoutSeconds, invocation.maxOutputBytes));
-  writePlainText(response, result.stdout);
+  const command = clusterCommand(configStore, target.clusterId, invocation.args, invocation.timeoutSeconds, invocation.maxOutputBytes);
+  const stdout = readText && (target.operation === "yaml" || target.operation === "describe") ? await readText(target.operation, target, command, signal) : (await runner.run(command, signal)).stdout;
+  signal.throwIfAborted();
+  writePlainText(response, stdout);
 }
 
 export function handleResourceDetailsRequest(
@@ -198,6 +228,9 @@ export function handleResourceDetailsRequest(
   runner: KubectlRunner,
   usageHistory: UsageHistorySampler,
   log: (message: string) => void,
+  readEndpoints?: EndpointSliceReader,
+  readText?: TextDetailReader,
+  logHelper?: ClusterHelper,
 ): boolean {
   if (request.method !== "GET") return false;
 
@@ -211,8 +244,9 @@ export function handleResourceDetailsRequest(
 
   if (!target) return false;
 
-  void executeResourceDetails(request, response, target, configStore, runner, usageHistory).catch((error) =>
-    writeRouteError(response, error, log, { label: "resource details", fallbackCode: "RESOURCE_DETAILS_FAILED", fallbackMessage: "Unable to load resource details" }),
-  );
+  const signal = requestAbortSignal(request, response);
+  void executeResourceDetails(request, response, target, configStore, runner, usageHistory, signal, readEndpoints, readText, logHelper).catch((error) => {
+    if (!signal.aborted) writeRouteError(response, error, log, { label: "resource details", fallbackCode: "RESOURCE_DETAILS_FAILED", fallbackMessage: "Unable to load resource details" });
+  });
   return true;
 }
