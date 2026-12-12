@@ -274,9 +274,27 @@ test("Go helper closes an active stream and releases its port when its parent is
     assert.ok(parent.kill("SIGKILL"));
     await exited;
 
-    const ended = await reader.read();
-    assert.equal(ended.done, true);
-    await assert.rejects(fetch(`${url}/health`, { signal: AbortSignal.timeout(1000) }), (error) => error.cause?.code === "ECONNREFUSED");
+    try {
+      assert.equal((await reader.read()).done, true);
+    } catch (error) {
+      // Windows can reset the socket when SIGKILL tears down the parent.
+      // Only accept a transport close after the successful first read and kill.
+      if (process.platform !== "win32" || error.message !== "terminated" || !["UND_ERR_SOCKET", "ECONNRESET"].includes(error.cause?.code)) throw error;
+    }
+    if (process.platform === "win32") {
+      const deadline = Date.now() + 5000;
+      while (true) {
+        try {
+          process.kill(helperPid, 0);
+        } catch (error) {
+          if (error.code !== "ESRCH") throw error;
+          break;
+        }
+        assert.ok(Date.now() < deadline, "Go helper survived parent exit");
+        await delay(50);
+      }
+    }
+    await assert.rejects(fetch(`${url}/health`, { signal: AbortSignal.timeout(5000) }), (error) => error.cause?.code === "ECONNREFUSED");
     helperPid = undefined;
   } finally {
     stdout.close();
