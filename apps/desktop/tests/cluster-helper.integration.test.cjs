@@ -1081,7 +1081,7 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
       apiVersion: "v1",
       groups: [{ name: "example.com", versions: [{ groupVersion: "example.com/v1", version: "v1" }], preferredVersion: { groupVersion: "example.com/v1", version: "v1" } }],
     },
-    "/api/v1": { kind: "APIResourceList", apiVersion: "v1", groupVersion: "v1", resources: [{ name: "pods", kind: "Pod", namespaced: true, verbs: ["get", "list"] }] },
+    "/api/v1": { kind: "APIResourceList", apiVersion: "v1", groupVersion: "v1", resources: [{ name: "pods", kind: "Pod", namespaced: true, verbs: ["get", "list", "watch"] }] },
     "/apis/example.com/v1": {
       kind: "APIResourceList",
       apiVersion: "v1",
@@ -1092,6 +1092,8 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
 
   const calls = [];
   let hold;
+  let watchReady = Promise.withResolvers();
+  let denyPods = false;
   let denyDiscovery = false;
   const pod = { kind: "Pod", apiVersion: "v1", metadata: { name: "widget", namespace: "shop", uid: "p", ownerReferences: [{ kind: "ReplicaSet", name: "rs" }] } };
   const api = createServer((req, res) => {
@@ -1101,6 +1103,15 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
     calls.push(url);
     res.setHeader("Content-Type", "application/json");
     const send = (value) => res.end(JSON.stringify(value));
+    if (route === "/api/v1/pods" && url.searchParams.get("watch") === "true") {
+      res.flushHeaders();
+      watchReady.resolve(res);
+      return;
+    }
+    if (denyPods && route === "/api/v1/pods") {
+      res.statusCode = 403;
+      return send({ kind: "Status", apiVersion: "v1", status: "Failure", code: 403, reason: "Forbidden" });
+    }
     if (hold && !route.endsWith("/pods/widget")) {
       const closed = Promise.withResolvers();
       res.once("close", closed.resolve);
@@ -1119,7 +1130,7 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
     if (kind === "pods") items = route.includes("/first/") ? Array.from({ length: 12 }, (_, i) => ({ metadata: { name: "widget-" + i, namespace: "first", uid: String(i) } })) : [pod];
     if (kind === "widgets") items = [{ kind: "Widget", apiVersion: "example.com/v1", metadata: { name: "widget-test", uid: "cr" } }];
     if (kind === "replicasets") items = [{ metadata: { name: "rs", namespace: "shop", ownerReferences: [{ kind: "Deployment", name: "web" }] } }];
-    return send({ kind: "List", apiVersion: "v1", items });
+    return send({ kind: kind === "pods" ? "PodList" : "List", apiVersion: "v1", metadata: { resourceVersion: "10" }, items });
   });
   api.listen(0, "127.0.0.1");
   await once(api, "listening");
@@ -1212,6 +1223,55 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
       await Promise.all(hold.closed);
       assert.ok(hold.closed.length <= (route === routes[1] ? 5 : 3));
       hold = null;
+    }
+    clearAggregateSourceCache(main.id);
+    const read = async (route) => {
+      const response = await fetch(base + route, { headers, signal: AbortSignal.timeout(6000) });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const table = await read("/resources/pods?namespace=all");
+    assert.equal(table.rawCount, 1);
+    const stream = await watchReady.promise;
+    const ws = new WebSocket(base.replace("http:", "ws:") + "/resources/pods/watch-events?namespace=all&token=test", { origin: "http://127.0.0.1:5173" });
+    try {
+      await once(ws, "open", { signal: AbortSignal.timeout(6000) });
+      calls.length = 0;
+      const [fromWatch, issues] = await Promise.all([read(routes[0]), read(routes[1])]);
+      assert.deepEqual(fromWatch.summary, overview.summary);
+      assert.deepEqual(issues.items, problems.items);
+      assert.equal((await read("/overview?namespace=shop")).summary.podsTotal, 1);
+      assert.equal((await read("/overview?namespace=other")).summary.podsTotal, 0);
+      const podTable = "/resources/pods?namespace=all&forceRefresh=1";
+      assert.equal((await read(podTable)).rawCount, 1);
+      const event = once(ws, "message", { signal: AbortSignal.timeout(6000) });
+      stream.write(JSON.stringify({ type: "DELETED", object: { ...pod, metadata: { ...pod.metadata, resourceVersion: "11" } } }) + "\n");
+      await event;
+      assert.equal((await read(podTable)).rawCount, 0);
+      assert.equal((await read(routes[1])).summary.sources.pods, 0);
+      assert.equal((await read(routes[0])).summary.podsTotal, 0);
+      assert.ok(!calls.some((u) => u.pathname.startsWith("/api/v1/") && u.pathname.endsWith("/pods")), "panels must not repeat the Pod LIST");
+      watchReady = Promise.withResolvers();
+      const resync = once(ws, "message", { signal: AbortSignal.timeout(6000) });
+      pod.metadata.uid = "replacement";
+      stream.end(JSON.stringify({ type: "ERROR", object: { kind: "Status", apiVersion: "v1", status: "Failure", reason: "Expired", code: 410 } }) + "\n");
+      await resync;
+      const resumed = await watchReady.promise;
+      assert.deepEqual(
+        (await read(podTable)).items.map((row) => row.name),
+        ["widget"],
+      );
+      assert.equal((await read(routes[0])).summary.podsTotal, 1);
+      denyPods = true;
+      const ended = once(ws, "message", { signal: AbortSignal.timeout(6000) });
+      resumed.write(JSON.stringify({ type: "ERROR", object: { kind: "Status", apiVersion: "v1", status: "Failure", reason: "Forbidden", code: 403 } }) + "\n");
+      assert.equal(JSON.parse(String((await ended)[0])).type, "watch.ended");
+      const denied = await read(routes[1]);
+      assert.ok(denied.errors.some((error) => error.resource === "pods" && error.code === "FORBIDDEN"));
+      assert.equal(denied.summary.sources.pods, 0);
+    } finally {
+      ws.terminate();
+      denyPods = false;
     }
     assert.equal((await fetch(base + "/disconnect", { headers, method: "POST" })).status, 200);
     denyDiscovery = true;
@@ -1714,4 +1774,170 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
   } finally {
     await gateway.close();
   }
+});
+
+test("Pod deltas require the same base and preserve full snapshot ordering and replacement owners", () => {
+  const { mergeWatchSnapshot } = require("../dist/main/backend/clusterClient/watchSnapshot");
+  const pod = (name, uid) => ({ metadata: { namespace: "shop", name, uid, ownerReferences: [{ kind: "ReplicaSet", name: uid }] } });
+  const list = { kind: "PodList", apiVersion: "v1", revision: "1", items: [pod("b", "old"), pod("c", "gone")] };
+  const { base } = mergeWatchSnapshot(list);
+  const change = { ...list, revision: "5", baseRevision: "1", items: [pod("b", "new"), pod("a", "first")], removed: ["shop/c"] };
+  assert.deepEqual(mergeWatchSnapshot(change, base).snapshot, mergeWatchSnapshot({ ...list, items: [pod("a", "first"), pod("b", "new")] }).snapshot);
+  assert.equal(mergeWatchSnapshot({ ...change, baseRevision: "2" }, base), null);
+  assert.equal(mergeWatchSnapshot({ ...change, removed: ["shop/b"] }, base), null);
+  assert.equal(base.objects.get("shop/b").metadata.uid, "old");
+  assert.ok(base.objects.has("shop/c"));
+});
+
+test("Deployment, Service and Node deltas match complete tables and isolate a stalled cluster", { timeout: 120000 }, async (t) => {
+  const { executable, temp } = await buildHelper(t);
+  const { applyTableParts } = require("../dist/shared/tableRows");
+  const { ClusterHelper } = require("../dist/main/backend/clusterClient/helper");
+  const frames = [];
+  const readItems = ClusterHelper.prototype.readItems;
+  t.mock.method(ClusterHelper.prototype, "readItems", async function (...args) {
+    const data = await readItems.apply(this, args);
+    if (data.revision) frames.push(data);
+    return data;
+  });
+  const definitions = [
+    { resource: "deployments", kind: "Deployment", version: "apps/v1", path: "/apis/apps/v1/deployments", field: "ready", expected: "2/2" },
+    { resource: "services", kind: "Service", version: "v1", path: "/api/v1/services", field: "clusterIp", expected: "10.0.0.5" },
+    { resource: "nodes", kind: "Node", version: "v1", path: "/api/v1/nodes", field: "status", expected: "Ready" },
+  ];
+  const discovery = (version) => ({
+    kind: "APIResourceList",
+    apiVersion: "v1",
+    groupVersion: version,
+    resources: definitions.filter((d) => d.version === version).map((d) => ({ kind: d.kind, name: d.resource, namespaced: d.resource !== "nodes", verbs: ["get", "list", "watch"] })),
+  });
+  const apps = { groupVersion: "apps/v1", version: "v1" };
+  const fixtures = {
+    "/api": { kind: "APIVersions", apiVersion: "v1", versions: ["v1"] },
+    "/apis": { kind: "APIGroupList", apiVersion: "v1", groups: [{ name: "apps", versions: [apps], preferredVersion: apps }] },
+    "/apis/apps/v1": discovery("apps/v1"),
+    "/api/v1": discovery("v1"),
+    "/api/v1/namespaces": { apiVersion: "v1", kind: "NamespaceList", items: [] },
+    "/apis/metrics.k8s.io/v1beta1/nodes": { apiVersion: "metrics.k8s.io/v1beta1", kind: "NodeMetricsList", items: [{ metadata: { name: "obj-00" }, usage: { cpu: "1", memory: "1Gi" } }] },
+  };
+  const streams = new Map(),
+    lists = new Map();
+  const make = (d, i, changed = false) => ({
+    kind: d.kind,
+    apiVersion: d.version,
+    metadata: { uid: d.resource + i, name: "obj-" + String(i).padStart(2, "0"), ...(d.resource === "nodes" ? {} : { namespace: "shop" }), resourceVersion: changed ? "2" : "1" },
+    spec: d.resource === "deployments" ? { replicas: 2 } : d.resource === "services" ? { type: "ClusterIP", clusterIP: changed ? "10.0.0.5" : "10.0.0.4" } : {},
+    status:
+      d.resource === "deployments"
+        ? { readyReplicas: changed ? 2 : 1 }
+        : d.resource === "nodes"
+          ? { allocatable: { cpu: "2", memory: "2Gi" }, conditions: [{ type: "Ready", status: changed ? "True" : "False" }] }
+          : {},
+  });
+  const held = Promise.withResolvers();
+  const api = createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    const route = url.pathname.replace(/^\/slow/, "");
+    res.setHeader("Content-Type", "application/json");
+    if (fixtures[route]) return res.end(JSON.stringify(fixtures[route]));
+    const d = definitions.find((d) => d.path === route);
+    if (!d) return res.writeHead(404).end();
+    if (url.pathname.startsWith("/slow/")) {
+      held.resolve({ closed: once(res, "close") });
+      return;
+    }
+    if (url.searchParams.get("watch") === "true") {
+      res.flushHeaders();
+      streams.get(d.resource).resolve(res);
+      return;
+    }
+    lists.set(d.resource, (lists.get(d.resource) ?? 0) + 1);
+    res.end(JSON.stringify({ kind: d.kind + "List", apiVersion: d.version, metadata: { resourceVersion: "1" }, items: Array.from({ length: 30 }, (_, i) => make(d, i)) }));
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  t.after(() => {
+    api.closeAllConnections();
+    api.close();
+  });
+  const appDataRoot = path.join(temp, "tables");
+  const store = new ConfigStore(appDataRoot);
+  async function profile(name, suffix) {
+    const file = path.join(temp, name + ".json");
+    await fs.writeFile(
+      file,
+      JSON.stringify({
+        kind: "Config",
+        apiVersion: "v1",
+        "current-context": "local",
+        contexts: [{ name: "local", context: { cluster: "local" } }],
+        clusters: [{ name: "local", cluster: { server: "http://127.0.0.1:" + api.address().port + suffix } }],
+      }),
+    );
+    return store.importCluster(file, name);
+  }
+  const fast = await profile("fast", ""),
+    slow = await profile("slow", "/slow");
+  const gateway = await startGateway({ appDataRoot, appVersion: "test", sessionToken: "test", log() {}, clusterHelperPath: executable, ...runtimeOptions("go") });
+  t.after(() => gateway.close());
+  const base = (id) => gateway.baseUrl + "/clusters/" + id;
+  const call = (cluster, route, method = "GET") => fetch(base(cluster.id) + route, { method, headers: { "X-KubeDeck-Token": "test" }, signal: AbortSignal.timeout(15000) });
+  for (const cluster of [slow, fast]) assert.equal((await call(cluster, "/open", "POST")).status, 200);
+  let settled = false;
+  const blocked = call(slow, "/resources/deployments?namespace=all").then(
+    (res) => {
+      settled = true;
+      return res.status;
+    },
+    () => 0,
+  );
+  const { closed } = await held.promise;
+  for (const d of definitions) {
+    const namespace = d.resource === "nodes" ? "_cluster" : "all";
+    const route = "/resources/" + d.resource;
+    const table = route + "?namespace=" + namespace + "&forceRefresh=1";
+    const socket = new WebSocket(base(fast.id).replace("http:", "ws:") + route + "/watch-events?namespace=" + namespace + "&token=test", { origin: "http://127.0.0.1:5173" });
+    try {
+      await once(socket, "open", { signal: AbortSignal.timeout(5000) });
+      streams.set(d.resource, Promise.withResolvers());
+      const full = await (await call(fast, table + "&tableRows=1")).json();
+      assert.equal(full.items?.length, 30, JSON.stringify(full.detail));
+      assert.equal(frames.at(-1)?.items.length, 30);
+      const stream = await streams.get(d.resource).promise;
+      let current = full;
+      for (const type of ["MODIFIED", "DELETED"]) {
+        const event = once(socket, "message", { signal: AbortSignal.timeout(5000) });
+        stream.write(JSON.stringify({ type, object: make(d, 0, true) }) + "\n");
+        await event;
+        const delta = await (await call(fast, table + "&tableRows=1&since=" + current.revision)).json();
+        const frame = frames.at(-1);
+        assert.ok(frame.baseRevision);
+        assert.equal(frame.items.length, type === "MODIFIED" ? 1 : 0);
+        if (type === "DELETED") assert.deepEqual(frame.removed, [(d.resource === "nodes" ? "" : "shop") + "/obj-00"]);
+        const items = applyTableParts(current, delta);
+        assert.ok(items);
+        assert.equal(items.length, type === "MODIFIED" ? 30 : 29);
+        assert.equal(items.at(-1), current.items.at(-1));
+        if (type === "MODIFIED") {
+          assert.equal(items[0][d.field], d.expected);
+          if (d.resource === "nodes") assert.equal(items[0].cpuUsagePercentValue, 50);
+        }
+        const control = await (await call(fast, table)).json();
+        assert.deepEqual(items, control.items);
+        const sent = Buffer.byteLength(JSON.stringify(delta));
+        const fullBytes = Buffer.byteLength(JSON.stringify(control));
+        assert.ok(sent < fullBytes);
+        t.diagnostic(d.resource + " " + type + " bytes " + sent + " / " + fullBytes);
+        current = { scope: delta.scope, revision: delta.revision, items };
+      }
+      assert.equal(lists.get(d.resource), 1);
+    } finally {
+      socket.terminate();
+    }
+  }
+  assert.equal(settled, false);
+  assert.equal((await call(slow, "/disconnect", "POST")).status, 200);
+  await closed;
+  assert.equal(await Promise.race([blocked, delay(3000, 0, { ref: false })]), 409);
+  assert.equal((await call(fast, "/disconnect", "POST")).status, 200);
 });

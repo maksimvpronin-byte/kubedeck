@@ -1,7 +1,6 @@
 import type { ClusterHelper } from "../clusterClient/helper";
-import { panelSignal } from "../clusterClient/panels";
+import { aggregateItems, panelSignal } from "../clusterClient/panels";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { loadAggregateSource } from "../cache/aggregateSourceCache";
 import { type ConfigStore } from "../config/configStore";
 import { writeJson } from "../http";
 import { clusterCommand } from "../kubectl/clusterCommand";
@@ -68,18 +67,11 @@ async function loadProblemSource(
   signal?: AbortSignal,
   helper?: ClusterHelper,
 ): Promise<Array<Record<string, unknown>>> {
-  const items = await loadAggregateSource(clusterId, sourceCacheKind(source), source.namespace, async () => {
-    if (helper) return helper.panelObjects("problems", clusterId, source.resource, source.namespace, signal);
-    const data = await runner.runJson(clusterCommand(configStore, clusterId, resourceArgs(source), RESOURCE_TIMEOUT_SECONDS, RESOURCE_MAX_OUTPUT_BYTES), signal);
+  const items = await aggregateItems(runner, helper, "problems", clusterId, source.resource, source.namespace, signal, async (shared) => {
+    const data = await runner.runJson(clusterCommand(configStore, clusterId, resourceArgs(source), RESOURCE_TIMEOUT_SECONDS, RESOURCE_MAX_OUTPUT_BYTES), shared);
     return asItems(data);
   });
   return normalizeResourceItems(source.resource, items);
-}
-
-// The event list is filtered to warnings, so it must not share a cache entry
-// with an unfiltered list of the same kind.
-function sourceCacheKind(source: ProblemSourceDefinition): string {
-  return source.resource === "events" ? "events:warning" : source.resource;
 }
 
 export async function buildProblemsResponse(

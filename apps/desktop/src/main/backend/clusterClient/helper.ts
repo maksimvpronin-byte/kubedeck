@@ -1,3 +1,5 @@
+import { retainRevision } from "../cache/revisionBudget";
+import { tableKind } from "../../../shared/tableRows";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -14,6 +16,8 @@ import { boundedLogLines } from "../logs/boundedLogLines";
 import { tableProjection } from "../resources/normalizers";
 import type { InformerCallbacks, WatchInformer } from "../watch/apiInformer";
 import { isRecord, RequestValidationError } from "../validation";
+
+import { mergeWatchSnapshot, type WatchBase } from "./watchSnapshot";
 
 export type StreamProbeMode = "finite" | "before-first" | "idle" | "bulk";
 
@@ -99,6 +103,7 @@ function readHandshake(child: ChildProcessWithoutNullStreams): Promise<Handshake
 export class ClusterHelper {
   private readonly agent = new Agent({ keepAlive: true });
   private readonly shutdown = new AbortController();
+  private readonly watchBases = new Map<string, WatchBase>();
   private readonly clusters = new Map<string, ConnectedCluster>();
   private running: RunningHelper | null = null;
   private failed = false;
@@ -198,6 +203,13 @@ export class ClusterHelper {
     const query = new URLSearchParams({ watchId: id, resource, namespace, compact: String(tableProjection(resource) !== null) });
     const { response, signal } = await this.openClusterRequest(clusterId, "WatchObjects", "/watch", query, controller.signal, 60_000);
     let synced = true;
+    const bases = this.watchBases;
+    let epoch = 0;
+    function invalidate() {
+      synced = false;
+      bases.delete(id);
+      epoch++;
+    }
     const consume = async () => {
       let failure = "WATCH_STREAM_ENDED";
       try {
@@ -205,7 +217,7 @@ export class ClusterHelper {
           const notice: unknown = JSON.parse(line);
           if (!isRecord(notice)) throw new Error("Invalid watch notification");
           if (notice.type === "UNSYNCED") {
-            synced = false;
+            invalidate();
             callbacks.unsynced?.();
           } else if (notice.type === "RESYNC") {
             synced = true;
@@ -220,7 +232,7 @@ export class ClusterHelper {
       } catch {
         failure = "WATCH_STREAM_FAILED";
       } finally {
-        synced = false;
+        invalidate();
         response.destroy();
         if (!signal.aborted) callbacks.failed(new KubectlError(errorInfo(failure, "Go Kubernetes watch ended")));
       }
@@ -234,21 +246,40 @@ export class ClusterHelper {
       preview: "Go Kubernetes LIST/WATCH",
       size: 0,
       snapshot: () => null,
-      snapshotAsync: async (filter) => {
+      snapshotAsync: async (filter, caller) => {
         if (!synced || signal.aborted) return null;
         try {
+          const generation = epoch;
+          const incremental = Boolean(tableKind(resource)) && !filter;
+          const base = incremental ? bases.get(id) : undefined;
           const query = new URLSearchParams({ watchId: id, namespace: filter ?? "" });
-          const snapshot = await this.openClusterRequest(clusterId, "WatchObjects", "/watch-snapshot", query, signal, 10_000, [200, 204]);
-          if (snapshot.response.statusCode === 204) {
-            snapshot.response.resume();
-            return null;
+          if (base) query.set("since", base.revision);
+          const requestSignal = caller ? AbortSignal.any([signal, caller]) : signal;
+          for (;;) {
+            const snapshot = await this.openClusterRequest(clusterId, "WatchObjects", "/watch-snapshot", query, requestSignal, 10_000, [200, 204]);
+            if (snapshot.response.statusCode === 204) {
+              snapshot.response.resume();
+              return null;
+            }
+            const data = await this.readItems(snapshot.response, snapshot.signal, 64 * 1024 * 1024);
+            if (epoch !== generation || requestSignal.aborted) return null;
+            if (!incremental || (data.revision === undefined && data.baseRevision === undefined)) return data;
+            const merged = mergeWatchSnapshot(data, query.has("since") ? base : undefined, resource);
+            if (merged) {
+              if (bases.get(id) === base) retainRevision(bases, id, merged.base, (entry) => entry.objects.size);
+              return merged.snapshot;
+            }
+            if (!query.has("since")) return null;
+            query.delete("since");
           }
-          return await this.readItems(snapshot.response, snapshot.signal, 64 * 1024 * 1024);
         } catch {
           return null;
         }
       },
-      stop: () => controller.abort(),
+      stop: () => {
+        invalidate();
+        controller.abort();
+      },
     };
   }
 

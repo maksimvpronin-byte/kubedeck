@@ -1,3 +1,4 @@
+import { TableRows } from "./tableRows";
 import type { ResourceRow } from "../resources/normalizers";
 
 export const RESOURCE_LIST_CACHE_TTL_SECONDS = 15;
@@ -33,6 +34,11 @@ function cacheKey(clusterId: string, resource: string, namespace: string): strin
 }
 
 export class ResourceSnapshotCache {
+  private readonly tableRows = new TableRows();
+  encodeRows(clusterId: string, resource: string, namespace: string, since: string, result: ResourceListResponse) {
+    return this.tableRows.encode(clusterId, resource, namespace, since, result, this.now());
+  }
+
   private readonly entries = new Map<string, CacheEntry>();
   private readonly invalidations: Invalidation[] = [];
 
@@ -97,6 +103,7 @@ export class ResourceSnapshotCache {
 
   clearResource(clusterId: string, resource: string, namespace: string, reason = "watch.event"): number {
     const normalizedResource = resource.toLowerCase();
+    if (reason !== "watch.event") this.tableRows.clear(clusterId, normalizedResource, namespace);
     let cleared = 0;
     for (const [key, entry] of this.entries) {
       if (entry.clusterId !== clusterId || entry.resource !== normalizedResource) continue;
@@ -118,6 +125,7 @@ export class ResourceSnapshotCache {
   }
 
   clear(clusterId?: string, reason = "manual.clear"): number {
+    this.tableRows.clear(clusterId);
     let cleared = 0;
 
     for (const [key, entry] of this.entries) {
@@ -140,16 +148,17 @@ export class ResourceSnapshotCache {
     return cleared;
   }
 
+  sweepExpired() {
+    const now = this.now();
+    this.tableRows.sweep(now);
+    for (const [key, entry] of this.entries) if (entry.expiresAt <= now) this.entries.delete(key);
+  }
   status() {
+    this.sweepExpired();
     const now = this.now();
     const items = [];
 
-    for (const [key, entry] of this.entries) {
-      if (entry.expiresAt <= now) {
-        this.entries.delete(key);
-        continue;
-      }
-
+    for (const entry of this.entries.values()) {
       items.push({
         clusterId: entry.clusterId,
         resource: entry.resource,
@@ -166,6 +175,7 @@ export class ResourceSnapshotCache {
       enabled: true,
       mode: "node-resource-list",
       entries: items.length,
+      rowVersions: this.tableRows.size,
       items,
       resourcePollingEnabled: true,
       discoveryCacheEnabled: true,

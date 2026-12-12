@@ -1,62 +1,90 @@
-// Overview and Problems both answer by walking the cluster: nine and five
-// cluster-wide `kubectl get` calls, and five of the kinds are the same in both.
-// Switching between the two panels, or pressing Refresh twice, used to repeat
-// every one of those calls.
-//
-// This holds what kubectl answered for one list, briefly. The window is
-// deliberately far below the shortest auto-refresh interval (10s): the point is
-// to collapse readers that arrive within a moment of each other, never to make a
-// panel show data older than its own refresh promises.
+// Overview and Problems share raw lists, never normalized rows. Node usage
+// and disk metrics are applied separately to each panel's own rows.
 const AGGREGATE_SOURCE_TTL_MS = 5_000;
 
-interface CacheEntry {
+interface Source {
   clusterId: string;
+  resource: string;
+  namespace: string;
+  lifetime?: AbortSignal;
+  revision?: string;
+}
+
+interface Load {
+  controller: AbortController;
+  readers: number;
+  result: Promise<unknown[]>;
+}
+
+interface Entry {
+  source: Source;
   expiresAt: number;
-  items: unknown[];
+  items?: unknown[];
+  pending?: Load;
 }
 
-const entries = new Map<string, CacheEntry>();
-// Bumped by every clear, so a load that started before a mutation or a
-// kubeconfig change cannot store its now-stale answer after the clear.
-let generation = 0;
+const entries = new Map<string, Entry>();
 
-function cacheKey(clusterId: string, resource: string, namespace: string): string {
-  return `${clusterId}\u0000${namespace}\u0000${resource.toLowerCase()}`;
-}
-
-function sweep(now: number): void {
-  for (const [key, entry] of entries) {
-    if (entry.expiresAt <= now) entries.delete(key);
+// One reader can leave without cancelling another panel's request.
+async function join(entry: Entry, load: Load, signal?: AbortSignal) {
+  load.readers++;
+  let leave: (() => void) | undefined;
+  try {
+    if (!signal) return await load.result;
+    const cancelled = new Promise<never>((_, reject) => {
+      leave = () => reject(signal.reason);
+      signal.addEventListener("abort", leave, { once: true });
+    });
+    return await Promise.race([load.result, cancelled]);
+  } finally {
+    if (leave) signal?.removeEventListener("abort", leave);
+    if (--load.readers === 0 && entry.pending === load) load.controller.abort();
   }
 }
 
-// The items are handed out as they were parsed, so a caller must treat them as
-// read-only - both routes normalize into fresh rows and never write back into
-// the raw objects.
-export async function loadAggregateSource(clusterId: string, resource: string, namespace: string, load: () => Promise<unknown[]>, now: () => number = Date.now): Promise<unknown[]> {
-  const key = cacheKey(clusterId, resource, namespace);
+export async function loadAggregateSource(source: Source, read: (signal: AbortSignal) => Promise<unknown[]>, signal?: AbortSignal): Promise<unknown[]> {
+  signal?.throwIfAborted();
+  source.lifetime?.throwIfAborted();
+  const key = JSON.stringify([source.clusterId, source.resource, source.namespace]);
+  const now = Date.now();
   const entry = entries.get(key);
-  if (entry && entry.expiresAt > now()) return entry.items;
+  if (entry && entry.source.lifetime === source.lifetime && entry.source.revision === source.revision) {
+    if (entry.items && now < entry.expiresAt) return entry.items;
+    if (entry.pending && !entry.pending.controller.signal.aborted) return join(entry, entry.pending, signal);
+  }
 
-  // In-flight requests are deliberately NOT shared: each one carries the abort
-  // signal of the client that asked for it, and a joined reader would inherit
-  // the cancellation of a request that has nothing to do with it.
-  const startedIn = generation;
-  const items = await load();
-  if (startedIn !== generation) return items;
-  const timestamp = now();
-  sweep(timestamp);
-  entries.set(key, { clusterId, expiresAt: timestamp + AGGREGATE_SOURCE_TTL_MS, items });
-  return items;
+  sweepAggregateSources(now);
+  const next: Entry = { source, expiresAt: 0 };
+  const controller = new AbortController();
+  const shared = source.lifetime ? AbortSignal.any([controller.signal, source.lifetime]) : controller.signal;
+  const result = Promise.resolve()
+    .then(() => {
+      shared.throwIfAborted();
+      return read(shared);
+    })
+    .then((items) => {
+      shared.throwIfAborted();
+      next.items = items;
+      next.expiresAt = Date.now() + AGGREGATE_SOURCE_TTL_MS;
+      return items;
+    })
+    .finally(() => {
+      next.pending = undefined;
+      // A clear, a new connection or a later Watch revision may have replaced
+      // this entry while the read was outstanding. Never restore the old one.
+      if (!next.items && entries.get(key) === next) entries.delete(key);
+    });
+  next.pending = { controller, readers: 0, result };
+  entries.set(key, next);
+  return join(next, next.pending, signal);
 }
 
-export function clearAggregateSourceCache(clusterId?: string): void {
-  generation += 1;
-  if (!clusterId) {
-    entries.clear();
-    return;
+export function clearAggregateSourceCache(clusterId?: string, resource?: string): void {
+  for (const [key, { source }] of entries) {
+    if ((!clusterId || source.clusterId === clusterId) && (!resource || source.resource === resource)) entries.delete(key);
   }
-  for (const [key, entry] of entries) {
-    if (entry.clusterId === clusterId) entries.delete(key);
-  }
+}
+
+export function sweepAggregateSources(now = Date.now()) {
+  for (const [id, value] of entries) if (!value.pending && value.expiresAt <= now) entries.delete(id);
 }

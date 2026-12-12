@@ -30,6 +30,7 @@ export class KubectlRunner {
     private readonly direct: DirectApiTransport | null = null,
     private readonly goMetrics?: GoMetricsReader,
     readonly helper?: import("../clusterClient/helper").ClusterHelper,
+    readonly podSource?: import("../watch/watchManager").WatchManager["podSource"],
   ) {}
 
   // Cluster commands stay with the selected backend. Only local diagnostics

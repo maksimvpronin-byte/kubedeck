@@ -1,3 +1,5 @@
+import { loadAggregateSource } from "../cache/aggregateSourceCache";
+import type { KubectlRunner } from "../kubectl/runner";
 import { ApiResourcesWaitAbandoned } from "../resources/apiResourcesCache";
 import type { ApiResourceDefinition } from "../search/searchEngine";
 import type { ClusterHelper } from "./helper";
@@ -24,4 +26,28 @@ export async function panelDefinitions(helper: ClusterHelper, clusterId: string,
     if (deadline.aborted) throw new ApiResourcesWaitAbandoned("timeout");
     throw error;
   }
+}
+
+export function aggregateItems(
+  runner: KubectlRunner,
+  helper: ClusterHelper | undefined,
+  panel: "overview" | "problems",
+  clusterId: string,
+  resource: string,
+  namespace: string,
+  signal: AbortSignal | undefined,
+  cli: (signal: AbortSignal) => Promise<unknown[]>,
+) {
+  const watched = helper && resource === "pods" ? runner.podSource?.(clusterId, namespace) : undefined;
+  const source = { clusterId, resource: resource === "events" ? "events:warning" : resource, namespace, lifetime: helper?.clusterSignal(clusterId), revision: watched?.revision };
+  return loadAggregateSource(
+    source,
+    async (shared) => {
+      if (!helper) return cli(shared);
+      const items = watched ? await watched.read(shared) : null;
+      shared.throwIfAborted();
+      return items ?? helper.panelObjects(panel, clusterId, resource, namespace, shared);
+    },
+    signal,
+  );
 }

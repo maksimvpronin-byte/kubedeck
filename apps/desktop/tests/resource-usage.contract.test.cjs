@@ -203,6 +203,7 @@ test("a node list refresh keeps the disk reading on screen instead of blanking i
   assert.equal(carried[0].diskUsagePercent, 40);
   assert.equal(carried[0].diskUsage, "40Gi");
   assert.equal(carried[1].diskMetricsUnavailable, true);
+  assert.equal(carried[1], previous[1]);
   // A node that was not there before has nothing to carry and is the same object.
   assert.equal(carried[2], next[2]);
 

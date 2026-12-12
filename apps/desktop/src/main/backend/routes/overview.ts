@@ -1,8 +1,7 @@
 import type { ClusterHelper } from "../clusterClient/helper";
-import { panelSignal } from "../clusterClient/panels";
+import { aggregateItems, panelSignal } from "../clusterClient/panels";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { namespaceExclusions } from "../../../shared/namespaceScope";
-import { loadAggregateSource } from "../cache/aggregateSourceCache";
 import { ClusterNotFoundError, type ConfigStore } from "../config/configStore";
 import { writeError } from "../errors";
 import { writeJson } from "../http";
@@ -76,9 +75,8 @@ async function loadSource(
   // Problems asks for five of these same lists; within a few seconds of each
   // other - the time it takes to switch panels - the second reader gets the
   // answer the first one already paid for.
-  const items = await loadAggregateSource(clusterId, resource === "events" ? "events:warning" : resource, CLUSTER_SCOPED.has(resource) ? "_cluster" : namespaces[0], async () => {
-    if (helper) return helper.panelObjects("overview", clusterId, resource, namespaces[0], signal);
-    const data = await runner.runJson(clusterCommand(configStore, clusterId, args, 45, 64 * 1024 * 1024), signal);
+  const items = await aggregateItems(runner, helper, "overview", clusterId, resource, CLUSTER_SCOPED.has(resource) ? "_cluster" : namespaces[0], signal, async (shared) => {
+    const data = await runner.runJson(clusterCommand(configStore, clusterId, args, 45, 64 * 1024 * 1024), shared);
     return data && typeof data === "object" && Array.isArray((data as Record<string, unknown>).items) ? (data as { items: unknown[] }).items : [];
   });
   signal?.throwIfAborted();

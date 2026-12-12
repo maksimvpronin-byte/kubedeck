@@ -82,6 +82,10 @@ func (c *Client) listAllPages(ctx context.Context, gvr schema.GroupVersionResour
 }
 
 func listPages(ctx context.Context, resource dynamic.ResourceInterface, gvr schema.GroupVersionResource, definition metav1.APIResource, options metav1.ListOptions, limitBytes int) (*ObjectList, error) {
+	return listProjectedPages(ctx, resource, gvr, definition, options, limitBytes, nil)
+}
+
+func listProjectedPages(ctx context.Context, resource dynamic.ResourceInterface, gvr schema.GroupVersionResource, definition metav1.APIResource, options metav1.ListOptions, limitBytes int, project func(map[string]any)) (*ObjectList, error) {
 	result := &ObjectList{
 		Kind: definition.Kind + "List", APIVersion: gvr.GroupVersion().String(), Items: make([]json.RawMessage, 0),
 	}
@@ -108,6 +112,9 @@ func listPages(ctx context.Context, resource dynamic.ResourceInterface, gvr sche
 			}
 			if gvr.Group == "" && gvr.Resource == "secrets" {
 				item = secretListItem(item)
+			}
+			if project != nil {
+				project(item.Object)
 			}
 			data, err := json.Marshal(item.Object)
 			if err != nil {

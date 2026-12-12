@@ -164,3 +164,28 @@ test("a list from an earlier navigation cannot replace the table", async (t) => 
   assert.equal(nav.rowWrites.length, 1);
   assert.equal(nav.rowWrites[0].pods[0].name, "second");
 });
+
+test("the open Pod follows updates by UID and closes on same-name replacement", () => {
+  const original = pod("web");
+  let selected = { clusterId: "cluster-a", resource: "pods", row: original };
+  function Harness({ row }) {
+    useResourceNavigation({
+      activeCluster: { id: "cluster-a" },
+      selectedTarget: selected,
+      rows: { pods: [row] },
+      setSelectedTarget: (update) => {
+        selected = update(selected);
+      },
+    });
+    return null;
+  }
+  const current = { ...original, phase: "Running" };
+  const view = mount(React.createElement(Harness, { row: current }));
+  try {
+    assert.equal(selected.row, current);
+    view.update(React.createElement(Harness, { row: { ...current, uid: "another" } }));
+    assert.equal(selected, null);
+  } finally {
+    view.unmount();
+  }
+});

@@ -32,7 +32,7 @@ export interface WatchInformer {
   readonly synced: boolean;
   readonly size: number;
   snapshot(namespace?: string): Record<string, unknown> | null;
-  snapshotAsync?(namespace?: string): Promise<Record<string, unknown> | null>;
+  snapshotAsync?(namespace?: string, caller?: AbortSignal): Promise<Record<string, unknown> | null>;
   stop(): void;
 }
 

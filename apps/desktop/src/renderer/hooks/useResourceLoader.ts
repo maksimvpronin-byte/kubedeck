@@ -1,3 +1,4 @@
+import { tableKind, type TableBase } from "../../shared/tableRows";
 import { useCallback, useEffect, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import type { ApiClient } from "../api";
@@ -68,7 +69,7 @@ interface UseResourceLoaderOptions {
   setLoadFailure?: Dispatch<SetStateAction<ResourceLoadFailure | null>>;
 }
 
-type ResourceLoad = (clusterId?: string, nextResource?: string, nextNamespaces?: string | string[], silent?: boolean) => Promise<boolean>;
+type ResourceLoad = (clusterId?: string, nextResource?: string, nextNamespaces?: string | string[], silent?: boolean, full?: boolean) => Promise<boolean>;
 
 export function useResourceLoader({
   api,
@@ -85,11 +86,12 @@ export function useResourceLoader({
   setError,
   setLoadFailure,
 }: UseResourceLoaderOptions) {
+  const tableBasesRef = useRef<Array<TableBase<ResourceRow> | undefined>>([]);
   const abortRef = useRef<AbortController | null>(null);
   const requestSequenceRef = useRef(0);
   const loadedScopeRef = useRef(new Map<string, string>());
   const inFlightScopeRef = useRef<string | null>(null);
-  const pendingSilentRefreshRef = useRef(false);
+  const pendingSilentRefreshRef = useRef<"full" | "normal" | null>(null);
   const loadRef = useRef<ResourceLoad | null>(null);
   // The request that turned the loading flag on is the one that turns it off.
   // Clearing it by request sequence alone left it on for good whenever a
@@ -101,18 +103,22 @@ export function useResourceLoader({
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const load = useCallback<ResourceLoad>(
-    async (clusterId = activeCluster?.id, nextResource = resource, nextNamespaces: string | string[] = namespaces, silent = false) => {
+    async (clusterId = activeCluster?.id, nextResource = resource, nextNamespaces: string | string[] = namespaces, silent = false, full = false) => {
       if (!api || !clusterId || nextResource === "port-forwards") return false;
 
       const normalizedNamespaces = normalizeNamespaceSelection(nextNamespaces);
       const scopeKey = resourceScopeKey(clusterId, nextResource, normalizedNamespaces);
+
+      const incremental = Boolean(tableKind(nextResource));
+      if (full || !incremental || !silent || loadedScopeRef.current.get(nextResource) !== scopeKey) tableBasesRef.current = [];
 
       // A silent refresh must never abort a running load of the same scope.
       // Watch events on a busy cluster arrive faster than a wide `kubectl get -A`
       // finishes, so aborting here starved the load and left the table on the
       // rows of the previously selected namespace.
       if (silent && inFlightScopeRef.current === scopeKey) {
-        pendingSilentRefreshRef.current = true;
+        if (full) pendingSilentRefreshRef.current = "full";
+        else pendingSilentRefreshRef.current ??= "normal";
         return false;
       }
 
@@ -133,7 +139,7 @@ export function useResourceLoader({
       if (loadedScopeRef.current.get(nextResource) !== scopeKey) {
         loadedScopeRef.current.delete(nextResource);
         loadedAtRef.current.delete(nextResource);
-        pendingSilentRefreshRef.current = false;
+        pendingSilentRefreshRef.current = null;
         setRows((current) => (current[nextResource]?.length ? { ...current, [nextResource]: [] } : current));
         setLoadFailure?.((current) => (current?.resource === nextResource ? null : current));
         clearPendingActions();
@@ -150,10 +156,16 @@ export function useResourceLoader({
         setLoading(true);
       }
       try {
-        const responses = await loadNamespaceResourceBatches(api, clusterId, nextResource, normalizedNamespaces, controller.signal, { useCache: false, forceRefresh: true });
+        const responses = await loadNamespaceResourceBatches(api, clusterId, nextResource, normalizedNamespaces, controller.signal, {
+          useCache: false,
+          forceRefresh: true,
+          ...(incremental ? { tableBases: tableBasesRef.current } : {}),
+        });
         if (requestSequenceRef.current !== requestId) return false;
+        tableBasesRef.current = incremental ? responses.map((response) => response.tableBase) : [];
+        const items = responses.length === 1 ? responses[0].items : responses.flatMap((response) => response.items);
         setRows((current) => {
-          const items = responses.flatMap((response) => response.items);
+          if (incremental && current[nextResource]?.length === items.length && items.every((item, i) => item === current[nextResource][i])) return current;
           return { ...current, [nextResource]: nextResource === "nodes" ? carryNodeDisk(current.nodes, items) : items };
         });
         loadedScopeRef.current.set(nextResource, scopeKey);
@@ -164,6 +176,7 @@ export function useResourceLoader({
         return true;
       } catch (error) {
         if (requestSequenceRef.current !== requestId) return false;
+        tableBasesRef.current = [];
         if (isAbortError(error)) {
           if (timedOut) {
             const timeout: ErrorInfo = {
@@ -223,8 +236,9 @@ export function useResourceLoader({
           if (abortRef.current === controller) abortRef.current = null;
           if (inFlightScopeRef.current === scopeKey) inFlightScopeRef.current = null;
           if (pendingSilentRefreshRef.current) {
-            pendingSilentRefreshRef.current = false;
-            void loadRef.current?.(clusterId, nextResource, normalizedNamespaces, true);
+            const reloadFull = pendingSilentRefreshRef.current === "full";
+            pendingSilentRefreshRef.current = null;
+            void loadRef.current?.(clusterId, nextResource, normalizedNamespaces, true, reloadFull);
           }
         }
       }

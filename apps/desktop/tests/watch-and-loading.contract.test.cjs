@@ -44,9 +44,9 @@ function createResourceLoaderHarness() {
     "../utils/kubeResources": {
       normalizeNamespaceSelection: normalizeNamespaceSelectionForTest,
       resourceScopeKey: (clusterId, resource, namespaces) => `${clusterId} ${resource} ${normalizeNamespaceSelectionForTest(namespaces).join(",")}`,
-      loadNamespaceResourceBatches: (api, clusterId, resource, namespaces, signal) =>
+      loadNamespaceResourceBatches: (api, clusterId, resource, namespaces, signal, options) =>
         new Promise((resolve, reject) => {
-          batches.push({ clusterId, resource, namespaces: [...namespaces], signal, resolve, reject });
+          batches.push({ clusterId, resource, namespaces: [...namespaces], signal, options, resolve, reject });
         }),
     },
   });
@@ -482,4 +482,49 @@ test("a silent refresh steps aside for the walk already running", () => {
     const source = fs.readFileSync(path.join(rendererRoot, file), "utf8");
     assert.match(source, /shouldSkipSilentRefresh\(silent, requestRef\.current !== null\)/, file);
   }
+});
+
+test("late Pod changes cannot replace a different namespace or its revision", async () => {
+  const previousWindow = global.window;
+  global.window = { setTimeout: () => 0, clearTimeout: () => {} };
+  try {
+    const { load, batches, state } = createResourceLoaderHarness();
+    const result = (scope) => {
+      const items = [{ uid: scope }];
+      return [{ items, tableBase: { scope, revision: scope, items } }];
+    };
+    const first = load("cluster-a", "pods", "blue");
+    batches[0].resolve(result("blue"));
+    await first;
+    const old = load("cluster-a", "pods", "blue", true);
+    assert.equal(batches[1].options.tableBases[0].revision, "blue");
+    const fresh = load("cluster-a", "pods", "green", true);
+    assert.deepEqual(batches[2].options.tableBases, []);
+    batches[2].resolve(result("green"));
+    await fresh;
+    batches[1].resolve(result("blue"));
+    assert.equal(await old, false);
+    assert.equal(state.rows.pods[0].uid, "green");
+    const again = load("cluster-a", "pods", "green", true);
+    assert.equal(batches[3].options.tableBases[0].revision, "green");
+    batches[3].resolve(result("green"));
+    await again;
+  } finally {
+    global.window = previousWindow;
+  }
+});
+test("Pod API retries a mismatched delta once with a plain full request", async () => {
+  const { ApiClient } = loadTypeScript("api.ts");
+  const api = new ApiClient("", ""),
+    paths = [];
+  const scope = JSON.stringify(["cluster-a", "pods", "blue"]);
+  const items = [{ uid: "a" }];
+  api.request = async (path) => {
+    paths.push(path);
+    return paths.length === 1 ? { scope, revision: "2", kind: "TableRowsV1", baseRevision: "wrong", parts: [[0, 1]], rawCount: 1 } : { items, rawCount: 1 };
+  };
+  const result = await api.resources("cluster-a", "pods", "blue", undefined, { tableBase: { scope, revision: "1", items } });
+  assert.equal(result.items, items);
+  assert.match(paths[0], /since=1/);
+  assert.doesNotMatch(paths[1], /tableRows|since/);
 });

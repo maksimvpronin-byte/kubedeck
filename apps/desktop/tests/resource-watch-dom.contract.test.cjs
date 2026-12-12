@@ -183,6 +183,7 @@ test("socket recovery verifies the watch and reloads changes missed during the g
     assert.equal(h.healthy, true);
     h.advance(1000);
     assert.equal(h.refreshes.length, 1, "even an unchanged watch ID must reload after a socket gap");
+    assert.equal(h.refreshes[0][4], true);
     h.act(() => oldSocket.receive({ type: "watch.ended", watchId: "watch-1", status: "failed" }));
     assert.equal(h.healthy, true, "messages from the replaced socket are ignored");
   } finally {

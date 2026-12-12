@@ -1,3 +1,4 @@
+import type { TableBase } from "../../shared/tableRows";
 import { namespaceExclusions, namespaceRequestScope } from "../../shared/namespaceScope";
 import type { ApiClient } from "../api";
 import type { ResourceDefinition, ResourceRow } from "../types";
@@ -92,25 +93,27 @@ export async function loadNamespaceResourceBatches(
   resource: string,
   namespaces: string[],
   signal?: AbortSignal,
-  options: { useCache?: boolean; forceRefresh?: boolean } = {},
+  options: { useCache?: boolean; forceRefresh?: boolean; tableBases?: Array<TableBase<ResourceRow> | undefined> } = {},
 ) {
   const normalized = normalizeNamespaceSelection(namespaces);
   // KubeDeck 1.0.5 unavailable-cache hotfix:
   // main resource tables must be live. Silent auto-refresh must still hit
   // kubectl, otherwise a disconnected cluster keeps showing stale rows.
-  const liveOptions = { ...options, useCache: false, forceRefresh: true };
+  // Batches keep the normalized namespace order. ApiClient also checks
+  // each revision against its actual cluster and namespace before reuse.
+  const liveOptions = (index: number) => ({ useCache: false, forceRefresh: true, ...(options.tableBases ? { tableBase: options.tableBases[index] ?? null } : {}) });
   const excluded = new Set(namespaceExclusions(normalized));
   if (normalized.length <= 1 || excluded.size) {
-    const response = await api.resources(clusterId, resource, namespaceRequestScope(normalized), signal, liveOptions);
+    const response = await api.resources(clusterId, resource, namespaceRequestScope(normalized), signal, liveOptions(0));
     if (!excluded.size) return [response];
     const items = response.items.filter((row) => !excluded.has(String(row.namespace ?? "")));
     return [{ ...response, items, rawCount: items.length }];
   }
 
-  const responses: Array<{ items: ResourceRow[]; rawCount: number; cached?: boolean; cacheTtlSeconds?: number }> = [];
+  const responses: Array<{ items: ResourceRow[]; rawCount: number; tableBase?: TableBase<ResourceRow>; cached?: boolean; cacheTtlSeconds?: number }> = [];
   for (let index = 0; index < normalized.length; index += MAX_NAMESPACE_PARALLEL_REQUESTS) {
     const batch = normalized.slice(index, index + MAX_NAMESPACE_PARALLEL_REQUESTS);
-    responses.push(...(await Promise.all(batch.map((item) => api.resources(clusterId, resource, item, signal, liveOptions)))));
+    responses.push(...(await Promise.all(batch.map((item, offset) => api.resources(clusterId, resource, item, signal, liveOptions(index + offset))))));
   }
   return responses;
 }

@@ -1,3 +1,4 @@
+import { tableKind } from "../../shared/tableRows";
 import { useCallback, useEffect, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { namespaceExclusions, namespaceRequestScope } from "../../shared/namespaceScope";
@@ -113,6 +114,9 @@ export function useResourceNavigation(options: Options) {
     if (latest && latest !== selectedTarget.row) {
       setSelectedTarget((current) => {
         if (!current || current.clusterId !== selectedTarget.clusterId || current.resource !== selectedTarget.resource || !sameResourceIdentity(current.row, selectedTarget.row)) return current;
+        // A locator can have a synthetic ID until its first lookup completes.
+        // A selected resource with a real UID must never follow a reused name.
+        if (tableKind(current.resource) && current.row.uid && !current.row.uid.includes(":") && latest.uid && latest.uid !== current.row.uid) return null;
         return { ...current, row: latest };
       });
     }

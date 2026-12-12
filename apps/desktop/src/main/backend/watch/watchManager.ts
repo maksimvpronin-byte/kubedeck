@@ -7,6 +7,7 @@ import { buildKubectlCommand, type KubectlCommand } from "../kubectl/command";
 import { sanitizeKubectlText, truncateKubectlText } from "../kubectl/errors";
 import type { SpawnProcess } from "../kubectl/runner";
 import type { KubectlError } from "../kubectl/errors";
+import { clearAggregateSourceCache, sweepAggregateSources } from "../cache/aggregateSourceCache";
 import type { WatchInformer, InformerCallbacks } from "./apiInformer";
 import type { ResourceWatchEventHub } from "./eventHub";
 
@@ -292,8 +293,12 @@ export class WatchManager {
         cacheInvalidations: cleared,
       });
     };
+    const clearPodSources = () => {
+      if (key.resource === "pods") clearAggregateSourceCache(key.clusterId, "pods");
+    };
     const callbacks: InformerCallbacks = {
       unsynced: () => {
+        clearPodSources();
         this.cache.clearResource(key.clusterId, key.resource, key.namespace, "watch.unsynced");
       },
       changed: (change) => publishChange(change.namespace, change.name, change.eventType),
@@ -305,6 +310,7 @@ export class WatchManager {
       },
       failed: (error: KubectlError) => {
         if (session.status !== "running") return;
+        clearPodSources();
         this.cache.clearResource(key.clusterId, key.resource, key.namespace, "watch.failed");
         this.apiWatchFailedAt.set(normalizedKey(key), this.now());
         session.status = "failed";
@@ -340,6 +346,7 @@ export class WatchManager {
       informer.stop();
       throw new WatchStartError("WATCH_START_FAILED", "Cluster was disconnected while the watch was starting", "", informer.preview);
     }
+    clearPodSources();
     session.informer = informer;
     session.commandPreview = informer.preview;
     this.sessions.set(session.id, session);
@@ -370,6 +377,26 @@ export class WatchManager {
     if (!matched) return null;
     matched.session.lastWantedAt = this.now();
     return matched.session.informer?.snapshot(matched.filter) ?? null;
+  }
+
+  // Borrow only a synchronized, unfiltered Pod watch. Panel reads must
+  // neither create a watch nor keep an otherwise idle table watch alive.
+  podSource(clusterId: string, namespace: string) {
+    const matched = this.snapshotSession(clusterId, "pods", namespace);
+    const informer = matched?.session.informer;
+    if (!matched || !informer?.snapshotAsync) return undefined;
+    const { session, filter } = matched;
+    // cacheEvents is local to this session and advances on RESYNC as well
+    // as individual changes. A different revision bypasses the panel TTL.
+    return {
+      revision: session.id + "/" + session.cacheEvents,
+      read: async (signal: AbortSignal) => {
+        const data = await informer.snapshotAsync?.(filter, signal);
+        signal.throwIfAborted();
+        if (!data || data.apiVersion !== "v1" || data.kind !== "PodList" || !Array.isArray(data.items)) return null;
+        return this.snapshotSession(clusterId, "pods", namespace)?.session === session ? data.items : null;
+      },
+    };
   }
 
   private async listWatchSnapshot(clusterId: string, resource: string, namespace: string): Promise<Record<string, unknown> | null> {
@@ -420,7 +447,11 @@ export class WatchManager {
   }
 
   private sweepIdleWatches(): void {
+    this.cache.sweepExpired();
+    sweepAggregateSources();
+    this.sweepTerminalSessions();
     const now = this.now();
+    for (const [key, failedAt] of this.apiWatchFailedAt) if (now - failedAt >= API_WATCH_RETRY_AFTER_MS) this.apiWatchFailedAt.delete(key);
     for (const session of this.sessions.values()) {
       if (session.status !== "running") continue;
       if (this.eventHub.hasSubscriber(session.key)) {
@@ -661,6 +692,7 @@ export class WatchManager {
 
   async stopCluster(clusterId: string): Promise<number> {
     this.clusterGenerations.set(clusterId, this.clusterGeneration(clusterId) + 1);
+    for (const key of this.apiWatchFailedAt.keys()) if (key.startsWith(clusterId + "\u0000")) this.apiWatchFailedAt.delete(key);
     const sessions = [...this.sessions.values()].filter((session) => session.key.clusterId === clusterId && (session.status === "running" || session.status === "stopping"));
     await Promise.all(sessions.map((session) => this.stopSession(session, false)));
     return sessions.length;

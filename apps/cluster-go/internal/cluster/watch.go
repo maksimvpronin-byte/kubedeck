@@ -6,8 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,11 +31,12 @@ type ObjectWatch struct {
 	namespace  string
 	compact    bool
 
-	mu     sync.RWMutex
-	synced bool
-	rv     string
-	size   int
-	items  map[string]json.RawMessage
+	mu      sync.RWMutex
+	synced  bool
+	rv      string
+	size    int
+	journal changeJournal
+	items   map[string]json.RawMessage
 }
 
 func (c *Client) StartWatch(owner, ctx context.Context, resource, namespace string, compact bool) (*ObjectWatch, error) {
@@ -54,29 +53,6 @@ func (c *Client) StartWatch(owner, ctx context.Context, resource, namespace stri
 		return nil, err
 	}
 	return w, nil
-}
-
-func (w *ObjectWatch) Snapshot(namespace string) (*ObjectList, bool) {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	if !w.synced {
-		return nil, false
-	}
-	keys := make([]string, 0, len(w.items))
-	for key := range w.items {
-		if namespace == "" || strings.HasPrefix(key, namespace+"/") {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	items := make([]json.RawMessage, 0, len(keys))
-	for _, key := range keys {
-		items = append(items, w.items[key])
-	}
-	return &ObjectList{
-		Items: items, Kind: w.definition.Kind + "List",
-		APIVersion: w.gvr.GroupVersion().String(), Metadata: metav1.ListMeta{ResourceVersion: w.rv},
-	}, true
 }
 
 func (w *ObjectWatch) setUnsynced() {
@@ -111,6 +87,7 @@ func (w *ObjectWatch) relist(ctx context.Context) error {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.journal.reset()
 	w.items, w.rv, w.size, w.synced = items, list.Metadata.ResourceVersion, size, true
 	return nil
 }
@@ -179,20 +156,33 @@ func (w *ObjectWatch) apply(event watch.Event, emit func(WatchNotice) error) err
 			return nil
 		}
 		key := item.GetNamespace() + "/" + item.GetName()
-		w.size -= len(w.items[key])
+		prior := w.items[key]
 		if event.Type == watch.Deleted {
+			if w.supportsChanges() && len(prior) > 0 && item.GetUID() != "" {
+				var old struct{ Metadata struct{ UID string } }
+				if err := json.Unmarshal(prior, &old); err != nil {
+					return err
+				}
+				if old.Metadata.UID != "" && old.Metadata.UID != string(item.GetUID()) {
+					return nil
+				}
+			}
+			w.size -= len(prior)
 			delete(w.items, key)
+			w.recordChange(key)
 			return nil
 		}
 		_, data, err := w.project(*item)
 		if err != nil {
 			return err
 		}
-		w.size += len(data)
-		if w.size > maxListBytes {
+		size := w.size - len(prior) + len(data)
+		if size > maxListBytes {
 			return ErrListTooLarge
 		}
+		w.size = size
 		w.items[key] = data
+		w.recordChange(key)
 		return nil
 	}()
 	if err != nil || event.Type == watch.Bookmark {

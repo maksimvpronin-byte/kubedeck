@@ -179,3 +179,20 @@ test("an exclusion scope reads all namespaces once and filters every refresh", a
   assert.equal(resourceScopeKey("cluster-a", "pods", scope), resourceScopeKey("cluster-a", "pods", [...scope].reverse()));
   assert.notEqual(resourceScopeKey("cluster-a", "pods", scope), resourceScopeKey("cluster-a", "pods", ["all"]));
 });
+
+test("each Pod namespace in a batch receives only its own revision", async () => {
+  const { loadNamespaceResourceBatches } = loadTypeScript("utils/kubeResources.ts");
+  const namespaces = ["alpha", "beta", "gamma", "omega"];
+  const tableBases = namespaces.map((namespace) => ({ scope: namespace, revision: namespace, items: [] }));
+  const api = {
+    async resources(cluster, resource, namespace, signal, options) {
+      assert.equal(options.tableBase.scope, namespace);
+      return { items: [], rawCount: 0, tableBase: options.tableBase };
+    },
+  };
+  const results = await loadNamespaceResourceBatches(api, "one", "pods", namespaces, undefined, { tableBases });
+  assert.deepEqual(
+    results.map((result) => result.tableBase),
+    tableBases,
+  );
+});

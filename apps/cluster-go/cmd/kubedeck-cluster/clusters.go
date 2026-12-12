@@ -363,7 +363,7 @@ func (registry *clusterRegistry) watchSnapshot(w http.ResponseWriter, r *http.Re
 		http.Error(w, "Watch is gone", http.StatusGone)
 		return
 	}
-	data, synced := snapshot.Snapshot(query.Get("namespace"))
+	data, synced := snapshot.SnapshotSince(query.Get("namespace"), query.Get("since"))
 	if !synced {
 		w.WriteHeader(http.StatusNoContent)
 		return

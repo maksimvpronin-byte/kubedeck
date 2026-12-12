@@ -194,3 +194,77 @@ test("overview aggregates only the namespaces left in an exclusion scope", async
   const all = await buildOverviewResponse(configStore, runner, "cluster-1", ["all"]);
   assert.equal(all.summary.podsTotal, 3, "the shared source stays unfiltered");
 });
+
+test("Overview and Problems share a pending list but only the last reader can cancel it", async () => {
+  const { loadAggregateSource } = require("../dist/main/backend/cache/aggregateSourceCache");
+  const source = { clusterId: "shared", resource: "pods", namespace: "all" };
+  const first = new AbortController(),
+    second = new AbortController();
+  const gate = Promise.withResolvers();
+  let upstream;
+  const a = loadAggregateSource(
+    source,
+    (signal) => {
+      upstream = signal;
+      return gate.promise;
+    },
+    first.signal,
+  );
+  const b = loadAggregateSource(source, () => assert.fail("duplicate LIST"), second.signal);
+  await Promise.resolve();
+  first.abort();
+  await assert.rejects(a, { name: "AbortError" });
+  assert.equal(upstream.aborted, false);
+  gate.resolve(["live"]);
+  assert.deepEqual(await b, ["live"]);
+  clearAggregateSourceCache("shared");
+  const hanging = loadAggregateSource(
+    source,
+    (signal) =>
+      new Promise((_, reject) => {
+        upstream = signal;
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
+    second.signal,
+  );
+  await Promise.resolve();
+  assert.equal(upstream.aborted, false);
+  second.abort();
+  await assert.rejects(hanging, { name: "AbortError" });
+  assert.equal(upstream.aborted, true);
+  assert.deepEqual(await loadAggregateSource(source, async () => ["fresh"]), ["fresh"]);
+  clearAggregateSourceCache("shared");
+});
+
+test("a previous Watch revision, failed read or cleared generation cannot populate the next panel", async () => {
+  const { loadAggregateSource } = require("../dist/main/backend/cache/aggregateSourceCache");
+  const lifetime = new AbortController();
+  const source = { clusterId: "isolated", resource: "pods", namespace: "all", revision: "w/1", lifetime: lifetime.signal };
+  const old = Promise.withResolvers();
+  const pending = loadAggregateSource(source, () => old.promise);
+  const newer = { ...source, revision: "w/2" };
+  assert.deepEqual(await loadAggregateSource(newer, async () => ["new"]), ["new"]);
+  old.resolve(["old"]);
+  await pending;
+  assert.deepEqual(await loadAggregateSource(newer, () => assert.fail("lost newer value")), ["new"]);
+  const next = { ...newer, lifetime: new AbortController().signal };
+  await assert.rejects(
+    loadAggregateSource(next, async () => {
+      throw new Error("forbidden");
+    }),
+    /forbidden/,
+  );
+  assert.deepEqual(await loadAggregateSource(next, async () => ["other"]), ["other"]);
+  const gate = Promise.withResolvers();
+  const reading = loadAggregateSource(source, () => gate.promise);
+  clearAggregateSourceCache(source.clusterId);
+  gate.resolve(["stale"]);
+  await reading;
+  assert.deepEqual(await loadAggregateSource(source, async () => ["fresh"]), ["fresh"]);
+  lifetime.abort();
+  await assert.rejects(
+    loadAggregateSource(source, () => assert.fail("disconnected")),
+    { name: "AbortError" },
+  );
+  clearAggregateSourceCache(source.clusterId);
+});

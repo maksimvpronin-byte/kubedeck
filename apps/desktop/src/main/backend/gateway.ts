@@ -619,7 +619,14 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
   const watchWebSocket = new ResourceWatchWebSocketServer(watchEvents, options.log);
   const configStore = new ConfigStore(options.appDataRoot);
   const auditStore = new AuditStore(options.appDataRoot, options.log);
-  const kubectlRunner = new KubectlRunner(options.log, options.spawnKubectl, directApi, helper ? goMetricsReader(helper) : undefined, helper);
+  const kubectlRunner = new KubectlRunner(
+    options.log,
+    options.spawnKubectl,
+    directApi,
+    helper ? goMetricsReader(helper) : undefined,
+    helper,
+    helper ? watchManager.podSource.bind(watchManager) : undefined,
+  );
   const portForwardManager = new PortForwardManager(options.log, {
     helper,
     spawnProcess: options.spawnKubectl,

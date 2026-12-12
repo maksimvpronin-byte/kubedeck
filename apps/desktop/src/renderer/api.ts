@@ -1,3 +1,4 @@
+import { tableKind, applyTableParts, type TableBase, type TablePart } from "../shared/tableRows";
 import type {
   ApiKeyUpdate,
   AppConfig,
@@ -228,11 +229,29 @@ export class ApiClient {
     return this.request<{ items: Array<{ metadata: { name: string } }> }>(`/clusters/${clusterId}/namespaces`, { signal });
   }
 
-  resources(clusterId: string, resource: string, namespace: string, signal?: AbortSignal, options: { useCache?: boolean; forceRefresh?: boolean } = {}) {
+  async resources(
+    clusterId: string,
+    resource: string,
+    namespace: string,
+    signal?: AbortSignal,
+    options: { useCache?: boolean; forceRefresh?: boolean; tableBase?: TableBase<ResourceRow> | null } = {},
+  ) {
     const params = new URLSearchParams({ namespace });
     if (options.useCache) params.set("useCache", "true");
     if (options.forceRefresh) params.set("forceRefresh", "true");
-    return this.request<{ items: ResourceRow[]; rawCount: number; cached?: boolean; cacheTtlSeconds?: number }>(`/clusters/${clusterId}/resources/${resource}?${params.toString()}`, { signal });
+    type List = { items: ResourceRow[]; rawCount: number; cached?: boolean; cacheTtlSeconds?: number; tableBase?: TableBase<ResourceRow> };
+    const path = `/clusters/${clusterId}/resources/${resource}?${params.toString()}`;
+    if (!tableKind(resource) || options.tableBase === undefined) return this.request<List>(path, { signal });
+    const scope = JSON.stringify([clusterId, resource, namespace]);
+    const base = options.tableBase?.scope === scope ? options.tableBase : null;
+    const data = await this.request<List & { kind?: string; scope?: string; revision?: string; baseRevision?: string; parts?: TablePart<ResourceRow>[] }>(
+      path + "&tableRows=1" + (base ? "&since=" + encodeURIComponent(base.revision) : ""),
+      { signal },
+    );
+    if (!data.revision && !data.baseRevision && Array.isArray(data.items)) return data;
+    const items = data.kind === "TableRowsV1" && base ? applyTableParts(base, data) : data.kind === "ResourceList" ? data.items : null;
+    if (data.scope !== scope || !data.revision || !Array.isArray(items) || items.length !== data.rawCount) return this.request<List>(path, { signal });
+    return { items, rawCount: data.rawCount, tableBase: { scope, revision: data.revision, items } };
   }
 
   resourceDefinitions(clusterId: string) {

@@ -1,3 +1,4 @@
+import { tableKind } from "../../../shared/tableRows";
 import { writeError } from "../errors";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
@@ -47,6 +48,7 @@ interface ResourceListTarget {
   namespace: string;
   useCache: boolean;
   forceRefresh: boolean;
+  tableSince?: string;
 }
 
 function asItems(value: unknown): unknown[] {
@@ -94,6 +96,7 @@ export function matchResourceListRoute(method: string | undefined, pathname: str
     resource: validateIdentifier(decodePathPart(match[2], "resource"), "resource", 128).toLowerCase(),
     namespace,
     useCache: parseBooleanQuery(url.searchParams.get("useCache"), "useCache", false),
+    ...(url.searchParams.get("tableRows") === "1" ? { tableSince: url.searchParams.get("since") ?? "" } : {}),
     forceRefresh: parseBooleanQuery(url.searchParams.get("forceRefresh"), "forceRefresh", false),
   };
 }
@@ -313,7 +316,7 @@ async function loadResources(
       kind: "ResourceList",
     });
 
-    writeJson(response, result);
+    writeJson(response, tableKind(target.resource) && target.tableSince !== undefined ? cache.encodeRows(target.clusterId, target.resource, target.namespace, target.tableSince, result) : result);
   } catch (error) {
     if (error instanceof KubectlError && !isRequestCancelled(error, signal)) {
       cache.clear(target.clusterId, "kubectl.failure");
@@ -371,8 +374,9 @@ export function handleResourceListRequest(
     const generation = clusterSignal?.(target.clusterId);
     const operationSignal = generation ? AbortSignal.any([signal, generation]) : signal;
     void loadResources(response, target, configStore, runner, cache, usageHistory, isConnected, operationSignal, watched, read).catch((error) => {
-      if (isRequestCancelled(error, signal)) return;
-      if (error instanceof Error && error.name === "AbortError") {
+      // The client is still listening when only the cluster generation ends.
+      if (signal.aborted) return;
+      if (generation?.aborted || (error instanceof Error && error.name === "AbortError")) {
         writeError(response, 409, "CLUSTER_NOT_CONNECTED", "Cluster is disconnected");
         return;
       }

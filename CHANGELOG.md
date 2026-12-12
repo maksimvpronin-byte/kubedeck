@@ -1,3 +1,9 @@
+## 3.1.0 - Incremental Kubernetes table updates
+
+- Pods, Deployments, Services and Nodes reuse unchanged rows during live refreshes. A replacement object with the same name gets its own selection.
+- Overview and Problems share a synchronized Pod list. Global search transfers smaller Pod records while keeping result order.
+- Idle watches release their snapshots. Disconnecting a cluster now completes table requests that were waiting for its initial list.
+
 ## 3.0.0 - Kubernetes operations move to Go
 
 - The desktop app now starts a bundled Go process for Kubernetes operations. The Node Gateway in Electron continues to handle the UI, confirmations and audit.

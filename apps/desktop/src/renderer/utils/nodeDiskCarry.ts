@@ -36,6 +36,9 @@ export function carryNodeDisk(previous: ResourceRow[] | undefined, next: Resourc
       carried[field] = before[field];
       any = true;
     }
-    return any ? carried : row;
+    if (!any) return row;
+    // A delta shares all unchanged nested values. Reuse the enriched row too.
+    if (Object.keys(carried).length === Object.keys(before).length && Object.keys(carried).every((key) => Object.hasOwn(before, key) && before[key] === carried[key])) return before;
+    return carried;
   });
 }

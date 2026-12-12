@@ -99,5 +99,9 @@ func (c *Client) PanelObjects(owner, ctx context.Context, panel, resource, names
 			options.FieldSelector = "type=Warning"
 		}
 	}
-	return listPages(ctx, c.objectScope(gvr, definition, namespace), gvr, definition, options, limit)
+	var project func(map[string]any)
+	if panel == "search" && gvr.Group == "" && gvr.Resource == "pods" {
+		project = projectSearchPod
+	}
+	return listProjectedPages(ctx, c.objectScope(gvr, definition, namespace), gvr, definition, options, limit, project)
 }

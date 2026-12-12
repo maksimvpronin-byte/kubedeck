@@ -562,3 +562,61 @@ test("a compact table ends in an empty column that takes the rest of the row", (
     view.unmount();
   }
 });
+
+test("a Pod delta skips unchanged cells and a replacement UID loses the old selection", () => {
+  const { loadTypeScript } = require("./helpers/renderer.cjs");
+  const { applyTableParts } = loadTypeScript("../shared/tableRows.ts");
+  let reads = 0;
+  const unchanged = {
+    ...DEFAULT_ROWS[1],
+    get phase() {
+      reads++;
+      return "Running";
+    },
+  };
+  const rows = [DEFAULT_ROWS[0], unchanged, DEFAULT_ROWS[2]];
+  const props = { stateKey: "delta", rows, selectedRow: rows[0] };
+  const view = mount(table(props));
+  try {
+    view.toggle(view.first("tbody .select-col input"));
+    const before = reads;
+    const base = { items: rows, scope: "all", revision: "1" };
+    const delta = { scope: "all", baseRevision: "1", revision: "2", rawCount: 2, parts: [{ ...rows[0], phase: "Pending" }, [1, 1]] };
+    view.update(table({ ...props, rows: applyTableParts(base, delta) }));
+    assert.equal(reads, before);
+    assert.deepEqual(view.rowNames(), ["api-server", "worker"]);
+    assert.deepEqual(view.checkedRowNames(), ["api-server"]);
+    assert.match(view.rows()[0].textContent, /Pending/);
+    assert.ok(view.rows()[0].classList.contains("selected"));
+    delta.parts[0].uid = "new";
+    view.update(table({ ...props, rows: applyTableParts(base, delta) }));
+    assert.deepEqual(view.checkedRowNames(), []);
+    assert.ok(!view.rows()[0].classList.contains("selected"));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Pod updates keep the scroll container and reapply active filters, sort and counts", () => {
+  const { loadTypeScript } = require("./helpers/renderer.cjs");
+  const { applyTableParts } = loadTypeScript("../shared/tableRows.ts");
+  const base = { items: DEFAULT_ROWS, scope: "shop", revision: "one" };
+  const props = { stateKey: "delta-filter" };
+  const view = mount(table(props));
+  try {
+    const scroll = view.first(".table-scroll");
+    scroll.scrollTop = 42;
+    const changed = applyTableParts(base, { scope: "shop", baseRevision: "one", revision: "two", rawCount: 3, parts: [[0, 1], { ...DEFAULT_ROWS[1], phase: "Pending" }, [2, 1]] });
+    view.update(table({ ...props, rows: changed }));
+    assert.equal(view.first(".table-scroll"), scroll);
+    assert.equal(scroll.scrollTop, 42);
+    view.click(view.all("thead th button.table-sort-button").find((button) => button.textContent.includes("Name")));
+    view.type(view.first(".table-filter input"), "pending");
+    assert.deepEqual(view.rowNames(), ["worker", "cache"]);
+    view.update(table({ ...props, rows: DEFAULT_ROWS }));
+    assert.deepEqual(view.rowNames(), ["cache"]);
+    assert.match(view.text(".resource-table-header .muted"), /^1 shown of 3/);
+  } finally {
+    view.unmount();
+  }
+});

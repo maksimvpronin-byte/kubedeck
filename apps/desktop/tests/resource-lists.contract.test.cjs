@@ -1261,3 +1261,55 @@ test("label text keeps the order localeCompare produced, without paying for it p
   // A row without labels still carries the empty text the table filters on.
   assert.equal(podSummary({ metadata: { name: "api" }, spec: {}, status: {} }).labelsText, "");
 });
+
+test("Pod row revisions survive events, isolate windows and expire on reset", () => {
+  const { applyTableParts } = require("../dist/shared/tableRows");
+  let now = 0;
+  const cache = new ResourceSnapshotCache(15, () => now);
+  const a = { uid: "a", name: "api", cpu: 1 },
+    b = { uid: "b", name: "db" },
+    c = { uid: "c", name: "worker" };
+  const encode = (items, since = "", cluster = "one", ns = "all") =>
+    cache.encodeRows(cluster, "pods", ns, since, { items, rawCount: items.length, kind: "ResourceList", cacheTtlSeconds: 15, cached: false });
+  const first = encode([a, b, c]),
+    second = encode([b, c]);
+  cache.clearResource("one", "pods", "default");
+  const latest = [{ ...c }, { ...a, cpu: 2 }, { ...b, uid: "replacement" }];
+  for (const base of [first, second]) {
+    const diff = encode(latest, base.revision);
+    const rows = applyTableParts(base, diff);
+    assert.deepEqual(rows, latest);
+    assert.equal(rows[0], c);
+    assert.equal(applyTableParts(base, { ...diff, parts: [[0, 100]] }), null);
+    assert.equal(applyTableParts(base, { ...diff, scope: "another" }), null);
+    assert.equal(applyTableParts(base, { ...diff, baseRevision: "wrong" }), null);
+  }
+  const live = encode(latest);
+  assert.equal(encode(latest, live.revision, "two").kind, "ResourceList");
+  assert.equal(encode(latest, live.revision, "one", "shop").kind, "ResourceList");
+  cache.clearResource("one", "pods", "all", "watch.unsynced");
+  const reset = encode(latest, live.revision);
+  assert.equal(reset.kind, "ResourceList");
+  now += 16000;
+  assert.equal(encode(latest, reset.revision).kind, "ResourceList");
+});
+
+test("revision budgets evict old scopes, skip oversized tables, secrets and CRDs", () => {
+  const cache = new ResourceSnapshotCache();
+  const encode = (resource, n, since = "") =>
+    cache.encodeRows("one", resource, "all", since, { kind: "ResourceList", items: Array.from({ length: n }, (_, i) => ({ uid: String(i) })), rawCount: n, cacheTtlSeconds: 15, cached: false });
+  for (const resource of ["secrets", "widgets.example.com", "configmaps"]) assert.equal(encode(resource, 1).revision, undefined);
+  const large = encode("services", 6000);
+  const small = encode("nodes", 4001);
+  assert.equal(cache.status().rowVersions, 1);
+  assert.equal(encode("pods", 10001).revision, undefined);
+  assert.equal(encode("nodes", 1, small.revision).baseRevision, small.revision);
+  assert.equal(encode("services", 1, large.revision).kind, "ResourceList");
+  const first = encode("deployments", 1);
+  assert.equal(encode("services", 1, first.revision).kind, "ResourceList");
+  for (let i = 0; i < 8; i++) encode("pods", 1);
+  assert.equal(cache.status().rowVersions, 8);
+  assert.equal(encode("deployments", 1, first.revision).kind, "ResourceList");
+  cache.clear("one");
+  assert.equal(cache.status().rowVersions, 0);
+});

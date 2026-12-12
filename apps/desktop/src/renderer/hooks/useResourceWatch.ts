@@ -9,7 +9,7 @@ interface UseResourceWatchOptions {
   namespaces: string[];
   clusterScoped: boolean;
   enabled: boolean;
-  refresh: (clusterId: string, resource: string, namespaces: string[], silent: boolean) => Promise<unknown>;
+  refresh: (clusterId: string, resource: string, namespaces: string[], silent: boolean, full?: boolean) => Promise<unknown>;
 }
 
 // A burst of events still has to settle before the list is reloaded, but the
@@ -173,7 +173,7 @@ export interface WatchSocketMessage {
 
 interface ResourceWatchSessionDeps {
   startWatch: () => Promise<WatchStartReply>;
-  requestRefresh: () => void;
+  requestRefresh: (full?: boolean) => void;
   setHealthy: (healthy: boolean) => void;
   schedule: (callback: () => void, delayMs: number) => number;
   cancel: (timer: number) => void;
@@ -229,7 +229,7 @@ export function createResourceWatchSession(deps: ResourceWatchSessionDeps): Reso
     backendReady = false;
     reloadWhenBack = true;
     updateHealth();
-    deps.requestRefresh();
+    deps.requestRefresh(true);
     restarts.lost(ensureWatch);
   };
 
@@ -266,7 +266,7 @@ export function createResourceWatchSession(deps: ResourceWatchSessionDeps): Reso
         updateHealth();
         if (reloadWhenBack && socketReady) {
           reloadWhenBack = false;
-          deps.requestRefresh();
+          deps.requestRefresh(true);
         }
       })
       .catch(() => {
@@ -336,9 +336,11 @@ export function useResourceWatch({ api, clusterId, resource, namespaces, cluster
     let socket: WebSocket | null = null;
     let closed = false;
 
+    let reloadFull = false;
     const coalescer = createWatchRefreshCoalescer(
       () => {
-        if (!closed) void refresh(clusterId, resource, namespaces, true);
+        if (!closed) void refresh(clusterId, resource, namespaces, true, reloadFull);
+        reloadFull = false;
       },
       window.setTimeout,
       window.clearTimeout,
@@ -347,7 +349,10 @@ export function useResourceWatch({ api, clusterId, resource, namespaces, cluster
     // The socket belongs to this hook; what its events mean is the session's.
     const session = createResourceWatchSession({
       startWatch: () => api.startWatch(clusterId, resource, watchNamespace),
-      requestRefresh: () => coalescer.requestRefresh(),
+      requestRefresh: (full = false) => {
+        reloadFull ||= full;
+        coalescer.requestRefresh();
+      },
       setHealthy: setWatchHealthy,
       schedule: window.setTimeout,
       cancel: window.clearTimeout,
