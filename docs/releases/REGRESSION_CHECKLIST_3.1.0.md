@@ -9,3 +9,4 @@ Expected public gateway ownership is **Node 60 / Python 0**. Go is the default c
 - [ ] Install the packaged builds on macOS, Windows and Linux and exercise upgrades from 3.0.0 and rollback.
 - [ ] Check signing, notarization and automatic updates on each supported platform.
 - [ ] Repeat live changes and reconnects on a large disposable cluster.
+- [ ] Keep live logs open during LLM analysis of a different Pod and check that the preview identifies the selected Pod.

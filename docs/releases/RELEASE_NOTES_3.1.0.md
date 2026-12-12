@@ -8,6 +8,10 @@ Live tables now transfer only the changes for Pods, Deployments, Services and No
 
 In a local test with 300 simulated Pods, a single status change reduced the table response from about 305 KB to 1.3 KB. Actual results depend on the cluster, metrics and rate of change.
 
+## Compatibility
+
+The Node Gateway in Electron still serves all 60 public routes. The bundled Go process handles Kubernetes operations. No separate Go installation is required.
+
 ## Upgrading
 
 Keep your existing settings and imported kubeconfigs. Keep system `kubectl` available for YAML, describe, resource actions and CLI reads.
