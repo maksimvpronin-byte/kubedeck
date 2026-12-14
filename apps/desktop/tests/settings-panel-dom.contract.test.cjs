@@ -145,3 +145,37 @@ test("settings are sections, one at a time, and a section with unsaved changes i
   assert.ok(view.first(".settings-llm-card"));
   assert.ok(nav()[0].querySelector(".settings-nav-dirty"), "and says so from another section");
 });
+
+test("general settings apply history defaults and save valid per-window and total budgets", async (t) => {
+  let saved;
+  const reports = [];
+  const view = mount(
+    panel(reports, {
+      save: (value) => {
+        saved = value;
+      },
+    }),
+  );
+  t.after(() => view.unmount());
+  view.click(view.all(".settings-nav button")[0]);
+  const controls = view
+    .all("label")
+    .filter((l) => l.textContent.startsWith("settings.logHistory."))
+    .map((l) => l.querySelector("select"));
+  assert.deepEqual(
+    controls.map((c) => c.value),
+    ["100000", "32", "128"],
+  );
+  const change = (i, value) =>
+    React.act(() => {
+      controls[i].value = String(value);
+      controls[i].dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+  change(0, 25000);
+  change(1, 128);
+  change(2, 64);
+  assert.equal(controls[1].value, "64");
+  assert.ok(reports.at(-1));
+  await React.act(async () => saveButton(view).click());
+  assert.deepEqual(saved.logHistory, { lines: 25000, sessionMiB: 64, totalMiB: 64 });
+});

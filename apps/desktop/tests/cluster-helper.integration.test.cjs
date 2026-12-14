@@ -162,6 +162,7 @@ test("Gateway streams bytes from the real Go helper and cancels open reads", { t
         "Write",
         "BulkPlan",
         "CliRead",
+        "NodeScheduling",
       ],
     });
 
@@ -600,10 +601,12 @@ test("Logs tab displays Go Pod log lines and closing it cancels the real upstrea
       }
     };
     const displayed = new EventEmitter();
-    let text = "";
+    const { emptyLogs, logText } = loadComponent("utils/logHistory.ts");
+    let history = emptyLogs;
     let logs;
     const setContent = (next) => {
-      text = typeof next === "function" ? next(text) : next;
+      history = typeof next === "function" ? next(history) : next;
+      const text = logText(history);
       if (text.includes("€")) displayed.emit("lines", text);
     };
     const row = { uid: "logger", name: "logger", namespace: "test", containers: ["app"] };
@@ -704,7 +707,11 @@ test("Go LIST/WATCH shares the initial snapshot, resumes after 410 and cancels o
     reason,
     lastTimestamp: timestamp,
   });
-  fixtures["/apis/example.com/v1/namespaces/shop/widgets/initial"] = widget("initial", "shop", "10");
+  const manifest = { ...widget("initial", "shop", "10"), spec: { number: 0, text: "0", note: "first\nsecond\n", enabled: false, nullable: null, nested: [{ x: "yes", date: "2026-01-02" }] } };
+  fixtures["/apis/example.com/v1/namespaces/shop/widgets/initial"] = { ...manifest, metadata: { ...manifest.metadata, managedFields: [{ manager: "fixture" }] } };
+  fixtures["/api/v1/namespaces/shop/pods/logger"] = { apiVersion: "v1", kind: "Pod", metadata: { name: "logger", namespace: "shop" } };
+  const heldYaml = Promise.withResolvers(),
+    cancelledYaml = Promise.withResolvers();
   fixtures["/api/v1/namespaces/shop/events"] = {
     kind: "EventList",
     apiVersion: "v1",
@@ -720,6 +727,15 @@ test("Go LIST/WATCH shares the initial snapshot, resumes after 410 and cancels o
   const api = createServer((request, response) => {
     const url = new URL(request.url, "http://127.0.0.1");
     response.setHeader("Content-Type", "application/json");
+    if (url.pathname === "/api/v1/namespaces/shop/pods/denied") {
+      response.writeHead(403).end(JSON.stringify({ kind: "Status", apiVersion: "v1", status: "Failure", code: 403, reason: "Forbidden", message: "private-stderr" }));
+      return;
+    }
+    if (url.pathname === "/api/v1/namespaces/shop/pods/slow") {
+      response.once("close", cancelledYaml.resolve);
+      heldYaml.resolve();
+      return;
+    }
     if (Object.hasOwn(fixtures, url.pathname)) {
       response.end(JSON.stringify(fixtures[url.pathname]));
       return;
@@ -819,7 +835,55 @@ test("Go LIST/WATCH shares the initial snapshot, resumes after 410 and cancels o
 
     const yaml = await call("/resources/widgets.example.com/shop/initial/yaml");
     assert.equal(yaml.headers.get("content-type"), "text/plain; charset=utf-8");
-    assert.equal(await yaml.text(), 'apiVersion: example.com/v1\nkind: Widget\nspec:\n  number: 0\n  text: "0"\n  note: |\n    first\n    second\n');
+    const parse = require("yaml").parse;
+    const nativeText = await yaml.text();
+    assert.deepEqual(parse(nativeText), manifest);
+    if (process.env.KUBEDECK_TEST_KUBECTL) {
+      const run = require("node:util").promisify(require("node:child_process").execFile);
+      const samples = { cli: [], go: [] };
+      for (let i = 0; i < 11; i++) {
+        const start = performance.now();
+        const { stdout } = await run(
+          process.env.KUBEDECK_TEST_KUBECTL,
+          ["--kubeconfig", source, "--cache-dir", path.join(temp, "discovery-cache"), "get", "widgets.example.com", "initial", "-n", "shop", "-o", "yaml"],
+          { timeout: 10000 },
+        );
+        const split = performance.now();
+        const text = await (await call("/resources/widgets.example.com/shop/initial/yaml")).text();
+        if (i) {
+          samples.cli.push(split - start);
+          samples.go.push(performance.now() - split);
+        }
+        assert.deepEqual(parse(text), parse(stdout));
+      }
+      t.diagnostic("YAML median ms " + JSON.stringify(Object.fromEntries(Object.entries(samples).map(([k, v]) => [k, v.sort((a, b) => a - b)[5]]))));
+    }
+    assert.equal(yaml.headers.get("cache-control"), "no-store");
+    const cli = settings.settings.kubectlPath;
+    settings.settings.kubectlPath = path.join(temp, "missing-kubectl");
+    store.save(settings, false);
+    assert.deepEqual(parse(await (await call("/pods/shop/logger/yaml")).text()), fixtures["/api/v1/namespaces/shop/pods/logger"]);
+    const deniedYaml = await (await call("/pods/shop/denied/yaml")).json();
+    assert.equal(deniedYaml.detail.code, "FORBIDDEN");
+    assert.doesNotMatch(JSON.stringify(deniedYaml), /private-stderr/);
+    const missingYaml = await (await call("/pods/shop/missing/yaml")).json();
+    assert.equal(missingYaml.detail.code, "NOT_FOUND");
+    const abort = new AbortController();
+    const waiting = assert.rejects(fetch(gateway.baseUrl + clusterRoute + "/pods/shop/slow/yaml", { headers, signal: abort.signal }), { name: "AbortError" });
+    await heldYaml.promise;
+    abort.abort();
+    await Promise.all([waiting, cancelledYaml.promise]);
+    settings.settings.kubectlPath = cli;
+    settings.settings.directApi = false;
+    store.save(settings, false);
+    for (const operation of ["yaml", "cordon", "uncordon", "describe"]) assert.ok((await migrationRuntime(gateway)).operations.find((r) => r.operations.includes(operation)).requiresKubectl);
+    const legacy = await call("/resources/widgets.example.com/shop/initial/yaml");
+    assert.equal(await legacy.text(), 'apiVersion: example.com/v1\nkind: Widget\nspec:\n  number: 0\n  text: "0"\n  note: |\n    first\n    second\n');
+    settings.settings.directApi = true;
+    store.save(settings, false);
+    const operations = (await migrationRuntime(gateway)).operations;
+    for (const operation of ["yaml", "cordon", "uncordon"]) assert.equal(operations.find((r) => r.operations.includes(operation)).requiresKubectl, false);
+    assert.ok(operations.find((r) => r.operations.includes("describe")).requiresKubectl);
     const described = await call("/pods/shop/logger/describe");
     assert.equal(described.headers.get("content-type"), "text/plain; charset=utf-8");
     assert.equal(await described.text(), "Name: logger\n");
@@ -1208,6 +1272,8 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
     const ranked = await measure(routes[2] + "&namespace=first,shop&limit=1&includeCrdInstances=false");
     assert.equal(ranked.items[0].name, "widget");
     assert.ok(!calls.some((u) => u.pathname.endsWith("/widgets")));
+    const excluded = await measure(routes[2] + "&namespace=!shop&limit=2");
+    assert.ok(!calls.some((u) => u.searchParams.get("watch") === "true"));
     const related = await measure(routes[3]);
     assert.ok(related.errors.some((e) => e.resource === "services"));
     assert.ok(related.items.some((i) => i.name === "web"));
@@ -1242,6 +1308,13 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
       assert.deepEqual(issues.items, problems.items);
       assert.equal((await read("/overview?namespace=shop")).summary.podsTotal, 1);
       assert.equal((await read("/overview?namespace=other")).summary.podsTotal, 0);
+      const compareSearch = (actual, control) => {
+        assert.deepEqual(actual.items, control.items);
+        assert.deepEqual(actual.summary.sources, control.summary.sources);
+        assert.deepEqual(actual.errors.map((e) => [e.resource, e.code]).sort(), control.errors.map((e) => [e.resource, e.code]).sort());
+      };
+      compareSearch(await read(routes[2]), search);
+      compareSearch(await read(routes[2] + "&namespace=!shop&limit=2"), excluded);
       const podTable = "/resources/pods?namespace=all&forceRefresh=1";
       assert.equal((await read(podTable)).rawCount, 1);
       const event = once(ws, "message", { signal: AbortSignal.timeout(6000) });
@@ -1250,6 +1323,7 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
       assert.equal((await read(podTable)).rawCount, 0);
       assert.equal((await read(routes[1])).summary.sources.pods, 0);
       assert.equal((await read(routes[0])).summary.podsTotal, 0);
+      assert.equal((await read(routes[2])).summary.sources.pods, 0);
       assert.ok(!calls.some((u) => u.pathname.startsWith("/api/v1/") && u.pathname.endsWith("/pods")), "panels must not repeat the Pod LIST");
       watchReady = Promise.withResolvers();
       const resync = once(ws, "message", { signal: AbortSignal.timeout(6000) });
@@ -1262,6 +1336,7 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
         ["widget"],
       );
       assert.equal((await read(routes[0])).summary.podsTotal, 1);
+      assert.equal((await read(routes[2])).summary.sources.pods, 1);
       denyPods = true;
       const ended = once(ws, "message", { signal: AbortSignal.timeout(6000) });
       resumed.write(JSON.stringify({ type: "ERROR", object: { kind: "Status", apiVersion: "v1", status: "Failure", reason: "Forbidden", code: 403 } }) + "\n");
@@ -1269,6 +1344,9 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
       const denied = await read(routes[1]);
       assert.ok(denied.errors.some((error) => error.resource === "pods" && error.code === "FORBIDDEN"));
       assert.equal(denied.summary.sources.pods, 0);
+      const deniedSearch = await read(routes[2]);
+      assert.ok(deniedSearch.errors.some((error) => error.resource === "pods" && error.code === "FORBIDDEN"));
+      assert.ok(!deniedSearch.items.some((row) => row.resource === "pods"));
     } finally {
       ws.terminate();
       denyPods = false;
@@ -1633,11 +1711,43 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
   let conflict = false,
     drop = false;
   const secret = { kind: "Secret", apiVersion: "v1", metadata: { name: "demo", namespace: "shop", resourceVersion: "5", labels: { test: "kept" } }, data: { a: "YWJj", b: "AP8=" } };
+  const node = { apiVersion: "v1", kind: "Node", metadata: { name: "worker", uid: "worker-1", resourceVersion: "opaque.1" }, spec: { unschedulable: false } };
+  let behavior = "ok",
+    nodeReads = 0;
+  const patches = [];
+  const heldNode = Promise.withResolvers(),
+    cancelledNode = Promise.withResolvers();
   const api = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     const send = (value) => res.end(JSON.stringify(value));
     if (req.url === "/api/v1/namespaces") return send({ kind: "NamespaceList", apiVersion: "v1", items: [] });
-    if (req.url.includes("selfsubjectaccessreviews")) return send({ kind: "SelfSubjectAccessReview", apiVersion: "authorization.k8s.io/v1", status: { allowed: true } });
+    if (req.url.includes("selfsubjectaccessreviews")) return send({ kind: "SelfSubjectAccessReview", apiVersion: "authorization.k8s.io/v1", status: { allowed: behavior !== "rbac" } });
+    if (req.url === "/api/v1/nodes/worker") {
+      if (req.method === "GET") {
+        nodeReads++;
+        if (behavior === "hold") {
+          res.once("close", cancelledNode.resolve);
+          heldNode.resolve();
+          return;
+        }
+        return send(node);
+      }
+      assert.equal(req.method, "PATCH");
+      assert.equal(req.headers["content-type"], "application/merge-patch+json");
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      patches.push(JSON.parse(body));
+      if (behavior === "conflict" || behavior === "forbidden") {
+        res.statusCode = behavior === "conflict" ? 409 : 403;
+        return send({ kind: "Status", apiVersion: "v1", status: "Failure", code: res.statusCode, reason: behavior === "conflict" ? "Conflict" : "Forbidden", message: "private-marker" });
+      }
+      node.spec.unschedulable = patches.at(-1).spec.unschedulable;
+      if (behavior === "drop") {
+        res.destroy();
+        return;
+      }
+      return send(node);
+    }
     if (req.url === "/api/v1/namespaces/shop/secrets/demo") {
       if (req.method === "GET") return send(secret);
       let body = "";
@@ -1722,6 +1832,66 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
   const call = (route, payload, method = "POST") => fetch(gateway.baseUrl + "/clusters/" + cluster.id + route, { headers, method, body: JSON.stringify(payload) });
   try {
     assert.equal((await call("/open")).status, 200);
+    const schedule = (action, signal) =>
+      fetch(gateway.baseUrl + "/clusters/" + cluster.id + "/resources/nodes/_cluster/worker/action", {
+        method: "POST",
+        headers,
+        signal,
+        body: JSON.stringify({ action, confirmation: { clusterId: cluster.id, resource: "nodes", namespace: "_cluster", name: "worker", action } }),
+      });
+    assert.equal((await call("/resources/nodes/_cluster/worker/action", { action: "cordon" })).status, 400);
+    behavior = "rbac";
+    assert.equal((await schedule("cordon")).status, 403);
+    behavior = "ok";
+    assert.equal(nodeReads, 0);
+    assert.equal(await (await schedule("cordon")).text(), "node/worker cordoned\n");
+    assert.deepEqual(patches, [{ metadata: { resourceVersion: "opaque.1" }, spec: { unschedulable: true } }]);
+    config.settings.kubectlPath = path.join(temp, "absent");
+    store.save(config, false);
+    assert.equal(await (await schedule("cordon")).text(), "node/worker already cordoned\n");
+    assert.equal(patches.length, 1);
+    behavior = "conflict";
+    assert.equal((await schedule("uncordon")).status, 409);
+    behavior = "forbidden";
+    assert.equal((await (await schedule("uncordon")).json()).detail.code, "FORBIDDEN");
+    behavior = "drop";
+    const before = nodeReads;
+    const lost = await (await schedule("uncordon")).json();
+    assert.equal(lost.detail.code, "WRITE_OUTCOME_UNKNOWN");
+    assert.match(lost.detail.message, /uncordoned/);
+    assert.equal(nodeReads, before + 2);
+    assert.equal(patches.length, 4);
+    behavior = "hold";
+    const cancel = new AbortController();
+    const request = assert.rejects(schedule("cordon", cancel.signal), { name: "AbortError" });
+    await heldNode.promise;
+    cancel.abort();
+    await Promise.all([request, cancelledNode.promise]);
+    assert.equal(patches.length, 4);
+    behavior = "ok";
+    assert.equal(await (await schedule("cordon")).text(), "node/worker cordoned\n");
+    assert.equal(await (await schedule("uncordon")).text(), "node/worker uncordoned\n");
+    const targets = [
+      { name: "absent", namespace: "_cluster" },
+      { name: "worker", namespace: "_cluster" },
+    ];
+    const bulk = await call("/resources/nodes/bulk-action", { action: "cordon", targets, confirmation: { clusterId: cluster.id, resource: "nodes", action: "cordon", targets } });
+    assert.deepEqual(
+      (await bulk.json()).results.map((r) => [r.name, r.ok]),
+      [
+        ["absent", false],
+        ["worker", true],
+      ],
+    );
+    assert.equal(patches.length, 7);
+    const secretYaml = await call("/resources/secrets/shop/demo/yaml", undefined, "GET");
+    assert.deepEqual(require("yaml").parse(await secretYaml.text()), secret);
+    config.settings.kubectlPath = cli;
+    config.settings.directApi = false;
+    store.save(config, false);
+    assert.equal(await (await schedule("cordon")).text(), "ok");
+    config.settings.directApi = true;
+    store.save(config, false);
     const base = "/secrets/shop/demo/";
     const keys = await (await call(base + "keys", undefined, "GET")).json();
     assert.equal(keys.keys.length, 2);
@@ -1767,10 +1937,12 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
     const calls = (await fs.readFile(cli + ".calls", "utf8")).trim().split(/\r?\n/);
     assert.equal(calls.filter((s) => s.startsWith("delete")).length, 1);
     assert.equal(calls.filter((s) => s.startsWith("get pods lost ")).length, 1);
+    assert.equal(calls.filter((s) => s === "cordon worker").length, 1);
     assert.ok(calls.includes("scale deployments/demo --replicas=0 -n shop"));
     assert.deepEqual(calls.slice(-2), ["cordon good bad", "drain good --ignore-daemonsets --delete-emptydir-data --timeout=300s"]);
     const audit = await (await fetch(gateway.baseUrl + "/audit", { headers })).text();
-    assert.doesNotMatch(audit + logs.join(""), /private-marker|cHJpdmF0ZS1tYXJrZXI=/);
+    assert.match(audit, /resource.uncordon/);
+    assert.doesNotMatch(audit + logs.join(""), /private-marker|cHJpdmF0ZS1tYXJrZXI=|YWJj|AP8=/);
   } finally {
     await gateway.close();
   }
@@ -1785,8 +1957,10 @@ test("Pod deltas require the same base and preserve full snapshot ordering and r
   assert.deepEqual(mergeWatchSnapshot(change, base).snapshot, mergeWatchSnapshot({ ...list, items: [pod("a", "first"), pod("b", "new")] }).snapshot);
   assert.equal(mergeWatchSnapshot({ ...change, baseRevision: "2" }, base), null);
   assert.equal(mergeWatchSnapshot({ ...change, removed: ["shop/b"] }, base), null);
-  assert.equal(base.objects.get("shop/b").metadata.uid, "old");
-  assert.ok(base.objects.has("shop/c"));
+  assert.deepEqual(
+    base.ordered.map((item) => item.metadata.uid),
+    ["old", "gone"],
+  );
 });
 
 test("Deployment, Service and Node deltas match complete tables and isolate a stalled cluster", { timeout: 120000 }, async (t) => {
@@ -1830,10 +2004,15 @@ test("Deployment, Service and Node deltas match complete tables and isolate a st
     kind: d.kind,
     apiVersion: d.version,
     metadata: { uid: d.resource + i, name: "obj-" + String(i).padStart(2, "0"), ...(d.resource === "nodes" ? {} : { namespace: "shop" }), resourceVersion: changed ? "2" : "1" },
-    spec: d.resource === "deployments" ? { replicas: 2 } : d.resource === "services" ? { type: "ClusterIP", clusterIP: changed ? "10.0.0.5" : "10.0.0.4" } : {},
+    spec:
+      d.resource === "deployments"
+        ? { replicas: 2 }
+        : d.resource === "services"
+          ? { type: "ClusterIP", clusterIP: changed ? "10.0.0.5" : "10.0.0.4", ports: [{ port: 80, targetPort: changed ? 8081 : 8080 }], externalIPs: [changed ? "10.0.0.7" : "10.0.0.6"] }
+          : {},
     status:
       d.resource === "deployments"
-        ? { readyReplicas: changed ? 2 : 1 }
+        ? { readyReplicas: changed ? 2 : 1, conditions: [{ type: "Available", status: changed ? "True" : "False", reason: changed ? "ReadyNow" : "Waiting" }] }
         : d.resource === "nodes"
           ? { allocatable: { cpu: "2", memory: "2Gi" }, conditions: [{ type: "Ready", status: changed ? "True" : "False" }] }
           : {},
@@ -1843,6 +2022,7 @@ test("Deployment, Service and Node deltas match complete tables and isolate a st
     const url = new URL(req.url, "http://localhost");
     const route = url.pathname.replace(/^\/slow/, "");
     res.setHeader("Content-Type", "application/json");
+    if (route === "/api/v1/nodes/obj-00/proxy/stats/summary") return res.end(JSON.stringify({ node: { fs: { usedBytes: 4, availableBytes: 6, capacityBytes: 10 } } }));
     if (fixtures[route]) return res.end(JSON.stringify(fixtures[route]));
     const d = definitions.find((d) => d.path === route);
     if (!d) return res.writeHead(404).end();
@@ -1907,12 +2087,22 @@ test("Deployment, Service and Node deltas match complete tables and isolate a st
       assert.equal(full.items?.length, 30, JSON.stringify(full.detail));
       assert.equal(frames.at(-1)?.items.length, 30);
       const stream = await streams.get(d.resource).promise;
+      const status = async (path) => (await fetch(gateway.baseUrl + path, { headers: { "X-KubeDeck-Token": "test" } })).json();
+      const stats = async () => (await status("/resource-cache/status")).tables.find((row) => row.resource === d.resource && row.clusterId === fast.id);
+      assert.equal((await stats()).lastRows, 30);
       let current = full;
       for (const type of ["MODIFIED", "DELETED"]) {
         const event = once(socket, "message", { signal: AbortSignal.timeout(5000) });
         stream.write(JSON.stringify({ type, object: make(d, 0, true) }) + "\n");
         await event;
         const delta = await (await call(fast, table + "&tableRows=1&since=" + current.revision)).json();
+        assert.equal((await stats()).lastRows, type === "MODIFIED" ? 1 : 0);
+        const info = (await status("/watches/status")).watches.find((w) => w.resource === d.resource && w.clusterId === fast.id);
+        assert.equal(info.subscribers, 1);
+        assert.equal(info.snapshot.full, 1);
+        assert.ok(info.snapshot.deltas >= 1);
+        assert.ok(info.snapshot.bytes > 0);
+        assert.ok(info.snapshot.ageSeconds >= 0);
         const frame = frames.at(-1);
         assert.ok(frame.baseRevision);
         assert.equal(frame.items.length, type === "MODIFIED" ? 1 : 0);
@@ -1924,6 +2114,11 @@ test("Deployment, Service and Node deltas match complete tables and isolate a st
         if (type === "MODIFIED") {
           assert.equal(items[0][d.field], d.expected);
           if (d.resource === "nodes") assert.equal(items[0].cpuUsagePercentValue, 50);
+          if (d.resource === "deployments") assert.match(items[0].workloadConditionsText, /ReadyNow/);
+          if (d.resource === "services") {
+            assert.match(items[0].ports, /8081/);
+            assert.deepEqual(items[0].externalIps, ["10.0.0.7"]);
+          }
         }
         const control = await (await call(fast, table)).json();
         assert.deepEqual(items, control.items);
@@ -1932,15 +2127,126 @@ test("Deployment, Service and Node deltas match complete tables and isolate a st
         assert.ok(sent < fullBytes);
         t.diagnostic(d.resource + " " + type + " bytes " + sent + " / " + fullBytes);
         current = { scope: delta.scope, revision: delta.revision, items };
+        if (d.resource === "nodes" && type === "MODIFIED") {
+          fixtures["/apis/metrics.k8s.io/v1beta1/nodes"].items[0].usage.cpu = "500m";
+          const metricDelta = await (await call(fast, table + "&tableRows=1&since=" + current.revision)).json();
+          const measured = applyTableParts(current, metricDelta);
+          assert.equal((await stats()).lastRows, 0);
+          assert.equal(measured[0].cpuUsagePercentValue, 25);
+          assert.equal(current.items[0].cpuUsagePercentValue, 50);
+          assert.equal(measured[1], items[1]);
+          assert.equal((await (await call(fast, route + "/_cluster/obj-00/metrics")).json()).diskUsagePercent, 40);
+          current = { scope: metricDelta.scope, revision: metricDelta.revision, items: measured };
+        }
       }
+      assert.equal((await stats()).fallbackLists, 0);
       assert.equal(lists.get(d.resource), 1);
     } finally {
       socket.terminate();
     }
+  }
+  // All three watches are warm. A search before the next type starts
+  // would legitimately need a separate LIST for that type.
+  const search = await (await call(fast, "/search?q=obj-01&limit=5")).json();
+  for (const d of definitions) {
+    assert.ok(
+      search.items.some((item) => item.resource === d.resource && item.name === "obj-01"),
+      JSON.stringify(search.errors),
+    );
+    assert.equal(lists.get(d.resource), 1, d.resource);
   }
   assert.equal(settled, false);
   assert.equal((await call(slow, "/disconnect", "POST")).status, 200);
   await closed;
   assert.equal(await Promise.race([blocked, delay(3000, 0, { ref: false })]), 409);
   assert.equal((await call(fast, "/disconnect", "POST")).status, 200);
+});
+
+test("two Pod snapshot readers share a request, leave independently and respect watch and connection changes", async (t) => {
+  const { ClusterHelper } = require("../dist/main/backend/clusterClient/helper");
+  const helper = new ClusterHelper("unused");
+  helper.connectCluster("one", "profile-a");
+  const notices = new PassThrough();
+  const reads = [];
+  helper.openClusterRequest = async (cluster, _, route, query, caller) => {
+    const signal = AbortSignal.any([caller, helper.clusterSignal(cluster)]);
+    if (route === "/watch") return { response: notices, signal };
+    const gate = Promise.withResolvers();
+    reads.push({ signal, gate, query });
+    signal.addEventListener("abort", () => gate.reject(signal.reason), { once: true });
+    return { response: await gate.promise, signal };
+  };
+  helper.readItems = async (data) => data;
+  const change = Promise.withResolvers();
+  const watch = await helper.startObjectWatch("one", "pods", "all", { changed: change.resolve, failed: assert.fail });
+  t.after(() => {
+    watch.stop();
+    notices.destroy();
+  });
+  const a = new AbortController();
+  const first = watch.snapshotAsync(undefined, a.signal);
+  const second = watch.snapshotAsync();
+  assert.equal(reads.length, 1);
+  a.abort();
+  await assert.rejects(first, { name: "AbortError" });
+  assert.equal(reads[0].signal.aborted, false);
+  const initial = { kind: "PodList", apiVersion: "v1", revision: "a", tableSnapshotBytes: 1200, items: [{ metadata: { name: "x", namespace: "blue", uid: "1" } }] };
+  reads[0].gate.resolve(initial);
+  const base = await second;
+  const unchanged = watch.snapshotAsync();
+  assert.equal(reads[1].query.get("since"), "a");
+  reads[1].gate.resolve({ ...initial, baseRevision: "a", items: [] });
+  assert.equal((await unchanged).items, base.items);
+  const last = new AbortController();
+  const leaving = watch.snapshotAsync("blue", last.signal);
+  const old = watch.snapshotAsync();
+  assert.equal(reads.length, 4);
+  last.abort();
+  await assert.rejects(leaving, { name: "AbortError" });
+  assert.equal(reads[2].signal.aborted, true);
+  notices.write(JSON.stringify({ type: "DELETED", namespace: "blue", name: "x" }) + "\n");
+  await change.promise;
+  const fresh = watch.snapshotAsync();
+  assert.equal(reads.length, 5);
+  reads[4].gate.resolve({ ...initial, revision: "b", baseRevision: "a", removed: ["blue/x"], items: [] });
+  assert.deepEqual((await fresh).items, []);
+  reads[3].gate.resolve({ ...initial, baseRevision: "a", items: [] });
+  await old;
+  const pending = watch.snapshotAsync();
+  assert.equal(reads[5].query.get("since"), "b");
+  helper.connectCluster("one", "profile-b");
+  assert.equal(await pending, null);
+  assert.equal(watch.synced, false);
+  assert.equal(await watch.snapshotAsync(), null);
+});
+
+test("ordered journal merge matches full reads for inserts, updates and removals across namespaces", () => {
+  const { mergeWatchSnapshot } = require("../dist/main/backend/clusterClient/watchSnapshot");
+  const list = { kind: "PodList", apiVersion: "v1" };
+  const live = new Map();
+  let base;
+  for (let frame = 0; frame < 80; frame++) {
+    const items = [],
+      removed = [];
+    for (let j = 0; j < 7; j++) {
+      const id = (frame * 11 + j * 3) % 37;
+      const name = "p" + (id % 13),
+        namespace = "ns" + Math.floor(id / 13);
+      const key = namespace + "/" + name;
+      if ((frame + j) % 4 === 0 && base) {
+        live.delete(key);
+        removed.push(key);
+      } else {
+        const pod = { metadata: { name, namespace, uid: String(frame) + "-" + id } };
+        live.set(key, pod);
+        items.push(pod);
+      }
+    }
+    const merged = mergeWatchSnapshot({ ...list, revision: String(frame), baseRevision: base?.revision, items, removed }, base);
+    const expected = [...live.keys()].sort().map((k) => live.get(k));
+    assert.deepEqual(merged.snapshot.items, expected);
+    assert.equal(merged.snapshot.items, merged.base.ordered);
+    for (let j = 0; j < expected.length; j++) assert.equal(merged.snapshot.items[j], expected[j]);
+    base = merged.base;
+  }
 });

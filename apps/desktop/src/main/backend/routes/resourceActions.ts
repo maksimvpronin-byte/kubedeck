@@ -1,3 +1,4 @@
+import { requestAbortSignal } from "../requestCancellation";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AuditStore } from "../audit/auditStore";
 import { type ConfigStore } from "../config/configStore";
@@ -501,6 +502,7 @@ async function executeResourceAction(
   log: (message: string) => void,
   invalidateResourceCache: CacheInvalidator,
 ): Promise<void> {
+  const signal = requestAbortSignal(request, response);
   const payload = await readActionPayload(request);
   const plan = buildResourceActionPlan(target, payload.action, payload.replicas, payload.jobName, payload.labels);
   requireResourceActionConfirmation(payload.confirmation, target, plan);
@@ -512,7 +514,10 @@ async function executeResourceAction(
   const command = clusterCommand(configStore, target.clusterId, plan.args, plan.timeoutSeconds, plan.maxOutputBytes);
 
   try {
-    const result = await runner.run(command);
+    const result =
+      runner.helper && command.directApi && (plan.action === "cordon" || plan.action === "uncordon")
+        ? await runner.helper.setNodeScheduling(target.clusterId, target.name, plan.action, signal)
+        : await runner.run(command);
     appendActionAudit(auditStore, target, plan, { status: "success", commandPreview: result.commandPreview });
 
     try {
@@ -533,6 +538,7 @@ async function executeResourceAction(
       if (unknown || plan.action === "drain") await Promise.resolve(invalidateResourceCache(target.clusterId)).catch(() => {});
       appendActionAudit(auditStore, target, plan, { status: unknown ? "unknown" : "failed", commandPreview: error.info.commandPreview, message: error.info.message });
     }
+    if (error instanceof KubectlError && error.info.code === "CONFLICT" && command.directApi && (plan.action === "cordon" || plan.action === "uncordon")) throw new RouteInfoError(409, error.info);
     throw error;
   }
 }

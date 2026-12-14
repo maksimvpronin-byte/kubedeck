@@ -773,6 +773,12 @@ dd {
   white-space: nowrap;
 }
 
+.log-retention-notice {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-strong);
+}
+
 .logs-output {
   flex: 1 1 0;
   min-height: 0;
@@ -789,10 +795,13 @@ dd {
   word-break: normal;
   font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.5;
+  overflow-anchor: none;
 }
 
 .log-line {
+  display: block;
+  height: 1lh;
   white-space: pre;
 }
 

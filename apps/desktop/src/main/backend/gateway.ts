@@ -461,9 +461,9 @@ function dispatch(request: IncomingMessage, response: ServerResponse, options: G
       services.usageHistory,
       (clusterId) => services.connections.isConnected(clusterId),
       options.log,
-      (clusterId, resource, namespace) =>
+      (clusterId, resource, namespace, signal) =>
         services.connections.isConnected(clusterId)
-          ? services.watchManager.listFromApiWatch(clusterCommand(services.configStore, clusterId, watchArgs(resource, namespace), 0, 0), resource, namespace)
+          ? services.watchManager.listFromApiWatch(clusterCommand(services.configStore, clusterId, watchArgs(resource, namespace), 0, 0), resource, namespace, signal)
           : services.watchManager.listSnapshot(clusterId, resource, namespace),
       helper && directEnabled()
         ? (target, signal) => {
@@ -548,6 +548,7 @@ function dispatch(request: IncomingMessage, response: ServerResponse, options: G
         : undefined,
       helper
         ? (operation, target, command, signal) => {
+            if (operation === "yaml" && command.directApi) return helper.objectYaml(target, signal);
             return helper.kubectlDetail(operation, target, command, signal);
           }
         : undefined,
@@ -625,7 +626,7 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
     directApi,
     helper ? goMetricsReader(helper) : undefined,
     helper,
-    helper ? watchManager.podSource.bind(watchManager) : undefined,
+    helper ? watchManager.tableSource.bind(watchManager) : undefined,
   );
   const portForwardManager = new PortForwardManager(options.log, {
     helper,

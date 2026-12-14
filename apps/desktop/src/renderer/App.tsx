@@ -1,50 +1,50 @@
-import { lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, MouseEvent as ReactMouseEvent, SetStateAction } from "react";
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppCommandPalette } from "./components/AppCommandPalette";
-import { clusterAccentHue, ClusterRail, clusterRailLabels } from "./components/ClusterRail";
-import type { ClusterMenuActions, ClusterMenuLabels } from "./components/ClusterMenu";
-import { SidebarClusterHeader } from "./components/SidebarClusterHeader";
-import { LazyKubeconfigEditor } from "./components/LazyKubeconfigEditor";
-import { BulkActionModals } from "./components/BulkActionModals";
-import { NodeLabelsModal } from "./components/NodeLabelsModal";
-import { ErrorPanel } from "./components/ErrorPanel";
-import { LazySurface } from "./components/LazySurface";
-import { type LogDock, LogWorkspace } from "./components/LogWorkspace";
 import { AppResourceWorkspace } from "./components/AppResourceWorkspace";
 import { AppSectionRouter } from "./components/AppSectionRouter";
 import { AppSidebar } from "./components/AppSidebar";
 import { AppTopbar } from "./components/AppTopbar";
-import { ConfirmDialog } from "./components/ConfirmDialog";
+import { BulkActionModals } from "./components/BulkActionModals";
+import type { ClusterMenuActions, ClusterMenuLabels } from "./components/ClusterMenu";
+import { ClusterRail, clusterAccentHue, clusterRailLabels } from "./components/ClusterRail";
 import type { ConfirmRequest } from "./components/ConfirmDialog";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DisconnectClusterModal } from "./components/DisconnectClusterModal";
+import { ErrorPanel } from "./components/ErrorPanel";
+import { LazyKubeconfigEditor } from "./components/LazyKubeconfigEditor";
+import { LazySurface } from "./components/LazySurface";
+import { type LogDock, LogWorkspace } from "./components/LogWorkspace";
+import { NodeLabelsModal } from "./components/NodeLabelsModal";
 import { RenameClusterModal } from "./components/RenameClusterModal";
-import { useGlobalSearch } from "./hooks/useGlobalSearch";
+import { SidebarClusterHeader } from "./components/SidebarClusterHeader";
 import { useAppPreferences } from "./hooks/useAppPreferences";
+import { useBottomTerminals } from "./hooks/useBottomTerminals";
 import { useBulkResourceActions } from "./hooks/useBulkResourceActions";
 import { useClusterController } from "./hooks/useClusterController";
-import { usePersistUiState } from "./hooks/usePersistUiState";
-import { usePodUsageRefresh } from "./hooks/usePodUsageRefresh";
-import { useResourceLoader } from "./hooks/useResourceLoader";
-import type { ResourceLoadFailure } from "./hooks/useResourceLoader";
-import { currentSelectedResourceTarget, useResourceNavigation } from "./hooks/useResourceNavigation";
-import type { SelectedResourceTarget } from "./hooks/useResourceNavigation";
-import { useResourceWatch } from "./hooks/useResourceWatch";
-import { useBottomTerminals } from "./hooks/useBottomTerminals";
 import { useCommandPaletteItems } from "./hooks/useCommandPaletteItems";
 import { useCrdDefinitions } from "./hooks/useCrdDefinitions";
+import { useGlobalSearch } from "./hooks/useGlobalSearch";
 import { useNodeDiskUsage } from "./hooks/useNodeDiskUsage";
+import { usePersistUiState } from "./hooks/usePersistUiState";
+import { usePodUsageRefresh } from "./hooks/usePodUsageRefresh";
+import type { ResourceLoadFailure } from "./hooks/useResourceLoader";
+import { useResourceLoader } from "./hooks/useResourceLoader";
+import type { SelectedResourceTarget } from "./hooks/useResourceNavigation";
+import { currentSelectedResourceTarget, useResourceNavigation } from "./hooks/useResourceNavigation";
+import { useResourceWatch } from "./hooks/useResourceWatch";
 import { useResourceWorkspaceTabs } from "./hooks/useResourceWorkspaceTabs";
 import { useSectionNavigation } from "./hooks/useSectionNavigation";
-import { buildResourceTableColumns } from "./utils/resourceTableColumns";
 import { createTranslator } from "./i18n";
 import { isPlaceholderSection, normalizeStoredSection, resourceLabel, sectionForResource, visibleTabs } from "./navigation";
-import { findResourceDefinition, groupCrds } from "./utils/kubeResources";
 import type { ApiKeyUpdate, Cluster, ErrorInfo, NavigationGuard, ResourceRow, Section, Settings } from "./types";
 import { loadUiState } from "./uiState";
 import { asErrorInfo } from "./utils/errors";
-import { getAutoRefreshIntervalSeconds, shouldPollResources } from "./utils/refresh";
-import { normalizeSettingsSsh, saveStoredSshDefaults } from "./utils/sshDefaults";
+import { findResourceDefinition, groupCrds } from "./utils/kubeResources";
 import { pageHidden } from "./utils/pageVisibility";
+import { getAutoRefreshIntervalSeconds, shouldPollResources } from "./utils/refresh";
+import { buildResourceTableColumns } from "./utils/resourceTableColumns";
+import { normalizeSettingsSsh, saveStoredSshDefaults } from "./utils/sshDefaults";
 
 // One shared empty array: `rows[tab] ?? []` handed the table a new identity on
 // every render, which re-ran its filter and sort memos for nothing.
@@ -776,7 +776,7 @@ export function App() {
           ) : null}
         </section>
       </main>
-      {api ? <LogWorkspace api={api} dock={logDock} clusters={clusters} t={t} onOpenResource={openLogsResource} /> : null}
+      {api ? <LogWorkspace limits={settings?.logHistory} api={api} dock={logDock} clusters={clusters} t={t} onOpenResource={openLogsResource} /> : null}
       <ConfirmDialog request={confirmRequest} t={t} onClose={() => setConfirmRequest(null)} />
       <RenameClusterModal open={Boolean(renameTarget)} draft={renameDraft} renaming={renaming} t={t} onDraftChange={setRenameDraft} onCancel={cancelRenameCluster} onConfirm={confirmRenameCluster} />
       <AppCommandPalette

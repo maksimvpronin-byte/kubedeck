@@ -1,5 +1,5 @@
 import type { ClusterHelper } from "../clusterClient/helper";
-import { panelSignal, panelDefinitions } from "../clusterClient/panels";
+import { panelSignal, panelDefinitions, searchItems } from "../clusterClient/panels";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { namespaceExclusions } from "../../../shared/namespaceScope";
 import { type ConfigStore } from "../config/configStore";
@@ -148,7 +148,7 @@ async function searchSource(
     for (const namespaceMode of namespaceModes) {
       signal?.throwIfAborted();
       const data = helper
-        ? { items: await helper.panelObjects("search", clusterId, spec.resource, namespaceMode, signal) }
+        ? { items: await searchItems(runner, helper, clusterId, spec.resource, namespaceMode, signal) }
         : await runner.runJson(clusterCommand(configStore, clusterId, resourceArgs(spec, namespaceMode), SEARCH_KUBECTL_TIMEOUT_SECONDS, SEARCH_MAX_OUTPUT_BYTES), signal);
       const rawItems = asItems(data);
       const items = excluded.size

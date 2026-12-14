@@ -244,19 +244,11 @@ export function TerminalTab({ api, clusterId, pod, containers, container, setCon
             onChange={(value) => setShell(value as TerminalShell)}
           />
         </label>
-        <button
-          className="primary terminal-icon-action"
-          title="Connect terminal"
-          data-tooltip="Connect terminal"
-          aria-label="Connect terminal"
-          disabled={!selectedContainer || terminalBusy}
-          onClick={connect}
-        >
+        <button className="primary terminal-icon-action" data-tooltip="Connect terminal" aria-label="Connect terminal" disabled={!selectedContainer || terminalBusy} onClick={connect}>
           {connecting ? <LoaderCircle className="terminal-action-spinner" size={16} /> : <Play size={16} />}
         </button>
         <button
           className="terminal-icon-action"
-          title="Disconnect terminal"
           data-tooltip="Disconnect terminal"
           aria-label="Disconnect terminal"
           disabled={!connected && !connecting}
@@ -264,17 +256,10 @@ export function TerminalTab({ api, clusterId, pod, containers, container, setCon
         >
           <CircleStop size={16} />
         </button>
-        <button
-          className="terminal-icon-action"
-          title="Reconnect terminal"
-          data-tooltip="Reconnect terminal"
-          aria-label="Reconnect terminal"
-          disabled={!selectedContainer || connecting}
-          onClick={reconnect}
-        >
+        <button className="terminal-icon-action" data-tooltip="Reconnect terminal" aria-label="Reconnect terminal" disabled={!selectedContainer || connecting} onClick={reconnect}>
           <RotateCw size={16} />
         </button>
-        <button className="terminal-icon-action" title="Clear terminal" data-tooltip="Clear terminal" aria-label="Clear terminal" onClick={() => terminalRef.current?.clear()}>
+        <button className="terminal-icon-action" data-tooltip="Clear terminal" aria-label="Clear terminal" onClick={() => terminalRef.current?.clear()}>
           <Eraser size={16} />
         </button>
         {transport && connected ? (

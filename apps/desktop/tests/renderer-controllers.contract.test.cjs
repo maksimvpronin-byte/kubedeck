@@ -121,12 +121,14 @@ test("the cluster dropdown has not come back, and the rail is where it replaced 
 
 test("cluster rail initials stay short and readable", () => {
   const model = loadTypeScript("components/ClusterRail.tsx", { "lucide-react": { Plus: () => null } });
-  assert.equal(model.clusterInitials("production"), "PR");
-  assert.equal(model.clusterInitials("prod-eu-west"), "PE");
-  assert.equal(model.clusterInitials("  staging cluster "), "SC");
+  assert.equal(model.clusterInitials("production"), "PROD");
+  assert.equal(model.clusterInitials("prod-eu-west"), "PEW");
+  assert.equal(model.clusterInitials("  staging cluster "), "STCL");
+  assert.equal(model.clusterInitials("nfs"), "NFS");
+  assert.equal(model.clusterInitials("live"), "LIVE");
   assert.equal(model.clusterInitials("k"), "K");
   assert.equal(model.clusterInitials(""), "?");
-  assert.equal(model.clusterInitials("тест-кластер"), "ТК");
+  assert.equal(model.clusterInitials("тест-кластер"), "ТЕКЛ");
 });
 
 test("cluster rail labels the part of the name that differs", () => {
@@ -134,7 +136,7 @@ test("cluster rail labels the part of the name that differs", () => {
   const label = (clusters) => [...model.clusterRailLabels(clusters).values()];
 
   // Real-world naming: initials alone would read "K8" on almost every button.
-  assert.deepEqual(label(["k8s1", "k8s2", "k8s7", "k8s-infr", "k8s-office"].map((displayName, index) => ({ id: `c${index}`, displayName }))), ["1", "2", "7", "IN", "OF"]);
+  assert.deepEqual(label(["k8s1", "k8s2", "k8s7", "k8s-infr", "k8s-office"].map((displayName, index) => ({ id: `c${index}`, displayName }))), ["1", "2", "7", "INFR", "OFFI"]);
   assert.deepEqual(
     label([
       { id: "a", displayName: "prod-eu" },
@@ -148,16 +150,16 @@ test("cluster rail labels the part of the name that differs", () => {
       { id: "a", displayName: "production" },
       { id: "b", displayName: "staging" },
     ]),
-    ["PR", "ST"],
+    ["PROD", "STAG"],
   );
   assert.deepEqual(
     label([
       { id: "a", displayName: "k8s" },
       { id: "b", displayName: "k8s1" },
     ]),
-    ["K8", "K8"],
+    ["K8S", "K8S1"],
   );
-  assert.deepEqual(label([{ id: "a", displayName: "k8s-office" }]), ["KO"]);
+  assert.deepEqual(label([{ id: "a", displayName: "k8s-office" }]), ["K8OF"]);
 
   // The accent hue is stable per cluster id and differs between clusters.
   assert.equal(model.clusterAccentHue("cluster-a"), model.clusterAccentHue("cluster-a"));

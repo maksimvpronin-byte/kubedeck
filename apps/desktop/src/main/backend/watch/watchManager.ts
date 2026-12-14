@@ -1,3 +1,4 @@
+import { tableKind } from "../../../shared/tableRows";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -70,6 +71,8 @@ interface WatchSession {
 }
 
 export interface WatchView {
+  subscribers: number;
+  snapshot?: WatchInformer["diagnostics"];
   id: string;
   clusterId: string;
   resource: string;
@@ -293,12 +296,12 @@ export class WatchManager {
         cacheInvalidations: cleared,
       });
     };
-    const clearPodSources = () => {
-      if (key.resource === "pods") clearAggregateSourceCache(key.clusterId, "pods");
+    const clearTableSources = () => {
+      if (tableKind(key.resource)) clearAggregateSourceCache(key.clusterId, key.resource);
     };
     const callbacks: InformerCallbacks = {
       unsynced: () => {
-        clearPodSources();
+        clearTableSources();
         this.cache.clearResource(key.clusterId, key.resource, key.namespace, "watch.unsynced");
       },
       changed: (change) => publishChange(change.namespace, change.name, change.eventType),
@@ -310,7 +313,7 @@ export class WatchManager {
       },
       failed: (error: KubectlError) => {
         if (session.status !== "running") return;
-        clearPodSources();
+        clearTableSources();
         this.cache.clearResource(key.clusterId, key.resource, key.namespace, "watch.failed");
         this.apiWatchFailedAt.set(normalizedKey(key), this.now());
         session.status = "failed";
@@ -346,7 +349,7 @@ export class WatchManager {
       informer.stop();
       throw new WatchStartError("WATCH_START_FAILED", "Cluster was disconnected while the watch was starting", "", informer.preview);
     }
-    clearPodSources();
+    clearTableSources();
     session.informer = informer;
     session.commandPreview = informer.preview;
     this.sessions.set(session.id, session);
@@ -379,33 +382,33 @@ export class WatchManager {
     return matched.session.informer?.snapshot(matched.filter) ?? null;
   }
 
-  // Borrow only a synchronized, unfiltered Pod watch. Panel reads must
+  // Borrow only a synchronized, full-field table watch. Panel reads must
   // neither create a watch nor keep an otherwise idle table watch alive.
-  podSource(clusterId: string, namespace: string) {
-    const matched = this.snapshotSession(clusterId, "pods", namespace);
+  tableSource(clusterId: string, resource: string, namespace: string) {
+    const kind = tableKind(resource);
+    if (!kind) return undefined;
+    const matched = this.snapshotSession(clusterId, resource, namespace);
     const informer = matched?.session.informer;
     if (!matched || !informer?.snapshotAsync) return undefined;
     const { session, filter } = matched;
-    // cacheEvents is local to this session and advances on RESYNC as well
-    // as individual changes. A different revision bypasses the panel TTL.
     return {
-      revision: session.id + "/" + session.cacheEvents,
-      read: async (signal: AbortSignal) => {
+      read: async (signal?: AbortSignal, maxBytes = Infinity) => {
         const data = await informer.snapshotAsync?.(filter, signal);
-        signal.throwIfAborted();
-        if (!data || data.apiVersion !== "v1" || data.kind !== "PodList" || !Array.isArray(data.items)) return null;
-        return this.snapshotSession(clusterId, "pods", namespace)?.session === session ? data.items : null;
+        signal?.throwIfAborted();
+        if (!data || typeof data.tableSnapshotBytes !== "number" || !Number.isSafeInteger(data.tableSnapshotBytes) || data.tableSnapshotBytes < 1024 || data.tableSnapshotBytes > maxBytes) return null;
+        if (data.apiVersion !== (resource === "deployments" ? "apps/v1" : "v1") || data.kind !== kind || !Array.isArray(data.items)) return null;
+        return this.snapshotSession(clusterId, resource, namespace)?.session === session ? data.items : null;
       },
     };
   }
 
-  private async listWatchSnapshot(clusterId: string, resource: string, namespace: string): Promise<Record<string, unknown> | null> {
+  private async listWatchSnapshot(clusterId: string, resource: string, namespace: string, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
     const matched = this.snapshotSession(clusterId, resource, namespace);
     const informer = matched?.session.informer;
     if (!matched || !informer) return null;
     matched.session.lastWantedAt = this.now();
     if (!informer.snapshotAsync) return informer.snapshot(matched.filter);
-    const snapshot = await informer.snapshotAsync(matched.filter);
+    const snapshot = await informer.snapshotAsync(matched.filter, signal);
     return this.snapshotSession(clusterId, resource, namespace)?.session === matched.session ? snapshot : null;
   }
 
@@ -413,8 +416,9 @@ export class WatchManager {
   // and waiting for one already starting: a table's load and its watch then
   // read the list once, not twice side by side. Null when the scope cannot
   // be watched over the API, so the load reads the server itself.
-  async listFromApiWatch(command: KubectlCommand, resource: string, namespace: string): Promise<Record<string, unknown> | null> {
-    const ready = await this.listWatchSnapshot(command.clusterId, resource, namespace);
+  async listFromApiWatch(command: KubectlCommand, resource: string, namespace: string, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+    const ready = await this.listWatchSnapshot(command.clusterId, resource, namespace, signal);
+    signal?.throwIfAborted();
     if (ready || !this.apiWatch || this.closed) return ready;
     const key: WatchKey = { clusterId: command.clusterId, resource: resource.trim().toLowerCase(), namespace: normalizeNamespace(namespace) };
     const keyText = normalizedKey(key);
@@ -434,7 +438,8 @@ export class WatchManager {
       if (generation === this.clusterGeneration(command.clusterId)) this.apiWatchFailedAt.set(keyText, this.now());
       return null;
     }
-    return this.listWatchSnapshot(command.clusterId, resource, namespace);
+    signal?.throwIfAborted();
+    return this.listWatchSnapshot(command.clusterId, resource, namespace, signal);
   }
 
   // KubeDeck just changed something on this cluster: until a watch reports
@@ -777,6 +782,8 @@ export class WatchManager {
       stdoutLines: session.stdoutLines,
       stderrLines: session.stderrLines,
       cacheEvents: session.cacheEvents,
+      subscribers: session.status === "running" ? this.eventHub.subscriberCount(session.key) : 0,
+      snapshot: session.informer?.diagnostics,
       cacheInvalidations: session.cacheInvalidations,
       exitCode: session.exitCode,
       stoppedByUser: session.stoppedByUser,

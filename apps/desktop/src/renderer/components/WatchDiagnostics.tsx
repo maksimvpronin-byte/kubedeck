@@ -219,6 +219,35 @@ function WatchEntry({ watch, t, stopping, onStop }: { watch: WatchSession; t: (k
           {t("watch.cacheInvalidations")}: {watch.cacheInvalidations ?? 0}
         </span>
       </div>
+      <div className="table-counters">
+        <span>
+          {t("watch.subscribers")}: {watch.subscribers ?? 0}
+        </span>
+        {watch.snapshot && (
+          <>
+            <span>
+              Go · {t("cache.delta")}: {watch.snapshot.deltas}
+            </span>
+            <span>
+              Go · {t("cache.full")}: {watch.snapshot.full}
+            </span>
+            {watch.snapshot.lastReason && (
+              <span>
+                {t("cache.lastReason")}: {t("cache.reason." + watch.snapshot.lastReason)}
+              </span>
+            )}
+            {watch.snapshot.ageSeconds !== undefined && (
+              <span>
+                {t("watch.snapshotAge")}: {formatElapsed(watch.snapshot.ageSeconds * 1000)}
+              </span>
+            )}
+            <span>Gateway · {Math.ceil(watch.snapshot.bytes / 1024)} KiB</span>
+            <span>
+              {t("cache.evictions")}: {watch.snapshot.evictions}
+            </span>
+          </>
+        )}
+      </div>
       <div className="watch-entry-command" title={watch.commandPreview}>
         {watch.commandPreview}
       </div>

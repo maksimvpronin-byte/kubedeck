@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { ResourceTable } from "../apps/desktop/src/renderer/components/ResourceTable";
+import { createWatchRefreshCoalescer } from "../apps/desktop/src/renderer/hooks/useResourceWatch";
 import { buildResourceTableColumns } from "../apps/desktop/src/renderer/utils/resourceTableColumns";
 import { applyTableParts, tableParts } from "../apps/desktop/src/shared/tableRows";
 import "../apps/desktop/src/renderer/styles/tokens.css";
@@ -14,7 +15,7 @@ function Table({ rows, commit }) {
   React.useLayoutEffect(commit, [commit]);
   return <ResourceTable columns={columns} title="Pods" rows={rows} loading={false} onRefresh={() => {}} stateKey="pods" filterLabel="Filter" refreshLabel="Refresh" />;
 }
-window.measureFrames = async () => {
+window.measureFrames = async (events, baseline = true) => {
   const results = [];
   for (const mode of ["full", "one"]) {
     let rows = fixtureRows();
@@ -29,6 +30,18 @@ window.measureFrames = async () => {
       );
       await frame();
       window.rowRenders = 0;
+      const event = performance.now();
+      if (events)
+        await new Promise((resolve) => {
+          const queue = createWatchRefreshCoalescer(
+            resolve,
+            (fn, ms) => window.setTimeout(fn, ms),
+            (id) => window.clearTimeout(id),
+            () => performance.now(),
+            baseline ? {} : { debounceMs: 320 },
+          );
+          queue.requestRefresh();
+        });
       const start = performance.now();
       const items = JSON.parse(wire);
       rows = mode === "full" ? items : applyTableParts(base, items);
@@ -47,11 +60,11 @@ window.measureFrames = async () => {
       const elapsed = (await frame()) - start;
       if (i >= 5) {
         if (!window.rowRenders || (mode === "one" && window.rowRenders !== 1)) throw Error("Unexpected row renders " + window.rowRenders);
-        samples.push({ commit, elapsed, renders: window.rowRenders });
+        samples.push({ debounce: start - event, eventToDom: start - event + commit, commit, elapsed, renders: window.rowRenders });
       }
     }
     const p95 = (field) => samples.map((s) => s[field]).sort((a, b) => a - b)[28];
-    results.push({ mode, rowsP95: p95("renders"), commitP95: p95("commit"), frameP95: p95("elapsed") });
+    results.push({ mode, ...(events ? { debounceP95: p95("debounce"), eventToDomP95: p95("eventToDom") } : {}), rowsP95: p95("renders"), commitP95: p95("commit"), frameP95: p95("elapsed") });
   }
   return results;
 };
@@ -68,7 +81,7 @@ const fixtureRows = () =>
     restarts: 0,
   }));
 
-window.mountAndClose = async () => {
+window.mountTable = async () => {
   await new Promise((resolve) =>
     root.render(
       <Table
@@ -80,6 +93,9 @@ window.mountAndClose = async () => {
     ),
   );
   await frame();
+  if (!document.querySelector("tbody")) throw Error("Missing table");
+};
+window.closeTable = async () => {
   root.render(null);
   await frame();
   await frame();

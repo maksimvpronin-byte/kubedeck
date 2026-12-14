@@ -52,9 +52,12 @@ func (w *ObjectWatch) recordChange(key string) {
 
 type WatchSnapshot struct {
 	ObjectList
-	Revision     string   `json:"revision,omitempty"`
-	BaseRevision string   `json:"baseRevision,omitempty"`
-	Removed      []string `json:"removed,omitempty"`
+	// Only a full supported table watch can serve other readers. Include the
+	// enclosing JSON allowance used by listProjectedPages, even for deltas.
+	TableSnapshotBytes int      `json:"tableSnapshotBytes,omitempty"`
+	Revision           string   `json:"revision,omitempty"`
+	BaseRevision       string   `json:"baseRevision,omitempty"`
+	Removed            []string `json:"removed,omitempty"`
 }
 
 func (w *ObjectWatch) SnapshotSince(namespace, since string) (*WatchSnapshot, bool) {
@@ -65,6 +68,9 @@ func (w *ObjectWatch) SnapshotSince(namespace, since string) (*WatchSnapshot, bo
 	}
 	out := &WatchSnapshot{ObjectList: ObjectList{Kind: w.definition.Kind + "List", APIVersion: w.gvr.GroupVersion().String(), Metadata: metav1.ListMeta{ResourceVersion: w.rv}}}
 	matches := func(key string) bool { return namespace == "" || strings.HasPrefix(key, namespace+"/") }
+	if w.supportsChanges() {
+		out.TableSnapshotBytes = 1024 + w.size + len(w.items)
+	}
 	var keys []string
 	if w.supportsChanges() {
 		j := &w.journal

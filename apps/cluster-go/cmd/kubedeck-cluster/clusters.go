@@ -377,7 +377,7 @@ func (registry *clusterRegistry) objectDetails(w http.ResponseWriter, r *http.Re
 	name, namespace, resource := query.Get("name"), query.Get("namespace"), query.Get("resource")
 	operation := query.Get("operation")
 	if len(name) == 0 || len(name) > 253 || len(namespace) > 253 || len(resource) > 128 ||
-		(operation != "events" && operation != "endpoints") ||
+		(operation != "events" && operation != "endpoints" && operation != "yaml") ||
 		(operation == "endpoints" && (namespace == "" || namespace == "_cluster")) {
 		http.Error(w, "Invalid resource detail parameters", http.StatusBadRequest)
 		return
@@ -394,6 +394,9 @@ func (registry *clusterRegistry) objectDetails(w http.ResponseWriter, r *http.Re
 		return
 	}
 	timeout := 60 * time.Second
+	if operation == "yaml" {
+		timeout = 30 * time.Second
+	}
 	if operation == "endpoints" {
 		timeout = 15 * time.Second
 	}
@@ -408,8 +411,11 @@ func (registry *clusterRegistry) objectDetails(w http.ResponseWriter, r *http.Re
 
 	var object any
 	var events *cluster.ObjectList
+	var manifest []byte
 	var err error
-	if operation == "endpoints" {
+	if operation == "yaml" {
+		manifest, err = entry.client.ObjectYAML(entry.lifetime, ctx, resource, namespace, name)
+	} else if operation == "endpoints" {
 		object, err = entry.client.ServiceEndpointSlices(ctx, namespace, name)
 	} else {
 		target, getErr := entry.client.GetObject(entry.lifetime, ctx, resource, namespace, name)
@@ -436,6 +442,10 @@ func (registry *clusterRegistry) objectDetails(w http.ResponseWriter, r *http.Re
 		http.Error(w, "Resource detail exceeds its size limit", http.StatusRequestEntityTooLarge)
 	case err != nil:
 		http.Error(w, "Resource detail request failed", http.StatusBadGateway)
+	case operation == "yaml":
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(manifest)
 	default:
 		w.Header().Set("Content-Type", "application/json")
 		if operation == "events" {

@@ -1,3 +1,10 @@
+## 3.2.0 - Faster log viewing and configurable history
+
+- Browse long Pod and Deployment logs without rendering every line. Follow keeps your place while you read older messages.
+- Set local history limits in Settings > General. Defaults are 100,000 lines and 32 MiB of text per session, with 128 MiB shared across windows. A notice shows how many older lines were removed.
+- Cluster buttons show up to four characters. Watch and cache diagnostics explain when tables reload and how many rows changed.
+- Direct API mode reads YAML and handles node cordon and uncordon through client-go. An uncertain update triggers a status check without repeating the write.
+
 ## 3.1.0 - Incremental Kubernetes table updates
 
 - Pods, Deployments, Services and Nodes reuse unchanged rows during live refreshes. A replacement object with the same name gets its own selection.

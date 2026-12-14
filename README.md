@@ -1,4 +1,4 @@
-# KubeDeck 3.1.0
+# KubeDeck 3.2.0
 
 [English](./README.md) | [Русский](./README.ru.md)
 
@@ -15,7 +15,7 @@ KubeDeck uses a Node gateway inside Electron. The bundled Go helper runs cluster
 - YAML editing with collapsible sections, dry-run, and apply;
 - Describe, Events, Problems, and Related Resources covering Ingress, Traefik IngressRoutes and Gateway API routes;
 - Service endpoints, shown from EndpointSlices in the resource summary;
-- Pod and Deployment logs;
+- searchable Pod and Deployment logs with configurable local history (Settings → General → Log history);
 - a persistent, vertically resizable bottom workspace for Pod Terminal and Node SSH sessions;
 - Port Forward;
 - delete, restart, redeploy, scale, cordon, uncordon, and drain actions, and label changes on many nodes at once; bulk actions go out as one request, and a bulk drain cordons every selected node before the first drain;
@@ -42,7 +42,7 @@ KubeDeck uses a Node gateway inside Electron. The bundled Go helper runs cluster
 |---|---|---|
 | Desktop UI | Electron, React, TypeScript | Resource tables, drawers, YAML, logs, and terminals |
 | Runtime | Node.js + Go | Gateway, cache and audit in Electron, Kubernetes access through Go |
-| Kubernetes CLI | System `kubectl` | YAML, describe, resource actions and reads with direct API access disabled |
+| Kubernetes CLI | System `kubectl` | Describe, dry-run, apply, drain, other CLI actions and reads with direct API access disabled |
 | Pod terminal | client-go | The Node rollback mode uses `node-pty` |
 | SSH | `ssh2` | Kubernetes node connections |
 
@@ -171,9 +171,9 @@ The builder verifies the Gateway and Go release contract, prepares the native mo
 Output:
 
 ```text
-apps\desktop\release\KubeDeck-Setup-3.1.0-x64.exe
-apps\desktop\release\KubeDeck-Setup-3.1.0-x64.msi
-apps\desktop\release\KubeDeck-Portable-3.1.0-x64.exe
+apps\desktop\release\KubeDeck-Setup-3.2.0-x64.exe
+apps\desktop\release\KubeDeck-Setup-3.2.0-x64.msi
+apps\desktop\release\KubeDeck-Portable-3.2.0-x64.exe
 ```
 
 The MSI installs for all users and requires administrator privileges. Update by installing the newer MSI. The EXE installer supports in-app updates.
@@ -187,8 +187,8 @@ npm run package:mac
 Outputs:
 
 ```text
-apps/desktop/release/KubeDeck-3.1.0-arm64.dmg
-apps/desktop/release/KubeDeck-3.1.0-arm64.zip
+apps/desktop/release/KubeDeck-3.2.0-arm64.dmg
+apps/desktop/release/KubeDeck-3.2.0-arm64.zip
 ```
 
 The macOS package is not signed with an Apple Developer ID and is not notarized. On first launch, use Finder → Applications → Control-click KubeDeck → Open.
@@ -202,7 +202,7 @@ npm run package:linux
 Output:
 
 ```text
-apps/desktop/release/KubeDeck-3.1.0-x86_64.AppImage
+apps/desktop/release/KubeDeck-3.2.0-x86_64.AppImage
 ```
 
 The builder runs the full source gate, rebuilds `node-pty` for Electron, produces the AppImage, and validates the release payload. The AppImage is not signed.
@@ -229,7 +229,7 @@ If Node.js must use proxy variables for an Electron download, enable environment
 
 KubeDeck uses either `kubectl` from `PATH` or an absolute executable path configured in Settings.
 
-Direct API access switches lists, watches and logs between client-go and system `kubectl`. Terminal, exec, Secrets and port forwarding use the API in both Go modes. Start with `KUBEDECK_CLUSTER_BACKEND=node` for diagnostic rollback. Check the selection at `/migration/status`.
+Direct API access switches lists, watches, logs, YAML reads, cordon and uncordon between client-go and system `kubectl`. Terminal, exec, Secrets and port forwarding use the API in both Go modes. Start with `KUBEDECK_CLUSTER_BACKEND=node` for diagnostic rollback. Check the selection at `/migration/status`.
 
 ```bash
 kubectl version --client
@@ -290,9 +290,11 @@ Linux:
 
 ## Documentation
 
-- [Release notes 3.1.0](./docs/releases/RELEASE_NOTES_3.1.0.md)
+- [Release notes 3.2.0](./docs/releases/RELEASE_NOTES_3.2.0.md)
 - [Go performance plan for tables, panels and search](./docs/go-runtime-performance-plan.md)
-- [Regression checklist 3.1.0](./docs/releases/REGRESSION_CHECKLIST_3.1.0.md)
+- [Next steps for the Go runtime after 3.1.0](./docs/go-runtime-next-plan.md)
+- [Interface performance and log history limits](./docs/ui-performance-plan.md)
+- [Regression checklist 3.2.0](./docs/releases/REGRESSION_CHECKLIST_3.2.0.md)
 - [Node migration status](./NODE_MIGRATION_PROGRESS.md)
 - [Third-party notices](./docs/third-party-notices.md)
 

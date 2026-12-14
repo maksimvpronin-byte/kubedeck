@@ -7,11 +7,31 @@ export function runtimeOptions(selection: string | undefined) {
 }
 
 export function operationRegistry(directApi: boolean) {
-  const reads = directApi ? "client-go" : "kubectl";
+  const configured = directApi ? "client-go" : "kubectl";
   return [
     {
-      operations: ["namespaces", "discovery", "lists", "watch", "overview", "problems", "search", "related", "events", "endpoints", "metrics", "logs", "follow", "deploymentLogs"],
-      transport: reads,
+      operations: [
+        "namespaces",
+        "discovery",
+        "lists",
+        "watch",
+        "overview",
+        "problems",
+        "search",
+        "related",
+        "events",
+        "endpoints",
+        "metrics",
+        "logs",
+        "follow",
+        "deploymentLogs",
+        "yaml",
+        "cordon",
+        "uncordon",
+        "bulkCordon",
+        "bulkUncordon",
+      ],
+      transport: configured,
       reason: "directApi",
       test: "cluster-helper.integration",
     },
@@ -21,9 +41,9 @@ export function operationRegistry(directApi: boolean) {
       reason: "Kubernetes subresources and versioned writes",
       test: "cluster-helper.integration",
     },
-    { operations: ["yaml", "describe", "dry-run", "apply"], transport: "kubectl", reason: "CLI printers and client-side apply", test: "yaml" },
+    { operations: ["describe", "dry-run", "apply"], transport: "kubectl", reason: "CLI printers and client-side apply", test: "yaml" },
     {
-      operations: ["scale", "cordon", "uncordon", "label", "restart", "redeploy", "trigger", "delete", "drain", "bulk"],
+      operations: ["scale", "label", "restart", "redeploy", "trigger", "delete", "drain", "bulk"],
       transport: "kubectl",
       reason: "kubectl compatibility and partial output",
       test: "resource-actions",

@@ -1,6 +1,6 @@
 {
   "name": "kubedeck",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "private": true,
   "license": "Apache-2.0",
   "workspaces": [
@@ -23,6 +23,7 @@
     "package:linux": "bash ./scripts/build-linux.sh",
     "lint:css": "node scripts/css-cascade.cjs report --check",
     "preperf:cluster": "tsc -p apps/desktop/tsconfig.main.json && npm --workspace apps/desktop run build:cluster-helper",
+    "perf:logs": "node --test apps/desktop/tests/log-colors-dom.contract.test.cjs apps/desktop/tests/pod-logs-follow-dom.contract.test.cjs && node scripts/perf-frame.cjs --logs",
     "perf:frame": "node scripts/perf-frame.cjs",
     "perf:cluster": "node scripts/perf-cluster.cjs",
     "smoke:cluster": "node scripts/cluster-smoke.cjs"

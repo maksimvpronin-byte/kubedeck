@@ -1,10 +1,12 @@
 import { ExternalLink } from "lucide-react";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { defaultLogLimits, type LogLimits } from "../../shared/logLimits";
 import type { ApiClient } from "../api";
 import type { LogPreferences } from "../hooks/usePodDrawerLogs";
 import type { Cluster } from "../types";
 import { type DetachedWindow, openDetachedWindow } from "../utils/detachedWindow";
+import { LogBudget } from "../utils/logBudget";
 import type { ResourceWorkspaceTab } from "../utils/workspaceTabs";
 
 const LogSession = lazy(() => import("./LogSession").then((module) => ({ default: module.LogSession })));
@@ -15,6 +17,7 @@ export interface LogDock {
 }
 
 interface Props {
+  limits?: LogLimits;
   api: ApiClient;
   dock: LogDock | null;
   clusters: Cluster[];
@@ -28,7 +31,9 @@ interface DetachedLogs {
   lifetime: AbortController;
 }
 
-export function LogWorkspace({ api, dock, clusters, t, onOpenResource }: Props) {
+export function LogWorkspace({ limits = defaultLogLimits, api, dock, clusters, t, onOpenResource }: Props) {
+  const [budget] = useState(() => new LogBudget(limits));
+  useLayoutEffect(() => budget.configure(limits), [budget, limits]);
   const [windows, setWindows] = useState<DetachedLogs[]>([]);
   const [returning, setReturning] = useState<string | null>(null);
   const [failedReturn, setFailedReturn] = useState<string | null>(null);
@@ -121,6 +126,7 @@ export function LogWorkspace({ api, dock, clusters, t, onOpenResource }: Props) 
         const title = titleFor(target, t);
         return (
           <LogSession
+            budget={budget}
             key={target.id}
             api={api}
             target={target}

@@ -2,6 +2,8 @@ package cluster
 
 import (
 	"encoding/json"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -92,6 +94,93 @@ func TestWatchChangeScope(t *testing.T) {
 		w.compact = true
 		if w.supportsChanges() {
 			t.Errorf("%s compact projection should not retain a journal", tc.resource)
+		}
+	}
+}
+
+// The Gateway tests render the same inputs and compare every serialized row
+// field. Here we verify that the journal preserves their complete payloads.
+func TestPodRowFixturesThroughJournal(t *testing.T) {
+	data, err := os.ReadFile("../../../desktop/tests/fixtures/pod-rows.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Input json.RawMessage
+		Row   struct{ UID string }
+	}
+	if err = json.Unmarshal(data, &cases); err != nil || len(cases) != 2 {
+		t.Fatalf("invalid fixtures: %v", err)
+	}
+	w := &ObjectWatch{synced: true, items: map[string]json.RawMessage{}, definition: metav1.APIResource{Kind: "Pod"}, gvr: schema.GroupVersionResource{Version: "v1", Resource: "pods"}}
+	w.journal.reset()
+	initial, _ := w.SnapshotSince("", "")
+	since := initial.Revision
+	for _, event := range []struct {
+		kind  watch.EventType
+		index int
+	}{{watch.Added, 0}, {watch.Deleted, 0}, {watch.Added, 1}, {watch.Deleted, 0}} {
+		var pod unstructured.Unstructured
+		if err = json.Unmarshal(cases[event.index].Input, &pod); err != nil {
+			t.Fatal(err)
+		}
+		if err = w.apply(watch.Event{Type: event.kind, Object: &pod}, func(WatchNotice) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		delta, ok := w.SnapshotSince("blue", since)
+		if !ok || delta.BaseRevision != since {
+			t.Fatal(delta)
+		}
+		if event.kind == watch.Added {
+			var actual unstructured.Unstructured
+			if len(delta.Items) != 1 || json.Unmarshal(delta.Items[0], &actual) != nil || !reflect.DeepEqual(actual.Object, pod.Object) || string(actual.GetUID()) != cases[event.index].Row.UID {
+				t.Fatalf("wrong Pod projection: %s", delta.Items)
+			}
+		} else if len(delta.Items) != 0 || (delta.Revision != since && !reflect.DeepEqual(delta.Removed, []string{"blue/api"})) {
+			t.Fatal(delta)
+		}
+		since = delta.Revision
+	}
+	full, _ := w.SnapshotSince("blue", "")
+	if len(full.Items) != 1 || !strings.Contains(string(full.Items[0]), `"uid":"new"`) {
+		t.Fatal(full)
+	}
+}
+
+func TestPanelPodSnapshotBudget(t *testing.T) {
+	for _, tc := range []struct {
+		resource string
+		compact  bool
+		want     int
+	}{
+		{"pods", false, 1024 + 5 + 1}, {"pods", true, 0}, {"secrets", false, 0}, {"services", false, 1030},
+	} {
+		w := &ObjectWatch{synced: true, compact: tc.compact, size: 5, items: map[string]json.RawMessage{"ns/a": json.RawMessage(`"pod"`)}, gvr: schema.GroupVersionResource{Version: "v1", Resource: tc.resource}}
+		w.journal.reset()
+		full, _ := w.SnapshotSince("", "")
+		delta, _ := w.SnapshotSince("", full.Revision)
+		if full.TableSnapshotBytes != tc.want || delta.TableSnapshotBytes != tc.want {
+			t.Fatal(tc, full, delta)
+		}
+	}
+}
+
+func TestJournalPayloadBudget(t *testing.T) {
+	w := &ObjectWatch{gvr: schema.GroupVersionResource{Version: "v1", Resource: "pods"}}
+	for _, keyBytes := range []int{13, 14, 256, 300} {
+		w.journal.reset()
+		key := strings.Repeat("x", keyBytes)
+		count := min(maxChanges, maxKeyBytes/keyBytes)
+		for range count {
+			w.recordChange(key)
+		}
+		if len(w.journal.keys) != count || w.journal.bytes != count*keyBytes {
+			t.Fatal("incorrect journal size")
+		}
+		t.Logf("%d touches, %d key bytes, %d allocated string slots", count, w.journal.bytes, cap(w.journal.keys))
+		w.recordChange(key)
+		if w.journal.keys != nil || w.journal.bytes != 0 {
+			t.Fatal("journal retained keys on overflow")
 		}
 	}
 }

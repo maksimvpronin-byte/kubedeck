@@ -1,3 +1,4 @@
+import { tableReport } from "../utils/tableDiagnostics";
 import { useEffect, useMemo, useState } from "react";
 import type { ApiClient } from "../api";
 import type { Cluster, ResourceCacheStatus } from "../types";
@@ -48,6 +49,18 @@ export function ResourceCacheDiagnostics({
     }
   }
 
+  async function copyReport() {
+    if (!api) return;
+    try {
+      const [cache, watch] = await Promise.all([api.resourceCacheStatus(), api.watchStatus()]);
+      await navigator.clipboard.writeText(JSON.stringify(tableReport(cache, watch, activeCluster?.id), null, 2));
+      setStatus(cache);
+      setLocalMessage(t("cache.copied"));
+      ownedError.clear();
+    } catch (error) {
+      ownedError.report(asErrorInfo(error));
+    }
+  }
   async function clearCache(clusterOnly = false) {
     if (!api) return;
     setClearing(true);
@@ -78,6 +91,9 @@ export function ResourceCacheDiagnostics({
         </div>
         <div className="cache-diagnostics-actions">
           <AsyncActionButton phase={refreshFeedback.phase} labels={refreshActionLabels(t)} onClick={() => void refreshFeedback.run(loadStatus)} disabled={!api || loading || clearing} />
+          <button disabled={!api || loading || clearing} onClick={() => void copyReport()}>
+            {t("cache.copyReport")}
+          </button>
           <button onClick={() => void clearCache(false)} disabled={!api || loading || clearing}>
             {clearing ? t("cache.clearing") : t("cache.clearAll")}
           </button>
@@ -94,6 +110,36 @@ export function ResourceCacheDiagnostics({
         <CacheMetric label={t("cache.visibleEntries")} value={String(visibleEntries.length)} />
       </div>
 
+      {status?.tables
+        ?.filter((row) => !activeCluster || row.clusterId === activeCluster.id)
+        .map((row) => (
+          <div className="table-counters" key={row.clusterId + ":" + row.resource}>
+            <strong>Gateway · {row.resource}</strong>
+            <span>
+              {t("cache.rows")}: {row.lastRows} / {row.recalculated}
+            </span>
+            <span>
+              {t("cache.hits")}: {row.hits}
+            </span>
+            <span>
+              {t("cache.evictions")}: {row.evictions}
+            </span>
+            <span>
+              {t("cache.fallbackLists")}: {row.fallbackLists ?? 0}
+            </span>
+            <span>
+              {t("cache.delta")}: {row.deltas}
+            </span>
+            <span>
+              {t("cache.full")}: {row.full}
+            </span>
+            {row.lastReason && (
+              <span>
+                {t("cache.lastReason")}: {t("cache.reason." + row.lastReason)}
+              </span>
+            )}
+          </div>
+        ))}
       {localMessage ? <p className="cache-message">{localMessage}</p> : null}
 
       {visibleEntries.length ? (

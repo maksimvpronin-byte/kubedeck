@@ -1,18 +1,19 @@
+import type { LucideIcon } from "lucide-react";
+import { Activity, History, KeyRound, Server, SlidersHorizontal, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { type LogLimits, logLimitOptions, normalizeLogLimits } from "../../shared/logLimits";
 import type { ApiClient } from "../api";
 import type { ApiKeyUpdate, Cluster, ErrorInfo, KnownSshHost, Settings, SshAuthMethod } from "../types";
+import { loadUiState, saveUiState } from "../uiState";
+import { toErrorInfo } from "../utils/errors";
 import { normalizeRefreshIntervalSeconds, REFRESH_INTERVAL_OPTIONS_SECONDS } from "../utils/refresh";
 import { normalizeSettingsSsh, normalizeSshPort, normalizeSshSettings, saveStoredSshDefaults } from "../utils/sshDefaults";
 import { applyThemePreference, THEME_OPTIONS } from "../utils/theme";
-import { toErrorInfo } from "../utils/errors";
+import { AuditPanel } from "./AuditPanel";
 import { ClusterPanel } from "./ClusterPanel";
 import { KubeconfigEditorModal } from "./KubeconfigEditorModal";
 import { ResourceCacheDiagnostics } from "./ResourceCacheDiagnostics";
 import { WatchDiagnostics } from "./WatchDiagnostics";
-import { AuditPanel } from "./AuditPanel";
-import { Activity, History, KeyRound, Server, SlidersHorizontal, Sparkles } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
-import { loadUiState, saveUiState } from "../uiState";
 
 type SettingsSection = "general" | "clusters" | "ssh" | "llm" | "diagnostics" | "activity";
 
@@ -149,6 +150,7 @@ export function SettingsPanel({
     const same = (left: unknown, right: unknown) => stableJson(left) === stableJson(right);
     if (
       current.kubectlPath !== saved.kubectlPath ||
+      !same(current.logHistory, saved.logHistory) ||
       current.directApi !== saved.directApi ||
       current.theme !== saved.theme ||
       current.language !== saved.language ||
@@ -373,6 +375,24 @@ export function SettingsPanel({
                 </div>
               </div>
               <div className="settings-card">
+                <h3>{t("settings.logHistory")}</h3>
+                <p className="settings-hint">{t("settings.logHistoryHint")}</p>
+                <div className="settings-grid-two">
+                  {(Object.keys(logLimitOptions) as (keyof LogLimits)[]).map((key) => (
+                    <label key={key}>
+                      {t("settings.logHistory." + key)}
+                      <select value={draft.logHistory[key]} onChange={(event) => setDraft({ ...draft, logHistory: normalizeLogLimits({ ...draft.logHistory, [key]: Number(event.target.value) }) })}>
+                        {logLimitOptions[key].map((n) => (
+                          <option key={n} value={n} disabled={key === "sessionMiB" && n > draft.logHistory.totalMiB}>
+                            {n.toLocaleString()}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div className="settings-card">
                 <fieldset className="theme-picker">
                   <legend>{t("settings.theme")}</legend>
                   <div className="theme-picker-grid">
@@ -593,6 +613,7 @@ function normalizeSettings(settings: Settings): Settings {
     ...normalizeSettingsSsh(settings),
     // Settings saved before the option existed read as on, as the backend does.
     directApi: settings.directApi !== false,
+    logHistory: normalizeLogLimits(settings.logHistory),
     llm: normalizeLlmSettings(settings.llm),
   };
 }

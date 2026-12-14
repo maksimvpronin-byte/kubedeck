@@ -69,7 +69,7 @@ export function BulkActionModals(props: Props) {
               </div>
             ) : null}
             <div className="node-action-confirm-section">
-              <div className="node-action-confirm-label">Command preview</div>
+              <div className="node-action-confirm-label">{nodeAction.action === "drain" ? "Command preview" : "kubectl equivalent"}</div>
               <pre className="node-action-confirm-command">{nodeAction.commandPreview}</pre>
             </div>
             <div className="node-action-confirm-actions modal-actions">

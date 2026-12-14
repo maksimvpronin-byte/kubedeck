@@ -451,7 +451,7 @@
   transform: translate(0, 0);
 }
 
-.drawer .logs-toolbar button.logs-icon-action {
+.logs-viewer button.logs-icon-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -459,38 +459,35 @@
   min-width: 32px;
   height: 32px;
   min-height: 32px;
-  /* Load-bearing, and the only two in this file that are. The shared button
-     rule sets 6px 12px, and an icon button is a 32px square: without this the
-     padding wins and the square stops being one. Verified by removing it -
-     see section C of docs/unseen-defects-plan.md. */
+  /* Override the shared drawer button padding when the viewer is docked. */
   padding: 0 !important;
   border-radius: 8px;
 }
 
-.drawer .logs-toolbar button.logs-icon-action svg {
+.logs-viewer button.logs-icon-action svg {
   width: 18px;
   min-width: 18px;
   height: 18px;
   stroke-width: 2.25;
 }
 
-.drawer .logs-toolbar button.logs-icon-action .async-action-labels {
+.logs-viewer button.logs-icon-action .async-action-labels {
   display: none;
 }
 
-.drawer .logs-action-tooltip {
+.logs-viewer .logs-action-tooltip {
   display: inline-flex;
   flex: 0 0 auto;
 }
 
-.drawer .logs-toolbar .logs-action-tooltip:first-of-type::after {
+.logs-toolbar .logs-action-tooltip:first-of-type::after {
   right: auto;
   left: 0;
   transform: translate(0, -3px);
 }
 
-.drawer .logs-toolbar .logs-action-tooltip:first-of-type:hover::after,
-.drawer .logs-toolbar .logs-action-tooltip:first-of-type:focus-visible::after {
+.logs-toolbar .logs-action-tooltip:first-of-type:hover::after,
+.logs-toolbar .logs-action-tooltip:first-of-type:focus-visible::after {
   transform: translate(0, 0);
 }
 

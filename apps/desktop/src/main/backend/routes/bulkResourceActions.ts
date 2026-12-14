@@ -1,3 +1,4 @@
+import { requestAbortSignal } from "../requestCancellation";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AuditStore } from "../audit/auditStore";
 import type { ConfigStore } from "../config/configStore";
@@ -24,7 +25,7 @@ import { RouteInfoError, writeRouteError } from "./routeErrors";
 
 // One request for many objects of one kind. What it saves over a request per
 // object: permissions are asked once per namespace instead of once per object,
-// a delete names every object of a namespace in one kubectl call, a cordon
+// a delete names every object of a namespace in one kubectl call, a CLI cordon
 // names every node in one, nodes that get the same labels share one, and
 // drains run side by side. Each object still gets its own result and its own
 // audit entry.
@@ -221,6 +222,7 @@ export async function executeBulkResourceAction(
   configStore: ConfigStore,
   auditStore: AuditStore,
   runner: KubectlRunner,
+  signal?: AbortSignal,
 ): Promise<BulkTargetResult[]> {
   const planned: PlannedTarget[] = payload.targets.map((entry) => {
     const target = { clusterId: route.clusterId, resource: route.resource, namespace: entry.namespace, name: entry.name };
@@ -299,7 +301,19 @@ export async function executeBulkResourceAction(
     }
   };
 
-  if (allowed.length) {
+  const action = payload.action;
+  const helper = runner.helper;
+  if (allowed.length && helper && (action === "cordon" || action === "uncordon") && configStore.load().settings.directApi) {
+    await mapWithConcurrency(allowed, BULK_CONCURRENCY, async (entry) => {
+      try {
+        const result = await helper.setNodeScheduling(route.clusterId, entry.target.name, action, signal);
+        record(entry, result.commandPreview);
+      } catch (error) {
+        const info = errorInfoOf(error, action + " failed");
+        record(entry, info.commandPreview, info);
+      }
+    });
+  } else if (allowed.length) {
     const targets = allowed.map(({ target, plan }) => ({ name: target.name, namespace: target.namespace, labels: plan.labels ? labelArgs([], plan.labels) : [] }));
     const batches = runner.helper ? await runner.helper.bulkPlan(route.clusterId, payload.action, targets) : legacyBatches(targets);
     const groups = batches.map((group) => group.map((i) => allowed[i]));
@@ -345,10 +359,11 @@ export function handleBulkResourceActionRequest(
   }
   if (!route) return false;
   const target = route;
+  const signal = requestAbortSignal(request, response);
 
   void (async () => {
     const payload = parseBulkPayload(await readJsonBody(request, BULK_REQUEST_MAX_BYTES), target);
-    const results = await executeBulkResourceAction(target, payload, configStore, auditStore, runner);
+    const results = await executeBulkResourceAction(target, payload, configStore, auditStore, runner, signal);
     if (results.some((result) => result.ok || result.error?.code === "WRITE_OUTCOME_UNKNOWN") || payload.action === "drain") {
       try {
         await invalidateResourceCache(target.clusterId);

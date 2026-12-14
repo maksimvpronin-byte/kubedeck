@@ -1,7 +1,8 @@
 import { Plus } from "lucide-react";
-import { useCallback, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { Cluster } from "../types";
+import { ClusterLabel } from "./ClusterLabel";
 import { ClusterMenu, type ClusterMenuActions, type ClusterMenuLabels, clusterTitle } from "./ClusterMenu";
 
 // Connected means KubeDeck is allowed to talk to this cluster on its own: a
@@ -16,8 +17,14 @@ export function clusterInitials(displayName: string) {
     .split(/[\s._-]+/)
     .filter(Boolean);
   if (words.length === 0) return "?";
-  if (words.length === 1) return [...words[0]].slice(0, 2).join("").toUpperCase();
-  return [[...words[0]][0], [...words[1]][0]].join("").toUpperCase();
+  if (words.length === 1) return shortLabel(words[0]);
+  const perWord = words.length === 2 ? 2 : 1;
+  return shortLabel(
+    words
+      .slice(0, 4)
+      .map((word) => [...word].slice(0, perWord).join(""))
+      .join(""),
+  );
 }
 
 function sharedPrefixLength(names: string[]) {
@@ -29,7 +36,7 @@ function sharedPrefixLength(names: string[]) {
 
 function shortLabel(value: string) {
   const compact = value.replace(/[^\p{L}\p{N}]/gu, "") || value;
-  return [...compact].slice(0, 2).join("").toUpperCase();
+  return [...compact.toUpperCase()].slice(0, 4).join("");
 }
 
 // Cluster names usually share a prefix (k8s1, k8s2, k8s-office), so plain
@@ -140,7 +147,7 @@ export function ClusterRail({
                 if (event.key === "ArrowUp") moveFocus(event, index, -1);
               }}
             >
-              <span aria-hidden="true">{labels.get(cluster.id)}</span>
+              <ClusterLabel text={labels.get(cluster.id) ?? "?"} />
               {/* The state badge is a separate element rather than a ring on
                   the button: `is-active` sets its own box-shadow and would win
                   by source order, hiding the state of the one cluster the user

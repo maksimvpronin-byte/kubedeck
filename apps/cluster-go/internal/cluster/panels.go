@@ -44,10 +44,16 @@ var builtinResources = map[string]builtinResource{
 	"storageclasses":            {"storage.k8s.io", "StorageClass", true},
 }
 
-func (c *Client) panelMapping(owner, ctx context.Context, resource, verb string) (schema.GroupVersionResource, metav1.APIResource, error) {
+func builtinMapping(resource string) (schema.GroupVersionResource, metav1.APIResource, bool) {
 	plural, group, _ := strings.Cut(resource, ".")
 	if builtin, ok := builtinResources[plural]; ok && (group == "" || group == builtin.group) {
-		return schema.GroupVersionResource{Group: builtin.group, Version: "v1", Resource: plural}, metav1.APIResource{Kind: builtin.kind, Namespaced: !builtin.clusterScoped}, nil
+		return schema.GroupVersionResource{Group: builtin.group, Version: "v1", Resource: plural}, metav1.APIResource{Kind: builtin.kind, Namespaced: !builtin.clusterScoped}, true
+	}
+	return schema.GroupVersionResource{}, metav1.APIResource{}, false
+}
+func (c *Client) panelMapping(owner, ctx context.Context, resource, verb string) (schema.GroupVersionResource, metav1.APIResource, error) {
+	if gvr, definition, ok := builtinMapping(resource); ok {
+		return gvr, definition, nil
 	}
 	catalog, _, err := c.getCatalog(owner, ctx)
 	if err != nil {

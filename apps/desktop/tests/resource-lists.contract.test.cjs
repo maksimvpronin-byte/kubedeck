@@ -1313,3 +1313,108 @@ test("revision budgets evict old scopes, skip oversized tables, secrets and CRDs
   cache.clear("one");
   assert.equal(cache.status().rowVersions, 0);
 });
+
+test("watch Pod summaries preserve golden fields across removal, recreation and changing metrics", () => {
+  const { mergeWatchSnapshot } = require("../dist/main/backend/clusterClient/watchSnapshot");
+  const { normalizeWatchRows } = require("../dist/main/backend/resources/watchRows");
+  const normalizePodSnapshot = (items) => normalizeWatchRows("pods", items).rows;
+  const { applyPodMetricsSnapshot } = require("../dist/main/backend/resources/metrics");
+  const [old, replacement] = require("./fixtures/pod-rows.json");
+  const neighbor = { metadata: { name: "web", namespace: "green", uid: "other" } };
+  const full = { kind: "PodList", apiVersion: "v1", revision: "a", items: [neighbor, old.input] };
+  const first = mergeWatchSnapshot(full);
+  const rows = normalizePodSnapshot(first.snapshot.items);
+  const wire = (value) => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(wire(rows[0]), old.row);
+  const enrich = (cpu, memory) => {
+    const result = normalizePodSnapshot(first.snapshot.items);
+    applyPodMetricsSnapshot({ allNamespaces: true, metrics: new Map(cpu ? [["blue/api", { cpu, memory }]] : []) }, result, true);
+    return result;
+  };
+  const initial = enrich("50m", "64Mi");
+  assert.equal(enrich("50m", "64Mi")[0], initial[0]);
+  const absent = normalizePodSnapshot(first.snapshot.items);
+  applyPodMetricsSnapshot(null, absent, true);
+  assert.deepEqual(wire(absent[0]), old.row);
+  const changed = enrich("50m", "32Mi");
+  assert.equal(changed[1], initial[1]);
+  assert.equal(changed[0].podMemoryUsagePercent, 13);
+  assert.equal(initial[0].podMemoryUsagePercent, 25);
+  assert.equal(enrich()[0].cpuUsage, "");
+  assert.deepEqual(wire(rows[0]), old.row);
+  const deleted = mergeWatchSnapshot({ ...full, revision: "b", baseRevision: "a", removed: ["blue/api"], items: [] }, first.base);
+  const remaining = normalizePodSnapshot(deleted.snapshot.items);
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0], rows[1]);
+  const recreated = mergeWatchSnapshot({ ...full, revision: "c", baseRevision: "b", items: [replacement.input] }, deleted.base);
+  assert.deepEqual(wire(normalizePodSnapshot(recreated.snapshot.items)), [replacement.row, wire(podSummary(neighbor))]);
+  const other = mergeWatchSnapshot(wire(full));
+  assert.notEqual(normalizePodSnapshot(other.snapshot.items)[0], rows[0]);
+});
+
+test("revision eviction charges UTF-8 bytes and protects a smaller cluster from a busy neighbour", () => {
+  const { retainRevision, payloadBytes, MAX_REVISION_BYTES } = require("../dist/main/backend/cache/revisionBudget");
+  const unicode = { message: "данные 🐳" };
+  assert.equal(payloadBytes([unicode]), Buffer.byteLength(JSON.stringify([unicode])) + 1);
+  const versions = new Map();
+  const add = (key, clusterId, count, bytes) => retainRevision(versions, key, { clusterId, count, bytes });
+  assert.ok(add("quiet", "small", 1, 1024));
+  for (let i = 0; i < 8; i++) assert.ok(add("hot" + i, "busy", 1, 1024));
+  assert.equal(versions.size, 8);
+  assert.ok(versions.has("quiet"));
+  assert.ok(!versions.has("hot0"));
+  assert.equal(add("oversized", "busy", 1, MAX_REVISION_BYTES + 1), false);
+  assert.equal(add("huge", "busy", 1, MAX_REVISION_BYTES), false);
+  assert.equal(versions.size, 8, "rejecting a candidate must not evict other entries");
+  assert.ok(add("fits", "busy", 1, MAX_REVISION_BYTES - 1024));
+  assert.deepEqual([...versions.keys()], ["quiet", "fits"]);
+  assert.equal(add("fits", "busy", 10001, 32), false);
+  assert.deepEqual([...versions.keys()], ["quiet"]);
+  assert.ok(add("max", "busy", 9999, 1024));
+  assert.ok(add("next", "busy", 20, 1024));
+  assert.deepEqual([...versions.keys()], ["quiet", "next"]);
+});
+
+test("oversized table returns every item without a dangling revision or stale cache hit", () => {
+  const cache = new ResourceSnapshotCache();
+  const encode = (cluster, items, since = "") => {
+    const result = cache.set(cluster, "pods", "all", { items, rawCount: items.length, kind: "ResourceList" });
+    return cache.encodeRows(cluster, "pods", "all", since, result);
+  };
+  const small = [{ uid: "p" }];
+  const a = encode("a", small),
+    b = encode("b", small);
+  const message = "x".repeat(65536);
+  const rows = Array.from({ length: 256 }, (_, i) => ({ uid: String(i), message }));
+  const large = encode("a", rows, a.revision);
+  assert.equal(large.items, rows);
+  assert.equal(large.revision, undefined);
+  assert.equal(cache.get("a", "pods", "all"), null);
+  assert.equal(encode("b", small, b.revision).baseRevision, b.revision);
+  assert.equal(encode("a", small, a.revision).kind, "ResourceList");
+});
+
+test("cache counters distinguish expired revisions, cache hits, evictions and recomputed rows", () => {
+  let now = 0;
+  const cache = new ResourceSnapshotCache(15, () => now);
+  const load = (cluster, resource, since = "") => {
+    const data = cache.set(cluster, resource, "all", { kind: "ResourceList", items: [{ uid: "a" }], rawCount: 1 });
+    return cache.encodeRows(cluster, resource, "all", since, data);
+  };
+  const a = load("one", "deployments");
+  cache.recordRows("one", "deployments", 1);
+  cache.get("one", "deployments", "all");
+  const b = load("one", "deployments", a.revision);
+  now += 16000;
+  assert.ok(load("one", "deployments", b.revision).items);
+  for (let i = 0; i < 10; i++) load("two", "services");
+  load("one", "secrets");
+  load("one", "widgets.example.com");
+  const stats = cache.status().tables;
+  assert.equal(stats.length, 2);
+  assert.deepEqual(
+    stats.find((s) => s.clusterId === "one"),
+    { clusterId: "one", resource: "deployments", fallbackLists: 0, hits: 1, evictions: 0, recalculated: 1, lastRows: 1, full: 2, deltas: 1, lastReason: "missing" },
+  );
+  assert.ok(stats.find((s) => s.clusterId === "two").evictions >= 2);
+});

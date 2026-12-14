@@ -86,8 +86,9 @@ export function parsePodMetrics(output: string, allNamespaces: boolean): Map<str
   return result;
 }
 
-export function parseNodeMetrics(output: string): Map<string, { cpu: string; cpuPercent: string; memory: string; memoryPercent: string }> {
-  const result = new Map<string, { cpu: string; cpuPercent: string; memory: string; memoryPercent: string }>();
+type NodeReading = { cpu: string; cpuPercent: string; memory: string; memoryPercent: string };
+export function parseNodeMetrics(output: string): Map<string, NodeReading> {
+  const result = new Map<string, NodeReading>();
   for (const rawLine of output.split(/\r?\n/)) {
     const [name, cpu, cpuPercent, memory, memoryPercent] = rawLine.trim().split(/\s+/);
     if (name && cpu && memory) result.set(name, { cpu, cpuPercent: cpuPercent ?? "", memory, memoryPercent: memoryPercent ?? "" });
@@ -152,7 +153,7 @@ export function podMetricsFromApi(data: Record<string, unknown>, allNamespaces: 
 // the node list; the rows they are applied to already carry allocatable, so
 // they are left empty here and worked out there.
 export function nodeMetricsFromApi(data: Record<string, unknown>): Map<string, { cpu: string; cpuPercent: string; memory: string; memoryPercent: string }> {
-  const result = new Map<string, { cpu: string; cpuPercent: string; memory: string; memoryPercent: string }>();
+  const result = new Map<string, NodeReading>();
   for (const item of metricItems(data)) {
     const name = text(asRecord(item.metadata).name);
     const usage = asRecord(item.usage);
@@ -189,11 +190,23 @@ export async function fetchNodeMetrics(configStore: ConfigStore, runner: Kubectl
   }
 }
 
-export function applyNodeMetricsSnapshot(metrics: NodeMetricsSnapshot, rows: ResourceRow[]): void {
+const nodeReadings = new WeakMap<ResourceRow, { metric: NodeReading; row: ResourceRow }>();
+export function applyNodeMetricsSnapshot(metrics: NodeMetricsSnapshot, rows: ResourceRow[], reuse = false): void {
   if (!metrics) return;
-  for (const row of rows) {
+  for (let i = 0; i < rows.length; i++) {
+    let row = rows[i];
     const metric = metrics.get(text(row.name));
     if (!metric) continue;
+    if (reuse) {
+      const last = nodeReadings.get(row);
+      if (last && last.metric.cpu === metric.cpu && last.metric.memory === metric.memory && last.metric.cpuPercent === metric.cpuPercent && last.metric.memoryPercent === metric.memoryPercent) {
+        rows[i] = last.row;
+        continue;
+      }
+      const clean = row;
+      row = rows[i] = { ...clean };
+      nodeReadings.set(clean, { metric: { ...metric }, row });
+    }
     const cpuAllocatable = parseCpuMillicores(row.cpuAllocatableRaw);
     const cpuUsed = parseCpuMillicores(metric.cpu);
     const cpuFree = remaining(cpuAllocatable, cpuUsed);
@@ -358,15 +371,28 @@ export async function fetchPodMetrics(configStore: ConfigStore, runner: KubectlR
   }
 }
 
-export function applyPodMetricsSnapshot(snapshot: PodMetricsSnapshot | null, rows: ResourceRow[]): void {
+// Never mutate the clean summary or a row held by an earlier window.
+const readings = new WeakMap<ResourceRow, { cpu?: string; memory?: string; row: ResourceRow }>();
+export function applyPodMetricsSnapshot(snapshot: PodMetricsSnapshot | null, rows: ResourceRow[], reuse = false): void {
   if (!snapshot) return;
   const { metrics, allNamespaces } = snapshot;
 
-  for (const row of rows) {
+  for (let i = 0; i < rows.length; i++) {
+    let row = rows[i];
     const name = text(row.name);
     const rowNamespace = text(row.namespace);
     const key = allNamespaces ? `${rowNamespace}/${name}` : name;
     const metric = metrics.get(key);
+    if (reuse) {
+      const previous = readings.get(row);
+      if (previous && previous.cpu === metric?.cpu && previous.memory === metric?.memory) {
+        rows[i] = previous.row;
+        continue;
+      }
+      const clean = row;
+      row = rows[i] = { ...clean };
+      readings.set(clean, { cpu: metric?.cpu, memory: metric?.memory, row });
+    }
     const cpuUsed = parseCpuMillicores(metric?.cpu);
     const memoryUsed = parseMemoryBytes(metric?.memory);
     row.cpuUsage = metric?.cpu ?? "";

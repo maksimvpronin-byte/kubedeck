@@ -8,6 +8,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { loadComponent, mount, React } = require("./helpers/dom.cjs");
 
+const { logSnapshot, logText, appendLogs, createLogSearch } = loadComponent("utils/logHistory.ts");
 const ansi = loadComponent("utils/ansi.ts");
 const { LogsTab } = loadComponent("components/LogsTab.tsx");
 
@@ -18,7 +19,7 @@ function logs(t, content, { query: initialQuery = "", ...extra } = {}) {
     const [query, setQuery] = React.useState(initialQuery);
     const [filterMatches, setFilterMatches] = React.useState(false);
     return React.createElement(LogsTab, {
-      content,
+      content: typeof content === "string" ? logSnapshot(content) : content,
       loading: false,
       query,
       onQueryChange: setQuery,
@@ -143,4 +144,132 @@ test("256-colour and true-colour codes are read, bright colours keep the theme p
 test("copying takes the text without escapes", () => {
   assert.equal(ansi.stripAnsi(`${ESC}[32mok${ESC}[0m ${ESC}[2Kdone`), "ok done");
   assert.equal(ansi.stripAnsi("plain"), "plain");
+});
+
+for (const deploymentLogs of [false, true]) {
+  test((deploymentLogs ? "Deployment" : "Pod") + " keeps filtered download separate from copy and full download", async (t) => {
+    const actions = [];
+    const view = logs(t, "запуск\n" + ESC + "[31mERROR" + ESC + "[0m\nготово\nerror 2", {
+      deploymentLogs,
+      query: "error",
+      onCopy: () => actions.push("copy"),
+      onDownloadVisible: (text) => actions.push(text),
+      onDownloadFull: async () => actions.push("full"),
+    });
+    view.toggle(view.first(".logs-search-row input[type=checkbox]"));
+    view.click(view.first('[aria-label="logs.copy"]'));
+    const open = () => view.click(view.first('[aria-label="logs.download"]'));
+    open();
+    view.click(view.first(".logs-download-choice-actions button"));
+    open();
+    const full = view.all(".logs-download-choice-actions button")[1];
+    assert.equal(full.textContent, deploymentLogs ? "logs.fullDeployment" : "logs.fullPod");
+    await React.act(async () => full.click());
+    assert.deepEqual(actions, ["copy", "ERROR\nerror 2", "full"]);
+    assert.equal(view.all(".logs-download-choice").length, 0);
+  });
+}
+
+test("appending 50 lines reuses 20,000 parsed lines and search results, including the open ANSI colour", () => {
+  const raw = Array.from({ length: 20000 }, (_, i) => (i === 19999 ? ESC + "[31mошибка" : i + " ok"));
+  const batch = Array.from({ length: 50 }, (_, i) => (i === 1 ? ESC + "[0mreset" : i === 2 ? "" : "ошибка " + i));
+  const before = logSnapshot(raw.join("\n"));
+  const search = createLogSearch("ошибка");
+  const views = before.blocks.map(search);
+  const after = appendLogs(before, batch);
+  assert.equal(after.length, 20050);
+  assert.equal(before.length, 20000);
+  for (const [i, block] of before.blocks.entries()) {
+    assert.equal(after.blocks[i], block);
+    assert.equal(search(after.blocks[i]), views[i]);
+  }
+  assert.deepEqual(
+    after.blocks.flatMap((b) => b.lines),
+    ansi.parseAnsiLines([...raw, ...batch]),
+  );
+  assert.equal(
+    after.blocks.map(search).reduce((n, b) => n + b.count, 0),
+    49,
+  );
+  assert.equal(
+    after.blocks.map(createLogSearch("ok")).reduce((n, b) => n + b.count, 0),
+    19999,
+  );
+  assert.equal(logText(after), ansi.stripAnsi([...raw, ...batch].join("\n")));
+  assert.equal(appendLogs(after, [""]).length, 20051);
+  assert.equal(logSnapshot("fresh").blocks[0].lines[0].runs.length, 0);
+});
+
+test("search wraps across batches and downloads matching rows in original order", (t) => {
+  const downloads = [];
+  const first = logSnapshot("start\nERROR one");
+  const history = appendLogs(appendLogs(first, ["no matches", ""]), ["error two", "finish"]);
+  const view = logs(t, history, { query: "error", onDownloadVisible: (text) => downloads.push(text) });
+  view.click(view.first('[aria-label="logs.previousMatch"]'));
+  assert.equal(view.text(".match-counter"), "2/2");
+  assert.equal(view.text(".log-line mark.is-current"), "error");
+  view.toggle(view.first(".logs-search-row input[type=checkbox]"));
+  assert.equal(view.text(".logs-output"), "ERROR one\nerror two");
+  view.click(view.first('[aria-label="logs.nextMatch"]'));
+  assert.equal(view.text(".log-line mark.is-current"), "ERROR");
+  view.click(view.first('[aria-label="logs.download"]'));
+  view.click(view.first(".logs-download-choice-actions button"));
+  assert.deepEqual(downloads, ["ERROR one\nerror two"]);
+});
+
+test("history limits count UTF-8 bytes, preserve ANSI and stable row IDs, and release snapshots", (t) => {
+  const { trimLogs } = loadComponent("utils/logHistory.ts");
+  const raw = ["a".repeat(3000), "\x1b[31mred", "я", "🙂"];
+  const all = logSnapshot(raw.join("\n"));
+  assert.equal(all.bytes, Buffer.byteLength(raw.join("\n")) + 1);
+  const tail = trimLogs(all, 3, 8);
+  assert.equal(tail.removed, 2);
+  assert.equal(tail.bytes, 8);
+  assert.equal(tail.snapshot, undefined);
+  assert.equal(logText(tail), "я\n🙂");
+  assert.equal(tail.blocks[0].start, 2);
+  const next = appendLogs(tail, ["ещё"]);
+  assert.equal(next.blocks.at(-1).start, 4);
+  assert.deepEqual(next.blocks.at(-1).lines[0].runs, ansi.parseAnsiLines([...raw, "ещё"]).at(-1).runs);
+  const view = logs(t, tail, { query: "я" });
+  assert.match(view.text(".log-retention-notice"), /logs.evicted 2/);
+  assert.equal(view.text(".match-counter"), "0/1");
+  assert.equal(view.text(".logs-output"), "я\n🙂");
+  const none = trimLogs(logSnapshot("oversize"), 10, 3);
+  assert.equal(none.length, 0);
+  assert.equal(none.removed, 1);
+  assert.equal(logText(appendLogs(none, ["ok"])), "ok");
+});
+
+test("global budget protects small sessions and releases their share on close", () => {
+  const { LogBudget } = loadComponent("utils/logBudget.ts");
+  const limits = { lines: 5000, sessionMiB: 4, totalMiB: 4 };
+  const pool = new LogBudget(limits);
+  const sessions = Array.from({ length: 3 }, () => pool.session());
+  const changes = [0, 0, 0];
+  const stop = sessions.map((s, i) => s.subscribe(() => changes[i]++));
+  const lines = (n) => Array(n).fill("a".repeat(1023));
+  const [small, left, right] = sessions;
+  small.write(appendLogs(logSnapshot(""), lines(96)));
+  left.write(appendLogs(logSnapshot(""), lines(4000)));
+  right.write(appendLogs(logSnapshot(""), lines(4000)));
+  assert.deepEqual(
+    sessions.map((s) => s.read().length),
+    [96, 2000, 2000],
+  );
+  assert.deepEqual(changes, [1, 2, 1]);
+  assert.equal(
+    sessions.reduce((sum, s) => sum + s.read().bytes, 0),
+    4 * 1024 * 1024,
+  );
+  stop[2]();
+  left.write((old) => appendLogs(old, lines(3000)));
+  assert.equal(left.read().length, 4000);
+  assert.equal(left.read().removed, 3000);
+  pool.configure({ ...limits, lines: 600 });
+  assert.equal(left.read().length, 600);
+  assert.equal(left.read().blocks[0].start, 6400);
+  assert.equal(small.read().length, 96);
+  stop[0]();
+  stop[1]();
 });

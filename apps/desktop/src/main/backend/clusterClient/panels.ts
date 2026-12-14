@@ -1,3 +1,4 @@
+import { tableKind } from "../../../shared/tableRows";
 import { loadAggregateSource } from "../cache/aggregateSourceCache";
 import type { KubectlRunner } from "../kubectl/runner";
 import { ApiResourcesWaitAbandoned } from "../resources/apiResourcesCache";
@@ -28,7 +29,16 @@ export async function panelDefinitions(helper: ClusterHelper, clusterId: string,
   }
 }
 
-export function aggregateItems(
+export async function searchItems(runner: KubectlRunner, helper: ClusterHelper, clusterId: string, resource: string, namespace: string, signal?: AbortSignal) {
+  if (tableKind(resource)) {
+    const items = await runner.tableSource?.(clusterId, resource, namespace)?.read(signal, 12 * 1024 * 1024);
+    signal?.throwIfAborted();
+    if (items) return items;
+  }
+  return helper.panelObjects("search", clusterId, resource, namespace, signal);
+}
+
+export async function aggregateItems(
   runner: KubectlRunner,
   helper: ClusterHelper | undefined,
   panel: "overview" | "problems",
@@ -38,15 +48,21 @@ export function aggregateItems(
   signal: AbortSignal | undefined,
   cli: (signal: AbortSignal) => Promise<unknown[]>,
 ) {
-  const watched = helper && resource === "pods" ? runner.podSource?.(clusterId, namespace) : undefined;
-  const source = { clusterId, resource: resource === "events" ? "events:warning" : resource, namespace, lifetime: helper?.clusterSignal(clusterId), revision: watched?.revision };
+  const watched = helper && tableKind(resource) ? runner.tableSource?.(clusterId, resource, namespace) : undefined;
+  // A watch owns its base. Keeping a second TTL entry would retain
+  // removed objects and could serve a snapshot after a permission failure.
+  if (helper && watched) {
+    const items = await watched.read(signal);
+    signal?.throwIfAborted();
+    if (items) return items;
+    return helper.panelObjects(panel, clusterId, resource, namespace, signal);
+  }
+  const source = { clusterId, resource: resource === "events" ? "events:warning" : resource, namespace, lifetime: helper?.clusterSignal(clusterId) };
   return loadAggregateSource(
     source,
     async (shared) => {
       if (!helper) return cli(shared);
-      const items = watched ? await watched.read(shared) : null;
-      shared.throwIfAborted();
-      return items ?? helper.panelObjects(panel, clusterId, resource, namespace, shared);
+      return helper.panelObjects(panel, clusterId, resource, namespace, shared);
     },
     signal,
   );

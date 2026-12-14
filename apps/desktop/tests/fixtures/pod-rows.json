@@ -1,0 +1,288 @@
+[
+  {
+    "input": {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "uid": "old",
+        "namespace": "blue",
+        "name": "api",
+        "resourceVersion": "opaque/a",
+        "labels": {
+          "app": "api"
+        },
+        "ownerReferences": [
+          {
+            "kind": "ReplicaSet",
+            "name": "api-rs",
+            "uid": "rs",
+            "controller": true
+          }
+        ]
+      },
+      "spec": {
+        "initContainers": [
+          {
+            "name": "setup",
+            "image": "setup:v1",
+            "resources": {
+              "requests": {
+                "cpu": "500m"
+              }
+            }
+          },
+          {
+            "name": "proxy",
+            "image": "proxy:v1",
+            "restartPolicy": "Always",
+            "resources": {
+              "requests": {
+                "memory": "32Mi"
+              },
+              "limits": {
+                "cpu": "100m",
+                "memory": "128Mi"
+              }
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "api",
+            "image": "app:v1",
+            "ports": [
+              {
+                "containerPort": 8080,
+                "name": "http"
+              },
+              {
+                "containerPort": 5353,
+                "protocol": "UDP"
+              }
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "100m",
+                "memory": "64Mi"
+              },
+              "limits": {
+                "cpu": "1",
+                "memory": "128Mi"
+              }
+            }
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "initContainerStatuses": [
+          {
+            "name": "setup",
+            "state": {
+              "terminated": {
+                "exitCode": 0
+              }
+            }
+          },
+          {
+            "name": "proxy",
+            "ready": true,
+            "state": {
+              "running": {
+                "startedAt": "2026-01-01T00:00:00Z"
+              }
+            }
+          }
+        ],
+        "containerStatuses": [
+          {
+            "name": "api",
+            "ready": false,
+            "restartCount": 2,
+            "state": {
+              "waiting": {
+                "reason": "CrashLoopBackOff"
+              }
+            },
+            "lastState": {
+              "terminated": {
+                "reason": "OOMKilled",
+                "exitCode": 137,
+                "finishedAt": "2026-01-02T00:00:00Z"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "row": {
+      "uid": "old",
+      "name": "api",
+      "namespace": "blue",
+      "createdAt": "",
+      "deletionTimestamp": "",
+      "generation": 0,
+      "labels": {
+        "app": "api"
+      },
+      "labelsText": "app=api",
+      "ownerReferences": [
+        {
+          "kind": "ReplicaSet",
+          "name": "api-rs",
+          "uid": "rs",
+          "controller": true
+        }
+      ],
+      "phase": "Running",
+      "status": "Running",
+      "ready": "0/1",
+      "restarts": 2,
+      "node": "",
+      "nodeIp": "",
+      "serviceAccountName": "default",
+      "podIp": "",
+      "reason": "",
+      "statusMessage": "",
+      "containerProblems": "api: CrashLoopBackOff",
+      "oomKillDetails": "api: last termination OOMKilled · exit 137",
+      "oomKillProblemDetails": "api: last termination OOMKilled · exit 137 · CrashLoopBackOff",
+      "conditions": "",
+      "containers": ["api"],
+      "containerStates": [
+        {
+          "name": "api",
+          "ready": false,
+          "state": "waiting",
+          "reason": "CrashLoopBackOff",
+          "message": "",
+          "restartCount": 2,
+          "image": "app:v1"
+        }
+      ],
+      "initContainers": ["setup", "proxy"],
+      "initContainerStates": [
+        {
+          "name": "setup",
+          "ready": false,
+          "state": "terminated",
+          "reason": "",
+          "message": "",
+          "restartCount": 0,
+          "init": true,
+          "completed": true,
+          "image": "setup:v1"
+        },
+        {
+          "name": "proxy",
+          "ready": true,
+          "state": "ready",
+          "reason": "",
+          "message": "",
+          "restartCount": 0,
+          "init": true,
+          "completed": false,
+          "sidecar": true,
+          "image": "proxy:v1"
+        }
+      ],
+      "restartDiagnostics": [
+        {
+          "container": "api",
+          "restartCount": 2,
+          "ready": false,
+          "currentState": "waiting",
+          "currentReason": "CrashLoopBackOff",
+          "currentMessage": "",
+          "lastReason": "OOMKilled",
+          "lastExitCode": 137,
+          "lastSignal": "",
+          "lastStartedAt": "",
+          "lastFinishedAt": "2026-01-02T00:00:00Z",
+          "lastMessage": ""
+        }
+      ],
+      "lastRestartReason": "OOMKilled",
+      "lastRestartExitCode": 137,
+      "lastRestartFinishedAt": "2026-01-02T00:00:00Z",
+      "ports": "8080/TCP (http), 5353/UDP",
+      "cpuUsage": "",
+      "memoryUsage": "",
+      "podCpuRequestValue": 500,
+      "podCpuLimitValue": 1100,
+      "podMemoryRequestValue": 100663296,
+      "podMemoryLimitValue": 268435456
+    }
+  },
+  {
+    "input": {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "api",
+        "namespace": "blue",
+        "uid": "new",
+        "resourceVersion": "opaque/b"
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "api",
+            "image": "app:v2"
+          }
+        ]
+      },
+      "status": {
+        "phase": "Pending"
+      }
+    },
+    "row": {
+      "uid": "new",
+      "name": "api",
+      "namespace": "blue",
+      "createdAt": "",
+      "deletionTimestamp": "",
+      "generation": 0,
+      "labels": {},
+      "labelsText": "",
+      "ownerReferences": [],
+      "phase": "Pending",
+      "status": "Pending",
+      "ready": "0/1",
+      "restarts": 0,
+      "node": "",
+      "nodeIp": "",
+      "serviceAccountName": "default",
+      "podIp": "",
+      "reason": "",
+      "statusMessage": "",
+      "containerProblems": "",
+      "conditions": "",
+      "containers": ["api"],
+      "containerStates": [
+        {
+          "name": "api",
+          "ready": false,
+          "state": "unknown",
+          "reason": "",
+          "message": "",
+          "restartCount": 0,
+          "image": "app:v2"
+        }
+      ],
+      "initContainers": [],
+      "initContainerStates": [],
+      "restartDiagnostics": [],
+      "lastRestartReason": "",
+      "lastRestartExitCode": "",
+      "lastRestartFinishedAt": "",
+      "ports": "",
+      "cpuUsage": "",
+      "memoryUsage": "",
+      "podCpuRequestValue": 0,
+      "podCpuLimitValue": null,
+      "podMemoryRequestValue": 0,
+      "podMemoryLimitValue": null
+    }
+  }
+]

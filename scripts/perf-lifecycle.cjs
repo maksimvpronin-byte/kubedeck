@@ -42,7 +42,70 @@ async function lifecycle({ tab, call, sockets, api, waitUntil, pid }) {
     sockets.delete(ws);
     await waitUntil(() => !manager.eventHub.subscriberCount(), "unsubscribe");
   }
+  async function soak() {
+    const fs = require("node:fs/promises");
+    await fs.mkdir("out", { recursive: true });
+    const stress = process.argv.includes("--stress");
+    const file = (stress ? "out/pod-stress-" : "out/pod-soak-") + Date.now() + ".jsonl";
+    const ws = await tab();
+    const first = await read();
+    await waitUntil(() => api.streams.size === 1, "watch ready");
+    let revision = first.revision;
+    const started = performance.now();
+    const duration = 2 * 60 * 60 * 1000;
+    let updates = 0;
+    async function record(stage) {
+      global.gc?.();
+      const { heapUsed, rss } = process.memoryUsage();
+      const s = {
+        stage,
+        updates,
+        seconds: Math.round((performance.now() - started) / 1000),
+        heapKiB: Math.round(heapUsed / 1024),
+        nodeKiB: Math.round(rss / 1024),
+        goKiB: process.platform === "win32" ? null : Number(execFileSync("ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" })),
+        streams: api.streams.size,
+        subscribers: manager.eventHub.subscriberCount(),
+        raw: helper.watchBases.size,
+        versions: manager.cache.tableRows.size,
+        entries: manager.cache.entries.size,
+      };
+      await fs.appendFile(file, JSON.stringify(s) + "\n");
+      console.log(file, stage, s.seconds, updates);
+    }
+    await record("start");
+    let next = 60000;
+    while (stress ? updates < 2400 : performance.now() - started < duration || updates < 1430) {
+      if (!stress) await delay(5000);
+      const event = once(ws, "change", { signal: AbortSignal.timeout(10000) });
+      api.change(updates % api.pods.length);
+      await event;
+      const result = await read(revision);
+      if (result.parts) {
+        assert.equal(result.baseRevision, revision);
+        assert.equal(result.parts.filter((x) => !Array.isArray(x)).length, 1);
+      } else assert.equal(result.items.length, api.pods.length);
+      revision = result.revision;
+      assert.ok(revision);
+      updates++;
+      if (stress ? updates % 100 === 0 : performance.now() - started >= next) {
+        assert.equal(manager.eventHub.subscriberCount(), 1);
+        assert.equal(helper.watchBases.size, 1);
+        assert.equal(manager.cache.tableRows.size, 1);
+        await record("active");
+        next = performance.now() + 60000;
+      }
+    }
+    const closed = once(ws, "close");
+    ws.close();
+    await closed;
+    await call("/disconnect", {});
+    await waitUntil(() => !api.streams.size && !manager.eventHub.subscriberCount(), "soak disconnect");
+    assert.equal(manager.activeCount() + helper.watchBases.size + manager.cache.tableRows.size + manager.cache.entries.size, 0);
+    await record("closed");
+  }
   try {
+    if (process.argv.includes("--soak") || process.argv.includes("--stress")) return await soak();
     for (let i = 1; i <= 20; i++) {
       await cycle();
       if (i === 1) {

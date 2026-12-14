@@ -1,4 +1,5 @@
-import { retainRevision } from "../cache/revisionBudget";
+import { scopedSignal } from "../requestCancellation";
+import { type Footprint, payloadBytes, retainRevision } from "../cache/revisionBudget";
 import { tableKind } from "../../../shared/tableRows";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -17,6 +18,7 @@ import { tableProjection } from "../resources/normalizers";
 import type { InformerCallbacks, WatchInformer } from "../watch/apiInformer";
 import { isRecord, RequestValidationError } from "../validation";
 
+import type { SnapshotStats, FullReason } from "../../../shared/tableDiagnostics";
 import { mergeWatchSnapshot, type WatchBase } from "./watchSnapshot";
 
 export type StreamProbeMode = "finite" | "before-first" | "idle" | "bulk";
@@ -30,6 +32,7 @@ export type ClusterHelperStatus =
 type ConnectedCluster = {
   kubeconfigPath: string;
   lifetime: AbortController;
+  signal: AbortSignal;
   registration?: Promise<string>;
 };
 
@@ -103,7 +106,7 @@ function readHandshake(child: ChildProcessWithoutNullStreams): Promise<Handshake
 export class ClusterHelper {
   private readonly agent = new Agent({ keepAlive: true });
   private readonly shutdown = new AbortController();
-  private readonly watchBases = new Map<string, WatchBase>();
+  private readonly watchBases = new Map<string, WatchBase & Footprint & { stats: SnapshotStats }>();
   private readonly clusters = new Map<string, ConnectedCluster>();
   private running: RunningHelper | null = null;
   private failed = false;
@@ -118,7 +121,8 @@ export class ClusterHelper {
     const current = this.clusters.get(clusterId);
     if (current?.kubeconfigPath === kubeconfigPath) return;
     this.disconnectCluster(clusterId);
-    this.clusters.set(clusterId, { kubeconfigPath, lifetime: new AbortController() });
+    const lifetime = new AbortController();
+    this.clusters.set(clusterId, { kubeconfigPath, lifetime, signal: this.requestSignal(lifetime.signal) });
   }
 
   clusterSignal(clusterId: string): AbortSignal | undefined {
@@ -170,6 +174,13 @@ export class ClusterHelper {
     return this.readItems(response, signal, (endpoints ? 8 : 16) * 1024 * 1024 + 1024);
   }
 
+  async objectYaml(target: { clusterId: string; resource: string; namespace: string; name: string }, caller: AbortSignal) {
+    const { clusterId, resource, namespace, name } = target;
+    const query = new URLSearchParams({ operation: "yaml", resource: resource === "pod" ? "pods" : resource, namespace, name });
+    const { response, signal } = await this.openClusterRequest(clusterId, "ObjectDetails", "/object-details", query, caller, 32000);
+    return this.readText(response, signal, 16 * 1024 * 1024);
+  }
+
   async kubectlDetail(operation: "yaml" | "describe", target: { clusterId: string; resource: string; namespace: string; name: string }, command: KubectlCommand, caller: AbortSignal): Promise<string> {
     const built = buildKubectlCommand(command);
     const body = JSON.stringify({
@@ -204,10 +215,21 @@ export class ClusterHelper {
     const { response, signal } = await this.openClusterRequest(clusterId, "WatchObjects", "/watch", query, controller.signal, 60_000);
     let synced = true;
     const bases = this.watchBases;
+    const stats: SnapshotStats = { full: 0, deltas: 0, evictions: 0, bytes: 0 };
+    let checkedAt = 0;
+    let nextFull: FullReason = "initial";
+    function full(reason: FullReason) {
+      stats.full++;
+      stats.lastReason = reason;
+    }
     let epoch = 0;
+    const pending = new Map<string, { readers: number; controller: AbortController; result: Promise<Record<string, unknown> | null> }>();
     function invalidate() {
       synced = false;
+      checkedAt = 0;
+      nextFull = "resync";
       bases.delete(id);
+      pending.clear();
       epoch++;
     }
     const consume = async () => {
@@ -226,6 +248,7 @@ export class ClusterHelper {
             if (typeof notice.code === "string" && notice.code) failure = notice.code;
             break;
           } else if (typeof notice.type === "string" && typeof notice.name === "string" && typeof notice.namespace === "string") {
+            pending.clear();
             callbacks.changed({ eventType: notice.type, name: notice.name, namespace: notice.namespace });
           }
         }
@@ -239,41 +262,82 @@ export class ClusterHelper {
     };
     setImmediate(() => void consume());
 
+    const read = async (filter?: string, caller?: AbortSignal): Promise<Record<string, unknown> | null> => {
+      if (!synced || signal.aborted) return null;
+      const { signal: requestSignal, dispose } = scopedSignal(signal, caller);
+      try {
+        const generation = epoch;
+        const incremental = Boolean(tableKind(resource)) && !filter;
+        const base = incremental ? bases.get(id) : undefined;
+        const query = new URLSearchParams({ watchId: id, namespace: filter ?? "" });
+        if (base) query.set("since", base.revision);
+        for (;;) {
+          const snapshot = await this.openClusterRequest(clusterId, "WatchObjects", "/watch-snapshot", query, requestSignal, 10_000, [200, 204]);
+          if (snapshot.response.statusCode === 204) {
+            snapshot.response.resume();
+            return null;
+          }
+          const data = await this.readItems(snapshot.response, snapshot.signal, 64 * 1024 * 1024);
+          if (epoch !== generation || requestSignal.aborted) return null;
+          checkedAt = Date.now();
+          if (!incremental || (data.revision === undefined && data.baseRevision === undefined)) {
+            full(filter ? "filter" : "format");
+            return data;
+          }
+          const merged = mergeWatchSnapshot(data, query.has("since") ? base : undefined, resource);
+          if (merged) {
+            if (data.baseRevision !== undefined) stats.deltas++;
+            else full(query.has("since") ? "journal" : base ? "format" : stats.evictions && nextFull === "initial" ? "evicted" : nextFull);
+            if (bases.get(id) === base && merged.base !== base) {
+              const { ordered } = merged.base;
+              const retained = retainRevision(bases, id, { ...merged.base, clusterId, count: ordered.length, bytes: payloadBytes(ordered), stats }, (entry) => entry.stats.evictions++);
+              nextFull = retained ? "initial" : "limit";
+            }
+            return { ...merged.snapshot, tableSnapshotBytes: data.tableSnapshotBytes };
+          }
+          if (!query.has("since")) return null;
+          query.delete("since");
+        }
+      } catch {
+        return null;
+      } finally {
+        dispose();
+      }
+    };
     return {
       get synced() {
         return synced && !signal.aborted;
+      },
+      get diagnostics() {
+        if (!tableKind(resource)) return undefined;
+        return { ...stats, bytes: bases.get(id)?.bytes ?? 0, ageSeconds: checkedAt ? Math.max(0, (Date.now() - checkedAt) / 1000) : undefined };
       },
       preview: "Go Kubernetes LIST/WATCH",
       size: 0,
       snapshot: () => null,
       snapshotAsync: async (filter, caller) => {
-        if (!synced || signal.aborted) return null;
+        caller?.throwIfAborted();
+        if (!tableKind(resource)) return read(filter, caller);
+        // A change detaches the pending read. Existing readers can
+        // finish, but a later request must check the new revision in Go.
+        const key = filter ?? "";
+        let load = pending.get(key);
+        if (!load) {
+          const owner = new AbortController();
+          const result = read(filter, owner.signal).finally(() => {
+            if (pending.get(key)?.controller === owner) pending.delete(key);
+          });
+          load = { readers: 0, controller: owner, result };
+          pending.set(key, load);
+        }
+        load.readers++;
         try {
-          const generation = epoch;
-          const incremental = Boolean(tableKind(resource)) && !filter;
-          const base = incremental ? bases.get(id) : undefined;
-          const query = new URLSearchParams({ watchId: id, namespace: filter ?? "" });
-          if (base) query.set("since", base.revision);
-          const requestSignal = caller ? AbortSignal.any([signal, caller]) : signal;
-          for (;;) {
-            const snapshot = await this.openClusterRequest(clusterId, "WatchObjects", "/watch-snapshot", query, requestSignal, 10_000, [200, 204]);
-            if (snapshot.response.statusCode === 204) {
-              snapshot.response.resume();
-              return null;
-            }
-            const data = await this.readItems(snapshot.response, snapshot.signal, 64 * 1024 * 1024);
-            if (epoch !== generation || requestSignal.aborted) return null;
-            if (!incremental || (data.revision === undefined && data.baseRevision === undefined)) return data;
-            const merged = mergeWatchSnapshot(data, query.has("since") ? base : undefined, resource);
-            if (merged) {
-              if (bases.get(id) === base) retainRevision(bases, id, merged.base, (entry) => entry.objects.size);
-              return merged.snapshot;
-            }
-            if (!query.has("since")) return null;
-            query.delete("since");
+          return await (caller ? waitFor(load.result, caller) : load.result);
+        } finally {
+          if (--load.readers === 0) {
+            if (pending.get(key) === load) pending.delete(key);
+            load.controller.abort();
           }
-        } catch {
-          return null;
         }
       },
       stop: () => {
@@ -312,7 +376,7 @@ export class ClusterHelper {
     const profile = this.clusters.get(clusterId);
     if (!profile) throw new Error("Cluster is disconnected");
     this.mutationScope.getStore()?.throwIfAborted();
-    const lifetime = this.requestSignal(profile.lifetime.signal);
+    const lifetime = profile.signal;
     const signal = AbortSignal.any([lifetime, ...(caller ? [caller] : [])]);
     signal.throwIfAborted();
     const generation = await waitFor(profile.registration ?? this.registerCluster(profile, lifetime), signal);
@@ -428,6 +492,26 @@ export class ClusterHelper {
     if (seen.size !== targets.length) throw new Error("Incomplete batch");
     return groups;
   }
+  async setNodeScheduling(clusterId: string, name: string, action: "cordon" | "uncordon", caller?: AbortSignal) {
+    const commandPreview = "Kubernetes " + action + " node/" + name;
+    const failure = (code: string, message: string) => new KubectlError({ ...errorInfo(code, message), commandPreview });
+    if (this.mutationScope.getStore()?.aborted || caller?.aborted) throw failure("KUBECTL_CANCELLED", "Request cancelled before operation started");
+    try {
+      const { response, signal } = await this.openClusterRequest(clusterId, "NodeScheduling", "/node-scheduling", new URLSearchParams(), caller, 32000, 200, JSON.stringify({ name, action }));
+      const result: unknown = JSON.parse(await this.readText(response, signal, 2048));
+      if (!isRecord(result) || typeof result.Code !== "string" || typeof result.Changed !== "boolean") throw new Error("Invalid scheduling response");
+      if (result.Code === "WRITE_OUTCOME_UNKNOWN") {
+        const observed = typeof result.Observed === "boolean" ? " Latest state: " + (result.Observed ? "cordoned." : "uncordoned.") : " Reload before retrying.";
+        throw failure(result.Code, "Node update outcome unknown." + observed);
+      }
+      if (result.Code) throw failure(result.Code, result.Code === "CONFLICT" ? "Node changed. Reload before retrying." : "Node scheduling request failed.");
+      return { commandPreview, stdout: "node/" + name + (result.Changed ? " " : " already ") + action + "ed\n" };
+    } catch (error) {
+      if (error instanceof KubectlError) throw error;
+      throw failure("WRITE_OUTCOME_UNKNOWN", "Node update outcome unknown. Reload before retrying.");
+    }
+  }
+
   async write(command: KubectlCommand) {
     const built = buildKubectlCommand(command);
     const operation = command.args.includes("--dry-run=server") ? "dry-run" : command.args[0];
@@ -621,13 +705,20 @@ export class ClusterHelper {
     const profile = this.clusters.get(clusterId);
     if (!profile) throw new Error("Cluster is disconnected");
     this.mutationScope.getStore()?.throwIfAborted();
-    const lifetime = this.requestSignal(profile.lifetime.signal);
-    const signal = caller ? AbortSignal.any([lifetime, caller]) : lifetime;
-    signal.throwIfAborted();
-    const generation = await waitFor(profile.registration ?? this.registerCluster(profile, lifetime), signal);
-    query.set("generation", generation);
-    const response = await this.open(capability, `${route}?${query}`, expectedStatus, signal, body, timeoutMs);
-    return { response, signal };
+    const lifetime = profile.signal;
+    const { signal, dispose } = scopedSignal(lifetime, caller);
+    try {
+      signal.throwIfAborted();
+      const generation = await waitFor(profile.registration ?? this.registerCluster(profile, lifetime), signal);
+      query.set("generation", generation);
+      const response = await this.open(capability, `${route}?${query}`, expectedStatus, signal, body, timeoutMs);
+      if (response.closed) dispose();
+      else response.once("close", dispose);
+      return { response, signal };
+    } catch (error) {
+      dispose();
+      throw error;
+    }
   }
 
   private registerCluster(profile: ConnectedCluster, signal: AbortSignal): Promise<string> {

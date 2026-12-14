@@ -86,8 +86,11 @@ export class ResourceWatchEventHub {
     return false;
   }
 
-  subscriberCount(): number {
-    return this.listeners.size;
+  subscriberCount(scope?: ResourceWatchFilter): number {
+    if (!scope) return this.listeners.size;
+    let count = 0;
+    for (const filter of this.filters.values()) if (filter.clusterId === scope.clusterId && normalize(filter.resource) === normalize(scope.resource) && filter.namespace === scope.namespace) count++;
+    return count;
   }
 
   clear(): void {

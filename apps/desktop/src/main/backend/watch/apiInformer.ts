@@ -28,6 +28,7 @@ export interface InformerChange {
 }
 
 export interface WatchInformer {
+  readonly diagnostics?: import("../../../shared/tableDiagnostics").SnapshotStats;
   readonly preview: string;
   readonly synced: boolean;
   readonly size: number;

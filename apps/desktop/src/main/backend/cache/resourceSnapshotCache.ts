@@ -1,3 +1,5 @@
+import { type Footprint, payloadBytes, retainRevision } from "./revisionBudget";
+import { TableCounters } from "./tableCounters";
 import { TableRows } from "./tableRows";
 import type { ResourceRow } from "../resources/normalizers";
 
@@ -11,8 +13,7 @@ export interface ResourceListResponse {
   kind?: string;
 }
 
-interface CacheEntry {
-  clusterId: string;
+interface CacheEntry extends Footprint {
   resource: string;
   namespace: string;
   value: ResourceListResponse;
@@ -34,7 +35,19 @@ function cacheKey(clusterId: string, resource: string, namespace: string): strin
 }
 
 export class ResourceSnapshotCache {
-  private readonly tableRows = new TableRows();
+  private readonly counters = new TableCounters();
+  private readonly tableRows = new TableRows(this.counters);
+  recordFallback(clusterId: string, resource: string) {
+    const row = this.counters.forTable(clusterId, resource);
+    if (row) row.fallbackLists++;
+  }
+  recordRows(clusterId: string, resource: string, count: number) {
+    const stats = this.counters.forTable(clusterId, resource);
+    if (stats) {
+      stats.lastRows = count;
+      stats.recalculated += count;
+    }
+  }
   encodeRows(clusterId: string, resource: string, namespace: string, since: string, result: ResourceListResponse) {
     return this.tableRows.encode(clusterId, resource, namespace, since, result, this.now());
   }
@@ -58,6 +71,8 @@ export class ResourceSnapshotCache {
     }
 
     entry.hits += 1;
+    const stats = this.counters.forTable(clusterId, resource);
+    if (stats) stats.hits++;
     return {
       ...entry.value,
       cached: true,
@@ -87,16 +102,23 @@ export class ResourceSnapshotCache {
       if (entry.expiresAt <= now) this.entries.delete(key);
     }
 
-    this.entries.set(cacheKey(clusterId, resource, namespace), {
-      clusterId,
-      resource: resource.toLowerCase(),
-      namespace,
-      value,
-      createdAt: now,
-      updatedAt: now,
-      expiresAt: now + this.ttlSeconds * 1000,
-      hits: 0,
-    });
+    retainRevision(
+      this.entries,
+      cacheKey(clusterId, resource, namespace),
+      {
+        count: value.items.length,
+        bytes: payloadBytes(value.items),
+        clusterId,
+        resource: resource.toLowerCase(),
+        namespace,
+        value,
+        createdAt: now,
+        updatedAt: now,
+        expiresAt: now + this.ttlSeconds * 1000,
+        hits: 0,
+      },
+      this.counters.evicted,
+    );
 
     return value;
   }
@@ -176,6 +198,7 @@ export class ResourceSnapshotCache {
       mode: "node-resource-list",
       entries: items.length,
       rowVersions: this.tableRows.size,
+      tables: this.counters.status(),
       items,
       resourcePollingEnabled: true,
       discoveryCacheEnabled: true,

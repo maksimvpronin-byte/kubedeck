@@ -1,4 +1,4 @@
-# KubeDeck 3.1.0
+# KubeDeck 3.2.0
 
 [English](./README.md) | [Русский](./README.ru.md)
 
@@ -15,7 +15,7 @@ KubeDeck — настольная Kubernetes IDE для Windows, macOS и Linux.
 - редактирование YAML со сворачиваемыми секциями, dry-run и применение;
 - Describe, Events, Problems и Related Resources с поддержкой Ingress, Traefik IngressRoute и маршрутов Gateway API;
 - эндпоинты сервиса из EndpointSlice в сводке ресурса;
-- логи Pod и Deployment;
+- логи Pod и Deployment с поиском и настраиваемой локальной историей (Настройки → Общие → История логов);
 - общая сохраняемая нижняя рабочая область с изменяемой высотой для Pod Terminal и Node SSH;
 - Port Forward;
 - delete, restart, redeploy, scale, cordon, uncordon и drain, правка меток сразу на нескольких нодах; массовые действия уходят одним запросом, а массовый drain сначала кордонит все выбранные ноды;
@@ -42,7 +42,7 @@ KubeDeck — настольная Kubernetes IDE для Windows, macOS и Linux.
 |---|---|---|
 | Desktop UI | Electron, React, TypeScript | Таблицы ресурсов, drawer, YAML, логи и терминалы |
 | Runtime | Node.js + Go | Gateway, кэш и аудит в Electron, доступ к Kubernetes через Go |
-| Kubernetes CLI | Системный `kubectl` | YAML, describe, действия над ресурсами и чтения при отключённом прямом доступе |
+| Kubernetes CLI | Системный `kubectl` | Describe, dry-run, apply, drain, другие команды CLI и чтения при отключённом прямом доступе |
 | Терминал Pod | client-go | В резервном режиме Node используется `node-pty` |
 | SSH | `ssh2` | Подключение к Kubernetes nodes |
 
@@ -172,9 +172,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 Результат:
 
 ```text
-apps\desktop\release\KubeDeck-Setup-3.1.0-x64.exe
-apps\desktop\release\KubeDeck-Setup-3.1.0-x64.msi
-apps\desktop\release\KubeDeck-Portable-3.1.0-x64.exe
+apps\desktop\release\KubeDeck-Setup-3.2.0-x64.exe
+apps\desktop\release\KubeDeck-Setup-3.2.0-x64.msi
+apps\desktop\release\KubeDeck-Portable-3.2.0-x64.exe
 ```
 
 MSI устанавливает KubeDeck для всех пользователей и требует прав администратора. Для обновления установите новый MSI. Установщик EXE поддерживает обновление из приложения.
@@ -188,8 +188,8 @@ npm run package:mac
 Результаты:
 
 ```text
-apps/desktop/release/KubeDeck-3.1.0-arm64.dmg
-apps/desktop/release/KubeDeck-3.1.0-arm64.zip
+apps/desktop/release/KubeDeck-3.2.0-arm64.dmg
+apps/desktop/release/KubeDeck-3.2.0-arm64.zip
 ```
 
 macOS-сборка не подписана Apple Developer ID и не notarized. При первом запуске используйте Finder → Applications → Control-click по KubeDeck → Open.
@@ -203,7 +203,7 @@ npm run package:linux
 Результат:
 
 ```text
-apps/desktop/release/KubeDeck-3.1.0-x86_64.AppImage
+apps/desktop/release/KubeDeck-3.2.0-x86_64.AppImage
 ```
 
 Сборщик запускает полный source gate, пересобирает `node-pty` под Electron, создаёт AppImage и проверяет release payload. AppImage не подписан.
@@ -230,7 +230,7 @@ npm.cmd ci `
 
 KubeDeck использует `kubectl` из `PATH` либо абсолютный путь к исполняемому файлу, указанный в Settings.
 
-Настройка прямого чтения переключает списки, watch и логи между client-go и системным `kubectl`. Терминал, exec, Secret и проброс портов используют API в обоих режимах Go. Для диагностики запустите приложение с `KUBEDECK_CLUSTER_BACKEND=node`. Проверить выбор можно в `/migration/status`.
+Настройка прямого доступа переключает списки, watch, логи, чтение YAML, cordon и uncordon между client-go и системным `kubectl`. Терминал, exec, Secret и проброс портов используют API в обоих режимах Go. Для диагностики запустите приложение с `KUBEDECK_CLUSTER_BACKEND=node`. Проверить выбор можно в `/migration/status`.
 
 ```bash
 kubectl version --client
@@ -291,9 +291,11 @@ Linux:
 
 ## Документация
 
-- [Release notes 3.1.0](./docs/releases/RELEASE_NOTES_3.1.0.md)
+- [Release notes 3.2.0](./docs/releases/RELEASE_NOTES_3.2.0.md)
 - [План ускорения таблиц, панелей и поиска после перехода на Go](./docs/go-runtime-performance-plan.md)
-- [Regression checklist 3.1.0](./docs/releases/REGRESSION_CHECKLIST_3.1.0.md)
+- [План развития Go-ядра после 3.1.0](./docs/go-runtime-next-plan.md)
+- [Производительность интерфейса и лимиты истории логов](./docs/ui-performance-plan.md)
+- [Regression checklist 3.2.0](./docs/releases/REGRESSION_CHECKLIST_3.2.0.md)
 - [Статус миграции на Node](./NODE_MIGRATION_PROGRESS.md)
 - [Лицензии сторонних компонентов](./docs/third-party-notices.md)
 

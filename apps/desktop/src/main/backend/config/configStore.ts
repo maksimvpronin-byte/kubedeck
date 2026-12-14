@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isMap, isSeq, parseDocument } from "yaml";
-import { kubeconfigClusterName, MAX_KUBECONFIG_BYTES } from "./kubeconfigName";
-import { ensureAppPaths, type AppPaths } from "./paths";
-import type { AppConfig, Cluster, Language, LlmSettings, Settings, SshAuthMethod, SshSettings, Theme } from "./types";
+import { normalizeLogLimits } from "../../../shared/logLimits";
 import { isRecord } from "../validation";
+import { kubeconfigClusterName, MAX_KUBECONFIG_BYTES } from "./kubeconfigName";
+import { type AppPaths, ensureAppPaths } from "./paths";
+import type { AppConfig, Cluster, Language, LlmSettings, Settings, SshAuthMethod, SshSettings, Theme } from "./types";
 
 const LANGUAGES = new Set<Language>(["system", "ru", "en"]);
 const THEMES = new Set<Theme>(["system", "light", "midnight", "nord", "forest", "plum", "mocha", "graphite"]);
@@ -111,6 +112,7 @@ export function defaultSettings(): Settings {
     theme: "system",
     refreshIntervalSeconds: 10,
     logsTailLines: 500,
+    logHistory: normalizeLogLimits(undefined),
     restartProblemThreshold: 3,
     terminalFontSize: 13,
     logsSince: "",
@@ -194,6 +196,7 @@ export function normalizeSettings(value: unknown): Settings {
     language,
     theme,
     refreshIntervalSeconds: asInteger(value.refreshIntervalSeconds, defaults.refreshIntervalSeconds),
+    logHistory: normalizeLogLimits(value.logHistory),
     logsTailLines: asInteger(value.logsTailLines, defaults.logsTailLines),
     restartProblemThreshold: asInteger(value.restartProblemThreshold, defaults.restartProblemThreshold),
     terminalFontSize: asInteger(value.terminalFontSize, defaults.terminalFontSize),

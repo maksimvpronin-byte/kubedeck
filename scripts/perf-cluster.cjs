@@ -17,8 +17,11 @@ const { clearAggregateSourceCache } = require("../apps/desktop/dist/main/backend
 const normalizers = require("../apps/desktop/dist/main/backend/resources/normalizers");
 const version = require("../apps/desktop/package.json").version;
 const executable = path.resolve(__dirname, "../apps/desktop/build/cluster-go", process.platform === "win32" ? "kubedeck-cluster.exe" : "kubedeck-cluster");
+const watchTiming = process.argv.includes("--watch-timing");
+const memoryOnly = process.argv.includes("--memory");
 const lifecycleOnly = process.argv.includes("--lifecycle");
 const searchOnly = process.argv.includes("--search");
+const rowsOnly = process.argv.includes("--rows");
 const quick = process.argv.includes("--quick");
 const warmups = quick ? 0 : 5,
   runs = quick ? 1 : 30;
@@ -60,6 +63,7 @@ function trackHelper({ request }) {
 }
 function fixture(count) {
   let revision = 1;
+  const cpu = new Map();
   const streams = new Set();
   const pods = Array.from({ length: count }, (_, i) => ({
     apiVersion: "v1",
@@ -143,7 +147,7 @@ function fixture(count) {
           metadata: { name, namespace },
           timestamp: "2026-01-01T00:00:00Z",
           window: "15s",
-          containers: [{ name: "web", usage: { cpu: "10m", memory: "16Mi" } }],
+          containers: [{ name: "web", usage: { cpu: cpu.get(name) ?? "10m", memory: "16Mi" } }],
         })),
       });
     }
@@ -161,6 +165,7 @@ function fixture(count) {
   return {
     server,
     pods,
+    cpu,
     streams,
     unexpected,
     change(i) {
@@ -183,6 +188,7 @@ async function waitUntil(check, label) {
 async function trial(size, index) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "kd-perf-"));
   const api = fixture(size);
+  const servers = [api];
   const sockets = new Set();
   let gateway;
   async function measure(step, fn) {
@@ -208,35 +214,52 @@ async function trial(size, index) {
     const start = performance.now();
     try {
       const result = await fn();
-      if (searchOnly) {
+      if (searchOnly || rowsOnly) {
         const used = process.cpuUsage(cpu);
         sample.nodeCpuMs = (used.user + used.system) / 1000;
       }
       sample.ms = (sample.receivedAt ?? performance.now()) - start;
       delete sample.receivedAt;
       sample.activeWatches = api.streams.size;
-      if (index >= 0) samples.push(sample);
+      if (index >= 0 || rowsOnly) samples.push(sample);
       return result;
     } finally {
       sample = undefined;
     }
   }
   try {
-    api.server.listen(0, "127.0.0.1");
-    await once(api.server, "listening");
-    const file = path.join(root, "config");
-    await fs.writeFile(
-      file,
-      JSON.stringify({
-        kind: "Config",
-        apiVersion: "v1",
-        "current-context": "local",
-        contexts: [{ name: "local", context: { cluster: "local" } }],
-        clusters: [{ name: "local", cluster: { server: "http://127.0.0.1:" + api.server.address().port } }],
-      }),
-    );
     const store = new ConfigStore(root);
-    const cluster = store.importCluster(file, "fixture");
+    async function register(api, i) {
+      api.server.listen(0, "127.0.0.1");
+      await once(api.server, "listening");
+      const file = path.join(root, "config" + i);
+      await fs.writeFile(
+        file,
+        JSON.stringify({
+          kind: "Config",
+          apiVersion: "v1",
+          "current-context": "local",
+          contexts: [{ name: "local", context: { cluster: "local" } }],
+          clusters: [{ name: "local", cluster: { server: "http://127.0.0.1:" + api.server.address().port } }],
+        }),
+      );
+      return store.importCluster(file, "fixture-" + i);
+    }
+    const cluster = await register(api, 0);
+    const ids = [cluster.id];
+    if (memoryOnly) {
+      for (let i = 1; i < 10; i++) {
+        const next = fixture(size);
+        servers.push(next);
+        ids.push((await register(next, i)).id);
+      }
+      if (process.argv.includes("--large"))
+        for (const server of servers)
+          for (const pod of server.pods) {
+            pod.metadata.annotations = { "example.com/sample": "x".repeat(8192) };
+            pod.status.message = "m".repeat(2048);
+          }
+    }
     const config = store.load();
     config.settings.directApi = true;
     config.settings.kubectlPath = path.join(root, "no-kubectl");
@@ -259,9 +282,10 @@ async function trial(size, index) {
         assert.fail("Unexpected CLI call");
       },
     });
-    const base = gateway.baseUrl + "/clusters/" + cluster.id;
-    async function call(route, body) {
-      const res = await fetch(base + route, {
+    const endpoint = (index) => gateway.baseUrl + "/clusters/" + ids[index];
+    async function call(route, body, index = 0) {
+      if (watchTiming && sample) sample.gatewayCalls = (sample.gatewayCalls ?? 0) + 1;
+      const res = await fetch(endpoint(index) + route, {
         method: body ? "POST" : "GET",
         headers: { "X-KubeDeck-Token": token, "Content-Type": "application/json" },
         body: body && JSON.stringify(body),
@@ -298,8 +322,8 @@ async function trial(size, index) {
       }
       return items;
     }
-    async function tab() {
-      const ws = new WebSocket(base.replace("http:", "ws:") + "/resources/pods/watch-events?namespace=all&token=" + token, { origin: "http://127.0.0.1:5173" });
+    async function tab(index = 0) {
+      const ws = new WebSocket(endpoint(index).replace("http:", "ws:") + "/resources/pods/watch-events?namespace=all&token=" + token, { origin: "http://127.0.0.1:5173" });
       sockets.add(ws);
       ws.on("message", (frame) => {
         const notice = JSON.parse(frame.toString());
@@ -313,6 +337,11 @@ async function trial(size, index) {
     }
     await measure("helper", () => gateway.checkClusterHelper(deadline()));
     await measure("open", () => call("/open", {}));
+    if (watchTiming) return await require("./perf-watch-timing.cjs")({ tab, api, call, measure, waitUntil, sockets, current: () => sample });
+    if (memoryOnly) {
+      await measure("memory", () => require("./perf-memory.cjs").memory({ servers, tab, call, waitUntil, pid }));
+      return;
+    }
     if (lifecycleOnly) {
       await measure("lifecycle", () => require("./perf-lifecycle.cjs").lifecycle({ tab, call, sockets, api, waitUntil, pid }));
       return;
@@ -351,6 +380,7 @@ async function trial(size, index) {
     }
     const first = await tab();
     const startWatch = () => call("/watches", { resource: "pods", namespace: "all" });
+    if (rowsOnly) return await require("./perf-rows.cjs").run({ api, call, first, tab, startWatch, measure, waitUntil, pid, warmups, runs, normalize, samples });
     const [watch] = await measure("first", () => Promise.all([startWatch(), table()]));
     await waitUntil(() => api.streams.size > 0, "Pod watch");
     assert.equal(api.streams.size, 1);
@@ -422,6 +452,11 @@ async function trial(size, index) {
     assert.equal(overview.summary.podsTotal, size);
     assert.equal(overview.summary.podsReady, api.pods.filter((p) => p.status.phase === "Running").length);
     assert.equal(problems.summary.sources.pods, size);
+    const search = await measure("watchSearch", () => call("/search?q=pod-0&namespace=!blue&limit=5"));
+    assert.deepEqual(search.errors, []);
+    assert.equal(search.summary.sources.pods, size / 2);
+    assert.equal(search.items.length, 5);
+    assert.ok(search.items.every((item) => item.namespace === "green"));
     clearAggregateSourceCache(cluster.id);
     const [parallelOverview, parallelProblems] = await measure("parallelPanels", () => Promise.all([call("/overview"), call("/problems")]));
     assert.deepEqual(parallelOverview.errors, []);
@@ -433,10 +468,12 @@ async function trial(size, index) {
     for (const ws of sockets) ws.terminate();
     try {
       await gateway?.close();
-      await waitUntil(() => api.streams.size === 0, "watch shutdown");
+      await waitUntil(() => servers.every((server) => !server.streams.size), "watch shutdown");
     } finally {
-      api.server.closeAllConnections();
-      api.server.close();
+      for (const server of servers) {
+        server.server.closeAllConnections();
+        server.server.close();
+      }
       await fs.rm(root, { recursive: true, force: true });
     }
   }
@@ -465,7 +502,7 @@ async function report() {
       if (size === 300) assert(row.snapshotBytes.max < 143223 * 0.2);
       assert(row.normalized.min > 0, "Missing normalization measurement");
     }
-    if (["overview", "problems", "parallelPanels"].includes(step)) {
+    if (["overview", "problems", "watchSearch", "parallelPanels"].includes(step)) {
       assert.equal(row.lists.max, 0, "Panel issued another Pod LIST");
       assert.equal(row.activeWatches.min, 1);
       assert.equal(row.watchStarts.max, 0);
@@ -540,7 +577,7 @@ async function report() {
           "",
           "Для single и burst время отсчитывается от отправки изменений до получения тела таблицы. Клиент запрашивает таблицу один раз после последнего уведомления. Отрисовка Electron и задержка группировки событий в UI не входят в замер. Системные запросы во время шага входят в счётчик API.",
           "",
-          "Для overview, problems и parallelPanels время включает разбор ответа в тестовом клиенте. Перед parallelPanels очищается кэш панелей, Watch таблицы остаётся активным. Столбец LIST учитывает только списки Pod.",
+          "Для overview, problems, watchSearch и parallelPanels время включает разбор ответа в тестовом клиенте. Перед parallelPanels очищается кэш панелей, Watch таблицы остаётся активным. Столбец LIST учитывает только списки Pod.",
           "",
         ]),
     "Полные результаты и отдельные измерения в соседнем JSON.",
@@ -555,7 +592,13 @@ async function main() {
   requests.subscribe(trackHelper);
   normalizers.normalizeResourceItems = measureNormalization;
   try {
-    if (lifecycleOnly) return await trial(300, -1);
+    if (rowsOnly) {
+      const bench = require("./perf-rows.cjs");
+      bench.instrument(() => sample);
+      for (const size of process.argv.includes("--large") ? [3000] : [30, 300, 3000, 10000, 10001]) await trial(size, 0);
+      return await bench.report(samples, warmups, runs);
+    }
+    if (watchTiming || memoryOnly || lifecycleOnly) return await trial(300, -1);
     for (const size of [30, 300]) {
       for (let i = -warmups; i < runs; i++) await trial(size, i);
       console.log(size, "Pods OK");
@@ -566,7 +609,9 @@ async function main() {
   }
   await report();
 }
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+module.exports = { fixture, executable };
+if (require.main === module)
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });

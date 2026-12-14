@@ -51,6 +51,25 @@
   background: color-mix(in srgb, var(--cluster-accent, transparent) 14%, var(--input-bg));
 }
 
+.cluster-short-label {
+  display: block;
+  flex: none;
+  width: max-content;
+  white-space: nowrap;
+  line-height: 1;
+  font-size: 12px;
+}
+
+.cluster-short-label[data-length="3"] {
+  font-size: 11px;
+  letter-spacing: 0;
+}
+
+.cluster-short-label[data-length="4"] {
+  font-size: 10px;
+  letter-spacing: -0.02em;
+}
+
 .cluster-rail-item:hover,
 .cluster-rail-import:hover,
 .cluster-rail-item:focus-visible,
@@ -1134,6 +1153,7 @@ tr.selected td:first-child {
 
 .sidebar-cluster-avatar {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 0 0 auto;
   place-items: center;
   width: 32px;

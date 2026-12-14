@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ApiClient } from "../api";
 import type { DrawerTab } from "../components/PodDrawerChrome";
 import { defaultLogContainer, downloadTextFile, isAbortError } from "../components/podDrawerHelpers";
 import type { ErrorInfo, ResourceRow } from "../types";
 import { toErrorInfo } from "../utils/errors";
+import { appendLogs, emptyLogs, type LogHistory, logSnapshot } from "../utils/logHistory";
 
 export const LOG_STREAM_RETRY_DELAYS_MS = [1000, 2000, 5000, 10_000, 30_000];
 
@@ -22,7 +23,7 @@ interface Options {
   tab: DrawerTab;
   currentObjectKey: string;
   isDeploymentResource: boolean;
-  setContent: Dispatch<SetStateAction<string>>;
+  setContent: Dispatch<SetStateAction<LogHistory>>;
   setError: Dispatch<SetStateAction<ErrorInfo | null>>;
   preferences?: LogPreferences;
 }
@@ -53,6 +54,15 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
   // step while it initializes, then its first container - and moves on with it.
   const defaultContainer = pod ? defaultLogContainer(pod) : "";
   const streamContainer = logsContainer || defaultContainer;
+
+  // Keep the previous tail during a reconnect to the same source only.
+  const source = JSON.stringify([clusterId, resource, podNamespace, podName, podUid, isDeploymentResource ? logsContainer : streamContainer, logsPodFilter, logsPrevious]);
+  const activeSource = useRef(source);
+  useLayoutEffect(() => {
+    if (source === activeSource.current) return;
+    activeSource.current = source;
+    setContent(emptyLogs);
+  }, [source, setContent]);
 
   useEffect(() => {
     setLogsFollow(false);
@@ -110,11 +120,11 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
         })
         .then((text) => {
           if (controller.signal.aborted || typeof text !== "string") return;
-          setContent((current) => (current === text ? current : text));
+          setContent((current) => (current.snapshot === text ? current : logSnapshot(text)));
         })
         .catch((err) => {
           if (controller.signal.aborted || isAbortError(err)) return;
-          setContent("");
+          setContent(emptyLogs);
           setError(toErrorInfo(err));
         })
         .finally(() => {
@@ -139,11 +149,11 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
       )
       .then((text) => {
         if (controller.signal.aborted) return;
-        setContent((current) => (current === text ? current : text));
+        setContent((current) => (current.snapshot === text ? current : logSnapshot(text)));
       })
       .catch((err) => {
         if (controller.signal.aborted || isAbortError(err)) return;
-        setContent("");
+        setContent(emptyLogs);
         setError(toErrorInfo(err));
       })
       .finally(() => {
@@ -195,14 +205,14 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
     const commit = () => {
       flush = null;
       if (closed || buffered.length === 0) return;
-      const appended = buffered.join("\n");
+      const appended = buffered;
       buffered = [];
       if (replaceOnNextBatch) {
         replaceOnNextBatch = false;
-        setContent(appended);
+        setContent(appendLogs(emptyLogs, appended));
         return;
       }
-      setContent((current) => (current ? `${current}\n${appended}` : appended));
+      setContent((current) => appendLogs(current, appended));
     };
 
     const connect = () => {

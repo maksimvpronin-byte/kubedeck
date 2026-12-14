@@ -9,6 +9,8 @@ import { clusterCommand } from "../kubectl/clusterCommand";
 import { KubectlError } from "../kubectl/errors";
 import type { KubectlRunner } from "../kubectl/runner";
 import { customListPath, forgetCustomListEndpoint, resolveCustomListEndpoint } from "../resources/customListPaths";
+import { isTableSnapshot } from "../clusterClient/watchSnapshot";
+import { normalizeWatchRows } from "../resources/watchRows";
 import { normalizeResourceItems } from "../resources/normalizers";
 import { rawListPath, withItemTypes } from "../resources/rawListPaths";
 import {
@@ -24,7 +26,7 @@ import {
   type PodMetricsSnapshot,
 } from "../resources/metrics";
 import type { UsageHistorySampler } from "../resources/usageHistorySampler";
-import { isRequestCancelled, requestAbortSignal } from "../requestCancellation";
+import { isRequestCancelled, requestAbortSignal, scopedSignal } from "../requestCancellation";
 import { decodePathPart, parseBooleanQuery, validateIdentifier } from "../validation";
 import { writeRouteError } from "./routeErrors";
 
@@ -40,7 +42,7 @@ const READINESS_MAX_OUTPUT_BYTES = 1024 * 1024;
 
 // The list of a scope from the API watch that keeps it in memory, started or
 // awaited for it, or null when the server has to be read.
-export type WatchedListSnapshot = (clusterId: string, resource: string, namespace: string) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
+export type WatchedListSnapshot = (clusterId: string, resource: string, namespace: string, signal?: AbortSignal) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
 
 interface ResourceListTarget {
   clusterId: string;
@@ -125,15 +127,17 @@ async function listResource(
   configStore: ConfigStore,
   runner: KubectlRunner,
   target: ResourceListTarget,
+  cache: ResourceSnapshotCache,
   signal?: AbortSignal,
   watched?: WatchedListSnapshot,
   read?: ResourceListReader,
 ): Promise<Record<string, unknown>> {
   // A scope an API watch keeps current is answered from memory: the reload a
   // watch event asks for no longer goes back to the API server.
-  const snapshot = await watched?.(target.clusterId, target.resource, target.namespace);
+  const snapshot = await watched?.(target.clusterId, target.resource, target.namespace, signal);
   if (isRequestCancelled(null, signal)) throw new KubectlError({ code: "KUBECTL_CANCELLED", message: "kubectl command cancelled", rawStderr: "", commandPreview: "" });
   if (snapshot) return snapshot;
+  cache.recordFallback(target.clusterId, target.resource);
   if (read) {
     configStore.getCluster(target.clusterId);
     return read(target, signal);
@@ -216,6 +220,7 @@ async function applyListMetrics(
   runner: KubectlRunner,
   target: ResourceListTarget,
   usageHistory: UsageHistorySampler,
+  reuse: boolean,
 ): Promise<void> {
   const clusterId = target.clusterId;
   if (!pending) return;
@@ -243,13 +248,13 @@ async function applyListMetrics(
     }
     // Applied last so the backfilled entries go through the same percentage
     // and sorting math as the ones kubectl returned.
-    applyPodMetricsSnapshot(snapshot, rows);
+    applyPodMetricsSnapshot(snapshot, rows, reuse);
     // A pod list is the only place the workload behind a pod name is visible,
     // so it is also where the background sampler's rows get attributed.
     usageHistory.attributePods(clusterId, rows);
   } else if (pending.kind === "namespaces") applyNamespaceMetricsSnapshot(await pending.snapshot, rows);
   else {
-    applyNodeMetricsSnapshot(await pending.snapshot, rows);
+    applyNodeMetricsSnapshot(await pending.snapshot, rows, reuse);
     // Disk usage is one kubelet round trip per node and is fetched separately
     // by the table, so it is started here rather than awaited: the response
     // stays as fast as it is now and the bars have a head start.
@@ -302,14 +307,16 @@ async function loadResources(
   const metrics = startListMetrics(target, configStore, runner, signal);
 
   try {
-    const data = await listResource(configStore, runner, target, signal, watched, read);
+    const data = await listResource(configStore, runner, target, cache, signal, watched, read);
 
     const rawItems = asItems(data);
-    const rows = normalizeResourceItems(target.resource, rawItems);
+    const reused = target.tableSince !== undefined && isTableSnapshot(target.resource, rawItems) ? normalizeWatchRows(target.resource, rawItems) : null;
+    const rows = reused?.rows ?? normalizeResourceItems(target.resource, rawItems);
 
-    await applyListMetrics(metrics, rows, configStore, runner, target, usageHistory);
+    await applyListMetrics(metrics, rows, configStore, runner, target, usageHistory, Boolean(reused));
 
     signal?.throwIfAborted();
+    cache.recordRows(target.clusterId, target.resource, reused?.recalculated ?? rows.length);
     const result = cache.set(target.clusterId, target.resource, target.namespace, {
       items: rows,
       rawCount: rawItems.length,
@@ -372,16 +379,18 @@ export function handleResourceListRequest(
     // no longer be delivered.
     const signal = requestAbortSignal(request, response);
     const generation = clusterSignal?.(target.clusterId);
-    const operationSignal = generation ? AbortSignal.any([signal, generation]) : signal;
-    void loadResources(response, target, configStore, runner, cache, usageHistory, isConnected, operationSignal, watched, read).catch((error) => {
-      // The client is still listening when only the cluster generation ends.
-      if (signal.aborted) return;
-      if (generation?.aborted || (error instanceof Error && error.name === "AbortError")) {
-        writeError(response, 409, "CLUSTER_NOT_CONNECTED", "Cluster is disconnected");
-        return;
-      }
-      writeRouteError(response, error, log, { label: "resource list", fallbackCode: "RESOURCE_LIST_FAILED", fallbackMessage: "Unable to load Kubernetes resources" });
-    });
+    const { signal: operationSignal, dispose } = scopedSignal(signal, generation);
+    void loadResources(response, target, configStore, runner, cache, usageHistory, isConnected, operationSignal, watched, read)
+      .catch((error) => {
+        // The client is still listening when only the cluster generation ends.
+        if (signal.aborted) return;
+        if (generation?.aborted || (error instanceof Error && error.name === "AbortError")) {
+          writeError(response, 409, "CLUSTER_NOT_CONNECTED", "Cluster is disconnected");
+          return;
+        }
+        writeRouteError(response, error, log, { label: "resource list", fallbackCode: "RESOURCE_LIST_FAILED", fallbackMessage: "Unable to load Kubernetes resources" });
+      })
+      .finally(dispose);
 
     return true;
   } catch (error) {

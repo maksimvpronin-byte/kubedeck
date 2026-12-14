@@ -9,15 +9,21 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/yaml"
 )
 
 func (c *Client) GetObject(owner, ctx context.Context, resource, namespace, name string) (*unstructured.Unstructured, error) {
 	for attempt := 0; ; attempt++ {
-		catalog, _, err := c.getCatalog(owner, ctx)
-		if err != nil {
-			return nil, err
+		gvr, definition, builtin := builtinMapping(resource)
+		var catalog *resourceCatalog
+		var err error
+		if !builtin {
+			catalog, _, err = c.getCatalog(owner, ctx)
+			if err != nil {
+				return nil, err
+			}
+			gvr, definition, err = catalog.resolve(resource, "get")
 		}
-		gvr, definition, err := catalog.resolve(resource, "get")
 		var item *unstructured.Unstructured
 		if err == nil {
 			resource := c.objects.Resource(gvr)
@@ -31,7 +37,7 @@ func (c *Client) GetObject(owner, ctx context.Context, resource, namespace, name
 			}
 			item, err = get(ctx, name, metav1.GetOptions{})
 		}
-		if attempt == 0 && ctx.Err() == nil && (meta.IsNoMatchError(err) || apierrors.IsNotFound(err)) {
+		if catalog != nil && attempt == 0 && ctx.Err() == nil && (meta.IsNoMatchError(err) || apierrors.IsNotFound(err)) {
 			c.invalidateCatalog(catalog)
 			continue
 		}
@@ -46,6 +52,21 @@ func (c *Client) GetObject(owner, ctx context.Context, resource, namespace, name
 		}
 		return item, nil
 	}
+}
+
+// Render the live object, never the projected watch or a Secret list row.
+// Like kubectl get -o yaml, omit server-managed bookkeeping only.
+func (c *Client) ObjectYAML(owner, ctx context.Context, resource, namespace, name string) ([]byte, error) {
+	item, err := c.GetObject(owner, ctx, resource, namespace, name)
+	if err != nil {
+		return nil, err
+	}
+	item.SetManagedFields(nil)
+	data, err := yaml.Marshal(item.Object)
+	if len(data) > 16<<20 {
+		return nil, ErrListTooLarge
+	}
+	return data, err
 }
 
 func (c *Client) ResourceEvents(ctx context.Context, namespace string) (*ObjectList, error) {

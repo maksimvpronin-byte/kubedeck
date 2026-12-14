@@ -385,3 +385,48 @@ test("a table's load never starts a kubectl watch, and a scope that cannot be wa
   assert.deepEqual(spawned, []);
   assert.equal(manager.status().running, 0);
 });
+
+test("Pod panels borrow only complete snapshots in scope without extending idle lifetime", async (t) => {
+  const { searchItems } = require("../dist/main/backend/clusterClient/panels");
+  let now = 1000000;
+  let starts = 0;
+  const items = [{ metadata: { namespace: "shop", name: "api", uid: "a" } }];
+  const snapshot = { kind: "PodList", apiVersion: "v1", items };
+  const manager = new WatchManager(
+    () => {},
+    new ResourceSnapshotCache(),
+    new ResourceWatchEventHub(),
+    undefined,
+    () => now,
+    100,
+    {
+      async informerFor() {
+        starts++;
+        return { synced: true, size: 1, preview: "test", snapshot: () => null, snapshotAsync: async () => snapshot, stop() {} };
+      },
+    },
+  );
+  t.after(() => manager.close());
+  const runner = { tableSource: manager.tableSource.bind(manager) };
+  const fallback = [];
+  const read = (namespace = "shop", cluster = "c1", resource = "pods") => searchItems(runner, { panelObjects: async () => fallback }, cluster, resource, namespace);
+  assert.equal(await read(), fallback);
+  assert.equal(starts, 0);
+  await manager.start(watchCommand("fixture"), "pods", "shop");
+  assert.equal(await read(), fallback);
+  snapshot.tableSnapshotBytes = 12 * 1024 * 1024 + 1;
+  assert.equal(await read(), fallback);
+  snapshot.tableSnapshotBytes = 1200;
+  assert.equal(await read("all"), fallback);
+  assert.equal(await read("shop", "c2"), fallback);
+  assert.equal(await read("shop", "c1", "secrets"), fallback);
+  manager.noteMutation("c1");
+  assert.equal(await read(), fallback);
+  now += 4 * 60000;
+  assert.equal(await read(), items);
+  now += 2 * 60000;
+  manager.sweepIdleWatches();
+  await until(() => manager.status().running === 0, "idle Pod watch");
+  assert.equal(await read(), fallback);
+  assert.equal(starts, 1);
+});

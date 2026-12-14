@@ -37,6 +37,7 @@ export interface Settings {
   theme: Theme;
   refreshIntervalSeconds: number;
   logsTailLines: number;
+  logHistory: { lines: number; sessionMiB: number; totalMiB: number };
   restartProblemThreshold: number;
   terminalFontSize: number;
   logsSince: string;

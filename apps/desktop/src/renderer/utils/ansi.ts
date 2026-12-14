@@ -14,7 +14,7 @@ export interface AnsiLine {
   runs: AnsiRun[];
 }
 
-interface SgrState {
+export interface SgrState {
   fg?: string;
   bg?: string;
   bold?: boolean;
@@ -113,8 +113,12 @@ export function stripAnsi(text: string): string {
 // The colour a line leaves on carries into the next one, as it would in a
 // terminal: a stack trace printed in red stays red to its last frame.
 export function parseAnsiLines(lines: string[]): AnsiLine[] {
-  let state: SgrState = {};
-  return lines.map((raw) => {
+  return parseAnsiBatch(lines).lines;
+}
+
+export function parseAnsiBatch(lines: string[], initial: SgrState = {}) {
+  let state = initial;
+  const parsed = lines.map((raw) => {
     if (!raw.includes("\x1b")) {
       const style = cssFor(state);
       return { text: raw, runs: style && raw ? [{ from: 0, to: raw.length, style }] : [] };
@@ -137,4 +141,5 @@ export function parseAnsiLines(lines: string[]): AnsiLine[] {
     emit(raw.slice(cursor));
     return { text, runs };
   });
+  return { lines: parsed, state };
 }

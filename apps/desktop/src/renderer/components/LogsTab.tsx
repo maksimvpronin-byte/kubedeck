@@ -1,18 +1,16 @@
 import { ChevronDown, ChevronUp, Copy, Download, ExternalLink, Search } from "lucide-react";
 import type { ReactNode, RefCallback } from "react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useControlledAsyncActionFeedback } from "../hooks/useAsyncActionFeedback";
-import { type AnsiLine, parseAnsiLines } from "../utils/ansi";
+import { type AnsiLine } from "../utils/ansi";
+import { createLogSearch, type LogBlockView, type LogHistory, type LogMatch } from "../utils/logHistory";
+import { logSelection, matchRow, selectedLogText, windowRows } from "../utils/logWindow";
 import { horizontalShift, verticalShift } from "../utils/revealMatch";
-import { type SearchMatch, matchRanges, nextMatchIndex } from "../utils/searchMatches";
+import { nextMatchIndex } from "../utils/searchMatches";
 import { AsyncActionButton, refreshActionLabels } from "./AsyncActionButton";
 
-interface LogMatch extends SearchMatch {
-  index: number;
-}
-
 interface LogsTabProps {
-  content: string;
+  content: LogHistory;
   loading: boolean;
   query: string;
   onQueryChange: (value: string) => void;
@@ -82,7 +80,9 @@ export function LogsTab({
 }: LogsTabProps) {
   const outputRef = useRef<HTMLPreElement | null>(null);
   const stickToBottomRef = useRef(true);
+  const [viewport, setViewport] = useState({ top: 0, height: 600, lineHeight: 18, pinned: [] as number[] });
   const previousContentRef = useRef(content);
+  const pendingJump = useRef(false);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
   const [matchIndex, setMatchIndex] = useState(-1);
   const currentMarkRef = useRef<HTMLElement | null>(null);
@@ -91,19 +91,28 @@ export function LogsTab({
   // Programs that colour their output write terminal escapes into the log.
   // They are read for their colours and taken out of the text, so the filter,
   // the search and the visible download all work on what is on screen.
-  const parsedLines = useMemo(() => parseAnsiLines(content ? content.split("\n") : []), [content]);
-  const { lines, matchCount } = useMemo(() => {
-    let matchCount = 0;
-    const lines = parsedLines.map((line, index) => ({
-      line,
-      index,
-      matches: matchRanges(line.text, normalizedQuery).map((range) => ({ ...range, index: matchCount++ })),
-    }));
-    return { lines, matchCount };
-  }, [parsedLines, normalizedQuery]);
+  const search = useMemo(() => createLogSearch(normalizedQuery), [normalizedQuery]);
   const filtering = filterMatches && Boolean(normalizedQuery);
-  const visibleLines = useMemo(() => (filtering ? lines.filter(({ matches }) => matches.length > 0) : lines), [filtering, lines]);
-  const visibleText = useMemo(() => visibleLines.map(({ line }) => line.text).join("\n"), [visibleLines]);
+  const markRef = useCallback((node: HTMLElement | null) => {
+    currentMarkRef.current = node;
+  }, []);
+  const { blocks, matchCount, visibleCount, columns } = useMemo(() => {
+    let columns = 0,
+      matchCount = 0,
+      visibleCount = 0;
+    const blocks = [];
+    for (const chunk of content.blocks) {
+      const block = search(chunk);
+      const rows = filtering ? block.matching : block.rows;
+      if (rows.length) blocks.push({ block, offset: matchCount, rows, start: visibleCount });
+      columns = Math.max(columns, filtering ? block.matchingColumns : block.columns);
+      visibleCount += rows.length;
+      matchCount += block.count;
+    }
+    return { blocks, matchCount, visibleCount, columns };
+  }, [content, search, filtering]);
+  const previousBlocks = useRef(blocks);
+  const hasText = visibleCount > 1 || Boolean(blocks[0]?.rows[0].line.text);
   // Following logs keeps adding lines under the reader, so the step reached can
   // outlive the occurrence it counted; neither the counter nor the accent may
   // point past the end.
@@ -111,51 +120,116 @@ export function LogsTab({
 
   function jumpMatch(direction: 1 | -1) {
     if (matchCount === 0) return;
-    setMatchIndex(nextMatchIndex(currentMatch, direction, matchCount));
+    const next = nextMatchIndex(currentMatch, direction, matchCount);
+    pendingJump.current = true;
+    if (next === currentMatch) {
+      setViewport((old) => ({ ...old }));
+    }
+    setMatchIndex(next);
   }
 
-  // Only the log pane is scrolled, by hand rather than through scrollIntoView,
-  // which would also drag the drawer around the pane. Log lines are not
-  // wrapped, so the column is as much a part of "where the match is" as the
-  // row: a jump that moved rows alone left the occurrence off the right edge
-  // and the pane looking like it had not moved at all.
-  useEffect(() => {
+  const updateWindow = useCallback(() => {
     const output = outputRef.current;
+    if (!output?.clientHeight || !output.ownerDocument.defaultView) return;
+    const top = output.scrollTop;
+    const height = output.clientHeight;
+    const lineHeight = parseFloat(output.ownerDocument.defaultView.getComputedStyle(output).lineHeight) || 18;
+    const selection = logSelection(output);
+    const pinned = selection ? [selection.start.position, selection.end.position] : [];
+    setViewport((old) => (old.top === top && old.height === height && old.lineHeight === lineHeight && old.pinned.join() === pinned.join() ? old : { top, height, lineHeight, pinned }));
+  }, []);
+
+  useLayoutEffect(() => {
+    const output = outputRef.current!;
+    // A changed row window can itself change the scrollbars. Avoid writing
+    // layout during ResizeObserver delivery, especially when detaching.
+    let resize: number | undefined;
+    const observer = new ResizeObserver(() => {
+      if (resize !== undefined) return;
+      resize = window.requestAnimationFrame(() => {
+        resize = undefined;
+        if (stickToBottomRef.current && output.clientHeight) output.scrollTop = output.scrollHeight;
+        updateWindow();
+      });
+    });
+    observer.observe(output);
+    updateWindow();
+    return () => {
+      observer.disconnect();
+      if (resize !== undefined) window.cancelAnimationFrame(resize);
+    };
+  }, [updateWindow]);
+
+  function updateScrollStickiness() {
+    const output = outputRef.current;
+    if (!output?.clientHeight) return;
+    stickToBottomRef.current = output.scrollHeight - output.scrollTop - output.clientHeight < 2;
+    updateWindow();
+  }
+
+  useLayoutEffect(() => {
+    const output = outputRef.current!;
+    const previous = previousContentRef.current;
+    const changed = previous !== content;
+    if (changed && content.removed > previous.removed) {
+      let lostRows = 0,
+        lostMatches = 0;
+      for (const block of previousBlocks.current) {
+        if (block.block.start >= content.removed) break;
+        for (const row of block.rows) {
+          if (row.index >= content.removed) break;
+          lostRows++;
+          lostMatches += row.matches.length;
+        }
+      }
+      // A wheel event may have moved the pane since the last React render.
+      // Lowering a limit can also clamp scrollTop before layout effects run.
+      if (!stickToBottomRef.current) {
+        const clamped = content.length < previous.length && output.scrollTop + output.clientHeight >= output.scrollHeight - 1;
+        const top = clamped ? Math.max(viewport.top, output.scrollTop) : output.scrollTop;
+        output.scrollTop = Math.max(0, top - lostRows * viewport.lineHeight);
+      }
+      if (lostMatches) setMatchIndex((old) => Math.max(-1, old - lostMatches));
+    }
+    previousBlocks.current = blocks;
+    previousContentRef.current = content;
+    if (changed && stickToBottomRef.current) output.scrollTop = output.scrollHeight;
+    updateWindow();
+  }, [content, blocks, updateWindow]);
+
+  // First move the window to the match. On the following layout pass its
+  // mark exists and we can reveal the exact column, even on a long line.
+  useLayoutEffect(() => {
+    if (!pendingJump.current) return;
+    const output = outputRef.current!;
     const mark = currentMarkRef.current;
-    if (currentMatch < 0 || !output || !mark) return;
+    if (!mark) {
+      const row = matchRow(blocks, currentMatch);
+      if (row >= 0 && output.clientHeight) {
+        output.scrollTop = Math.max(0, row * viewport.lineHeight - output.clientHeight / 2);
+        updateScrollStickiness();
+      }
+      return;
+    }
+    pendingJump.current = false;
     const outputBox = output.getBoundingClientRect();
     const markBox = mark.getBoundingClientRect();
     output.scrollTop += verticalShift(markBox.top - outputBox.top, markBox.height, output.clientHeight);
     output.scrollLeft += horizontalShift(markBox.left - outputBox.left, markBox.width, output.clientWidth);
-  }, [currentMatch, filtering]);
+    updateScrollStickiness();
+  });
 
-  useLayoutEffect(() => {
-    const output = outputRef.current;
-    if (!output) return;
-
-    const contentChanged = previousContentRef.current !== content;
-    previousContentRef.current = content;
-
-    if (!contentChanged) return;
-    if (follow || stickToBottomRef.current) {
-      output.scrollTop = output.scrollHeight;
-    }
-  }, [content, follow]);
-
-  function updateScrollStickiness() {
-    const output = outputRef.current;
-    if (!output) return;
-    const distanceFromBottom = output.scrollHeight - output.scrollTop - output.clientHeight;
-    stickToBottomRef.current = distanceFromBottom < 48;
-  }
-
+  // Blank space before each range keeps pinned selection endpoints in
+  // document order. Only the tail spacer needs its own element.
+  const mounted = windowRows(blocks, visibleCount, viewport.top, viewport.height, viewport.lineHeight, viewport.pinned);
+  const remaining = visibleCount - (mounted.at(-1)?.position ?? -1) - 1;
   async function downloadFullAndClose() {
     await onDownloadFull();
     setDownloadMenuOpen(false);
   }
 
   function downloadVisibleAndClose() {
-    onDownloadVisible(visibleText);
+    onDownloadVisible(blocks.map(({ rows }) => rows.map(({ line }) => line.text).join("\n")).join("\n"));
     setDownloadMenuOpen(false);
   }
 
@@ -220,12 +294,12 @@ export function LogsTab({
           />
         </span>
         <span className="logs-action-tooltip" data-tooltip={t("logs.copy")}>
-          <button className="icon-button logs-icon-action" onClick={onCopy} disabled={!content} aria-label={t("logs.copy")}>
+          <button className="icon-button logs-icon-action" onClick={onCopy} disabled={!content.length} aria-label={t("logs.copy")}>
             <Copy size={18} />
           </button>
         </span>
         <span className="logs-action-tooltip" data-tooltip={t("logs.download")}>
-          <button className="icon-button logs-icon-action" onClick={() => setDownloadMenuOpen((current) => !current)} disabled={!content || downloadLoading} aria-label={t("logs.download")}>
+          <button className="icon-button logs-icon-action" onClick={() => setDownloadMenuOpen((current) => !current)} disabled={!content.length || downloadLoading} aria-label={t("logs.download")}>
             <Download size={18} />
           </button>
         </span>
@@ -244,7 +318,7 @@ export function LogsTab({
             <p>{t(deploymentLogs ? "logs.downloadHintDeployment" : "logs.downloadHintPod")}</p>
           </div>
           <div className="logs-download-choice-actions">
-            <button onClick={downloadVisibleAndClose} disabled={!visibleText || downloadLoading}>
+            <button onClick={downloadVisibleAndClose} disabled={!hasText || downloadLoading}>
               {t("logs.currentView")}
             </button>
             <button onClick={downloadFullAndClose} disabled={downloadLoading}>
@@ -263,6 +337,7 @@ export function LogsTab({
             value={query}
             onChange={(event) => {
               onQueryChange(event.target.value);
+              pendingJump.current = false;
               setMatchIndex(-1);
             }}
             onKeyDown={(event) => {
@@ -274,11 +349,18 @@ export function LogsTab({
             placeholder={t("logs.search")}
             aria-label={t("logs.search")}
           />
-          <span>{loading ? t("common.refreshing") : filtering ? `${visibleLines.length}/${lines.length}` : `${lines.length} ${t("logs.lines")}`}</span>
+          <span data-removed={content.removed}>{loading ? t("common.refreshing") : filtering ? `${visibleCount}/${content.length}` : `${content.length} ${t("logs.lines")}`}</span>
         </label>
         <div className="logs-search-actions">
           <label className="logs-checkbox">
-            <input type="checkbox" checked={filterMatches} onChange={(event) => onFilterMatchesChange(event.target.checked)} />
+            <input
+              type="checkbox"
+              checked={filterMatches}
+              onChange={(event) => {
+                pendingJump.current = currentMatch >= 0;
+                onFilterMatchesChange(event.target.checked);
+              }}
+            />
             {t("logs.matchesOnly")}
           </label>
           <span className="match-counter">{normalizedQuery ? `${currentMatch >= 0 ? currentMatch + 1 : 0}/${matchCount}` : ""}</span>
@@ -294,24 +376,70 @@ export function LogsTab({
           </span>
         </div>
       </div>
+      {content.removed > 0 && (
+        <p className="log-retention-notice">
+          {t("logs.evicted")} {content.removed.toLocaleString()}. {t("logs.retainedHint")}
+        </p>
+      )}
       {follow ? <p className="terminal-muted">{t("logs.followHint")}</p> : null}
-      <pre className="logs-output" ref={outputRef} onScroll={updateScrollStickiness}>
-        {visibleLines.length === 0 ? (
-          <span className="terminal-muted">{t(filtering && lines.length > 0 ? "logs.noMatches" : "logs.empty")}</span>
+      <pre
+        className="logs-output"
+        ref={outputRef}
+        onScroll={updateScrollStickiness}
+        onCopy={(event) => {
+          const text = selectedLogText(event.currentTarget, blocks);
+          if (text) {
+            event.clipboardData.setData("text/plain", text);
+            event.preventDefault();
+          }
+        }}
+      >
+        {visibleCount === 0 ? (
+          <span className="terminal-muted">{t(filtering && content.length > 0 ? "logs.noMatches" : "logs.empty")}</span>
         ) : (
-          visibleLines.map(({ line, index, matches }, visibleIndex) => (
-            <span className="log-line" key={`${index}-${line.text.slice(0, 24)}`}>
-              {renderLogLine(line, matches, currentMatch, (node) => {
-                currentMarkRef.current = node;
-              })}
-              {visibleIndex < visibleLines.length - 1 ? "\n" : ""}
-            </span>
+          mounted.map(({ row, position, offset }, i) => (
+            <LogRows
+              key={row.index}
+              row={row}
+              position={position}
+              columns={i === 0 ? columns : 0}
+              gap={(position - (mounted[i - 1]?.position ?? -1) - 1) * viewport.lineHeight}
+              last={position === visibleCount - 1}
+              current={currentMatch - offset}
+              markRef={markRef}
+            />
           ))
         )}
+        {remaining > 0 && <span aria-hidden="true" style={{ display: "block", height: remaining * viewport.lineHeight }} />}
       </pre>
     </section>
   );
 }
+
+const LogRows = memo(function LogRows({
+  row,
+  position,
+  columns,
+  gap,
+  last,
+  current,
+  markRef,
+}: {
+  row: LogBlockView["rows"][number];
+  position: number;
+  columns: number;
+  gap: number;
+  last: boolean;
+  current: number;
+  markRef: RefCallback<HTMLElement>;
+}) {
+  return (
+    <span className="log-line" data-log-row={position} style={{ marginTop: gap, minWidth: columns ? columns + "ch" : undefined }}>
+      {renderLogLine(row.line, row.matches, current, markRef)}
+      {last ? "" : "\n"}
+    </span>
+  );
+});
 
 // Every occurrence in the line is marked, not just the first one, and the one
 // the arrows are standing on is picked out of them. The marks are decoration

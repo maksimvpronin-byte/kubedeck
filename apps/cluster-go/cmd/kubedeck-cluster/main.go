@@ -67,7 +67,7 @@ func run(stdin io.Reader, stdout io.Writer) error {
 			switch {
 			case r.Method == "GET" && (r.URL.Path == "/terminal" || r.URL.Path == "/forward"):
 				clusters.session(w, r)
-			case r.Method == "POST" && (r.URL.Path == "/read" || r.URL.Path == "/secret" || r.URL.Path == "/write" || r.URL.Path == "/bulk-plan"):
+			case r.Method == "POST" && (r.URL.Path == "/node-scheduling" || r.URL.Path == "/read" || r.URL.Path == "/secret" || r.URL.Path == "/write" || r.URL.Path == "/bulk-plan"):
 				clusters.operation(w, r)
 			case r.Method == http.MethodGet && r.URL.Path == "/health":
 				w.WriteHeader(http.StatusNoContent)
@@ -106,7 +106,7 @@ func run(stdin io.Reader, stdout io.Writer) error {
 		Version:         helperVersion,
 		Port:            listener.Addr().(*net.TCPAddr).Port,
 		ProtocolVersion: protocolVersion,
-		Capabilities:    []string{"Health", "StreamProbe", "RegisterCluster", "ListNamespaces", "FollowPodLogs", "DiscoverResources", "ListObjects", "WatchObjects", "ObjectDetails", "KubectlDetail", "ReadMetrics", "PanelObjects", "GetPodLogs", "DeploymentLogTargets", "CanI", "PodExec", "PodTerminal", "PortForward", "Secret", "Write", "BulkPlan", "CliRead"},
+		Capabilities:    []string{"Health", "StreamProbe", "RegisterCluster", "ListNamespaces", "FollowPodLogs", "DiscoverResources", "ListObjects", "WatchObjects", "ObjectDetails", "KubectlDetail", "ReadMetrics", "PanelObjects", "GetPodLogs", "DeploymentLogTargets", "CanI", "PodExec", "PodTerminal", "PortForward", "Secret", "Write", "BulkPlan", "CliRead", "NodeScheduling"},
 	}); err != nil {
 		return errors.New("write handshake")
 	}

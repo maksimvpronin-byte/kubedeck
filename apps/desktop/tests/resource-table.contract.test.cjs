@@ -276,10 +276,8 @@ test("resource table columns, YAML match count, manifest diff and log filtering 
   assert.match(manifestCompare, /\}, \[currentYaml, targetYaml, raw, error\]\);/);
 
   const logsTab = fs.readFileSync(path.join(rendererRoot, "components/LogsTab.tsx"), "utf8");
-  assert.match(logsTab, /const parsedLines = useMemo\(\(\) => parseAnsiLines\(content \? content\.split\("\\n"\) : \[\]\), \[content\]\);/);
-  // Match navigation and display mode reuse the same scan of the log.
-  assert.match(logsTab, /const \{ lines, matchCount \} = useMemo\([\s\S]*?\}, \[parsedLines, normalizedQuery\]\);/);
-  assert.match(logsTab, /const visibleLines = useMemo\([^\n]+\[filtering, lines\]\);/);
+  assert.match(logsTab, /useMemo\(\(\) => createLogSearch\(normalizedQuery\), \[normalizedQuery\]\)/);
+  assert.match(logsTab, /const LogRows = memo/);
 });
 
 // The cells' pure helpers moved into components/resourceTable/rowStatus.ts in

@@ -1,7 +1,8 @@
 import { ChevronDown } from "lucide-react";
-import { useCallback, useState } from "react";
 import type { CSSProperties } from "react";
+import { useCallback, useState } from "react";
 import type { Cluster } from "../types";
+import { ClusterLabel } from "./ClusterLabel";
 import { ClusterMenu, type ClusterMenuActions, type ClusterMenuLabels, clusterTitle } from "./ClusterMenu";
 
 interface Props {
@@ -48,7 +49,7 @@ export function SidebarClusterHeader({ cluster, avatar, accentHue, connected, st
         }}
       >
         <span className="sidebar-cluster-avatar" aria-hidden="true">
-          {avatar}
+          <ClusterLabel text={avatar} />
         </span>
         <span className="sidebar-cluster-name">{cluster.displayName}</span>
         <ChevronDown size={15} aria-hidden="true" />

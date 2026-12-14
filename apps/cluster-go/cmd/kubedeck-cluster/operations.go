@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"kubedeck/cluster-go/internal/cluster"
 	"kubedeck/cluster-go/internal/kubectl"
 	"net/http"
@@ -22,6 +23,21 @@ func (registry *clusterRegistry) operation(w http.ResponseWriter, r *http.Reques
 	stop := context.AfterFunc(entry.lifetime, cancel)
 	defer stop()
 	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/node-scheduling" {
+		var input struct{ Name, Action string }
+		if entry.client == nil || entry.lifetime.Err() != nil {
+			w.WriteHeader(503)
+			return
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&input) != nil || len(validation.IsDNS1123Subdomain(input.Name)) != 0 || (input.Action != "cordon" && input.Action != "uncordon") {
+			w.WriteHeader(400)
+			return
+		}
+		ctx, done := context.WithTimeout(ctx, 30*time.Second)
+		defer done()
+		_ = json.NewEncoder(w).Encode(entry.client.SetUnschedulable(ctx, input.Name, input.Action == "cordon"))
+		return
+	}
 	if r.URL.Path == "/bulk-plan" {
 		var plan kubectl.BulkPlan
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&plan) != nil {

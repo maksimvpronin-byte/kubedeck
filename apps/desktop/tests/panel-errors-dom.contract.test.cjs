@@ -95,3 +95,56 @@ test("opening Settings does not take down the error that brought the user there"
   await settle();
   assert.deepEqual(reports, [], "a kubectl error with an Open settings button stays on the banner");
 });
+
+test("table report uses numbered clusters and only approved counters", () => {
+  const { tableReport } = loadComponent("utils/tableDiagnostics.ts");
+  const unsafe = "secret-widget https://private.test/token";
+  const record = {
+    resource: "services",
+    clusterId: unsafe,
+    namespace: unsafe,
+    outputTail: [unsafe],
+    commandPreview: unsafe,
+    lastReason: unsafe,
+    hits: 2,
+    evictions: 1,
+    full: 2,
+    deltas: 12,
+    lastRows: 1,
+    recalculated: 18,
+  };
+  const all = [record, { ...record, clusterId: "other", resource: "deployments" }, { ...record, resource: "secrets" }, { ...record, resource: "custom.example.com" }];
+  const report = tableReport({ tables: all, items: [unsafe] }, { watches: all.map((r) => ({ ...r, status: "running", subscribers: 1, snapshot: { ...r, bytes: 4210, ageSeconds: 4 } })) });
+  assert.equal(report.gateway.length, 2);
+  assert.equal(report.watches.length, 2);
+  assert.equal(report.gateway[0].cluster, report.watches[0].cluster);
+  assert.equal(report.watches[0].gatewayBase.bytes, 4210);
+  assert.equal(report.gateway[0].lastRows, 1);
+  assert.doesNotMatch(JSON.stringify(report), /secret|private|token|other|custom|commandPreview|outputTail/);
+});
+
+test("cache diagnostics filter counters by cluster and stop reading when closed", async (t_) => {
+  const { ResourceCacheDiagnostics } = loadComponent("components/ResourceCacheDiagnostics.tsx");
+  let reads = 0;
+  const api = {
+    resourceCacheStatus: async () => {
+      reads++;
+      return {
+        items: [],
+        tables: [
+          { clusterId: "c1", resource: "deployments", full: 1, deltas: 9, lastRows: 1, recalculated: 31, hits: 0, evictions: 1, lastReason: "limit" },
+          { clusterId: "c2", resource: "services" },
+        ],
+      };
+    },
+  };
+  const view = mount(React.createElement(ResourceCacheDiagnostics, { api, activeCluster: CLUSTER, t, onError: assert.fail }));
+  t_.after(() => view.unmount());
+  await settle();
+  const text = view.container.textContent;
+  assert.match(text, /deployments/);
+  assert.match(text, /1 \/ 31/);
+  assert.match(text, /cache.reason.limit/);
+  assert.doesNotMatch(text, /services/);
+  assert.equal(reads, 1);
+});

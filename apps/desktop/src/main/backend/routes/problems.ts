@@ -8,7 +8,7 @@ import { KubectlError } from "../kubectl/errors";
 import type { KubectlRunner } from "../kubectl/runner";
 import { buildProblemRows, summarizeProblems, type ProblemSourceRows } from "../problems/problemEngine";
 import { isRequestCancelled, requestAbortSignal } from "../requestCancellation";
-import { normalizeResourceItems } from "../resources/normalizers";
+import { panelRows } from "../resources/watchRows";
 import { decodePathPart, validateIdentifier } from "../validation";
 import { writeRouteError } from "./routeErrors";
 
@@ -71,7 +71,7 @@ async function loadProblemSource(
     const data = await runner.runJson(clusterCommand(configStore, clusterId, resourceArgs(source), RESOURCE_TIMEOUT_SECONDS, RESOURCE_MAX_OUTPUT_BYTES), shared);
     return asItems(data);
   });
-  return normalizeResourceItems(source.resource, items);
+  return panelRows(source.resource, items);
 }
 
 export async function buildProblemsResponse(

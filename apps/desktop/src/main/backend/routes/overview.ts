@@ -11,7 +11,7 @@ import type { KubectlRunner } from "../kubectl/runner";
 import { buildOverviewSnapshot } from "../overview/overviewEngine";
 import { applyNodeDiskMetrics, applyNodeMetricsSnapshot, fetchNodeMetrics } from "../resources/metrics";
 import { isRequestCancelled, requestAbortSignal } from "../requestCancellation";
-import { normalizeResourceItems } from "../resources/normalizers";
+import { panelRows } from "../resources/watchRows";
 import { RequestValidationError, parseNamespaceExclusions, validateIdentifier } from "../validation";
 
 const SOURCES = ["pods", "deployments", "statefulsets", "daemonsets", "jobs", "events", "nodes", "persistentvolumeclaims", "resourcequotas"] as const;
@@ -80,7 +80,7 @@ async function loadSource(
     return data && typeof data === "object" && Array.isArray((data as Record<string, unknown>).items) ? (data as { items: unknown[] }).items : [];
   });
   signal?.throwIfAborted();
-  const rows = normalizeResourceItems(resource, items);
+  const rows = panelRows(resource, items);
   if (nodeMetrics) {
     const [snapshot] = await Promise.all([nodeMetrics, applyNodeDiskMetrics(configStore, runner, clusterId, rows)]);
     applyNodeMetricsSnapshot(snapshot, rows);

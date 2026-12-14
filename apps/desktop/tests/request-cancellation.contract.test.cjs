@@ -203,3 +203,27 @@ test("cancellation is recognised by the signal and by the kubectl error it produ
   // of that, whatever kubectl called it.
   assert.equal(isRequestCancelled(failure, controller.signal), true);
 });
+
+test("finished reads release both abort listeners while the connection stays open", () => {
+  const { getEventListeners } = require("node:events");
+  const { scopedSignal } = require("../dist/main/backend/requestCancellation.js");
+  const owner = new AbortController();
+  for (let i = 0; i < 1000; i++) {
+    const caller = new AbortController();
+    const read = scopedSignal(owner.signal, caller.signal);
+    if (i % 2 === 0) {
+      caller.abort();
+      assert.equal(read.signal.reason, caller.signal.reason);
+    }
+    read.dispose();
+    assert.equal(getEventListeners(caller.signal, "abort").length, 0);
+    assert.equal(getEventListeners(owner.signal, "abort").length, 0);
+  }
+  const caller = new AbortController();
+  const pending = scopedSignal(owner.signal, caller.signal);
+  owner.abort();
+  assert.equal(pending.signal.reason, owner.signal.reason);
+  assert.equal(scopedSignal(owner.signal, caller.signal).signal.aborted, true);
+  pending.dispose();
+  assert.equal(getEventListeners(caller.signal, "abort").length, 0);
+});

@@ -57,45 +57,23 @@ export function AboutPanel({
   const diagnostics = useMemo(
     () => ({
       generatedAt: new Date().toISOString(),
-      desktop: desktopInfo,
-      backend: backendInfo,
+      desktop: desktopInfo && { appVersion: desktopInfo.appVersion, nodeVersion: desktopInfo.nodeVersion, electronVersion: desktopInfo.electronVersion, isPackaged: desktopInfo.isPackaged },
       backendOk,
-      kubectlVersion: kubectlVersion || null,
-      activeCluster: activeCluster
-        ? {
-            id: activeCluster.id,
-            displayName: activeCluster.displayName,
-            kubeconfigPath: activeCluster.kubeconfigPath,
-          }
-        : null,
+      kubectlVersion: kubectlVersion.match(/v?\d+\.\d+\.\d+/)?.[0] ?? null,
       clusters:
         config?.clusters.map((cluster) => ({
-          id: cluster.id,
-          displayName: cluster.displayName,
-          kubeconfigPath: cluster.kubeconfigPath,
-          lastOpened: cluster.lastOpened,
-          // "Nothing is updating" is usually this, so it belongs in the report
-          // a user pastes when asking why.
+          active: cluster.id === activeCluster?.id,
           connected: (config.connectedClusterIds ?? []).includes(cluster.id),
         })) ?? [],
-      // Public status only: enabled, configured, model and base URL. The key is
-      // not part of this shape and must never be added to it.
       llm: backendInfo?.settings.llm ?? null,
-      settings: config
-        ? {
-            kubectlPath: config.settings.kubectlPath,
-            language: config.settings.language,
-            theme: config.settings.theme,
-            refreshIntervalSeconds: config.settings.refreshIntervalSeconds,
-            logsTailLines: config.settings.logsTailLines,
-          }
-        : null,
+      settings: config && { directApi: config.settings.directApi, refreshIntervalSeconds: config.settings.refreshIntervalSeconds, logsTailLines: config.settings.logsTailLines },
     }),
     [activeCluster, backendInfo, backendOk, config, desktopInfo, kubectlVersion],
   );
 
   async function copyDiagnostics() {
-    await navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2));
+    const { llm, ...report } = diagnostics;
+    await navigator.clipboard.writeText(JSON.stringify({ ...report, llm: llm && { enabled: llm.enabled, configured: llm.configured } }, null, 2));
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1500);
   }

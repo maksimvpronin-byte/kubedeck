@@ -7,10 +7,13 @@
 // tab before the tail arrived again.
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
 const { JSDOM } = require("jsdom");
 const { loadComponent, mount, React, window: domWindow } = require("./helpers/dom.cjs");
 const { createTestScheduler } = require("./helpers/renderer.cjs");
 
+const { logSnapshot, logText, emptyLogs } = loadComponent("utils/logHistory.ts");
 const { usePodDrawerLogs, LOG_STREAM_RETRY_DELAYS_MS } = loadComponent("hooks/usePodDrawerLogs.ts");
 const { LogWorkspace } = loadComponent("components/LogWorkspace.tsx", { "react-dom": require("react-dom") });
 
@@ -54,11 +57,11 @@ function harness({ row = pod(), podLogs = async () => "one-shot tail", initialCo
   globalThis.WebSocket = FakeSocket;
   FakeSocket.instances = [];
 
-  let content = initialContent;
+  let content = logSnapshot(initialContent);
   const contents = [];
   const setContent = (next) => {
     content = typeof next === "function" ? next(content) : next;
-    contents.push(content);
+    contents.push(logText(content));
   };
   // Stable, as the drawer's useState setters are.
   const setError = () => {};
@@ -68,14 +71,14 @@ function harness({ row = pod(), podLogs = async () => "one-shot tail", initialCo
     parsePodLogsStreamMessage: (raw) => JSON.parse(raw),
   };
   let logs;
-  function Probe({ row }) {
-    logs = usePodDrawerLogs({ api, clusterId: "cluster-a", pod: row, resource: "pods", tab: "logs", currentObjectKey: "pods/default/api", isDeploymentResource: false, setContent, setError });
+  function Probe({ row, clusterId = "cluster-a" }) {
+    logs = usePodDrawerLogs({ api, clusterId, pod: row, resource: "pods", tab: "logs", currentObjectKey: "pods/default/api", isDeploymentResource: false, setContent, setError });
     return null;
   }
   const view = mount(React.createElement(Probe, { row }));
   return {
     get content() {
-      return content;
+      return logText(content);
     },
     contents,
     get socket() {
@@ -85,8 +88,8 @@ function harness({ row = pod(), podLogs = async () => "one-shot tail", initialCo
     follow() {
       React.act(() => logs.setLogsFollow(true));
     },
-    rerender(row) {
-      view.update(React.createElement(Probe, { row }));
+    rerender(row, clusterId) {
+      view.update(React.createElement(Probe, { row, clusterId }));
     },
     act(callback) {
       React.act(callback);
@@ -128,6 +131,9 @@ test("the same log viewer and Follow socket move out, survive navigation, and re
   const clock = createTestScheduler();
   const saved = { WebSocket: globalThis.WebSocket, open: domWindow.open, setTimeout: domWindow.setTimeout, clearTimeout: domWindow.clearTimeout };
   const popup = new JSDOM("<!doctype html><html><body></body></html>");
+  const styles = document.createElement("style");
+  styles.textContent = readFileSync(join(__dirname, "../src/renderer/styles/drawer-controls.css"), "utf8");
+  document.head.appendChild(styles);
   const element = document.createElement("div");
   document.body.appendChild(element);
   const clusters = [{ id: "cluster-a", displayName: "prod" }];
@@ -185,6 +191,7 @@ test("the same log viewer and Follow socket move out, survive navigation, and re
     view.click(element.querySelector('[aria-label="logs.detach"]'));
 
     assert.ok(popup.window.document.querySelector(".logs-viewer") === viewer);
+    assert.equal(popup.window.getComputedStyle(viewer.querySelector(".async-action-labels")).display, "none", "Refresh stays icon-only when detached");
     assert.equal(output.scrollTop, 24);
     assert.equal(output.scrollLeft, 8);
     assert.equal(viewer.querySelector(".match-counter").textContent, "1/2");
@@ -214,6 +221,7 @@ test("the same log viewer and Follow socket move out, survive navigation, and re
     assert.deepEqual(actions, ["focus", "focusMain", "close"]);
   } finally {
     view.unmount();
+    styles.remove();
     element.remove();
     popup.window.close();
     domWindow.open = saved.open;
@@ -323,6 +331,84 @@ test("a failed logs request leaves no other text standing in for the log", async
   try {
     await settle();
     assert.equal(h.content, "");
+  } finally {
+    h.close();
+  }
+});
+
+for (const deployment of [false, true]) {
+  test((deployment ? "Deployment" : "Pod") + " downloads all logs without replacing the active tail", async () => {
+    const requests = [],
+      saved = [];
+    const request = async (_cluster, _namespace, _name, options) => {
+      requests.push(options);
+      return options.all ? "first\nlast" : "last";
+    };
+    const api = deployment ? { deploymentLogTargets: async () => ({ pods: [{ name: "api-1" }], containers: ["app"] }), deploymentLogs: request } : { podLogs: request };
+    const resource = deployment ? "deployments" : "pods";
+    const row = pod();
+    const setError = (error) => assert.equal(error, null);
+    let logs, content;
+    function Probe() {
+      const [text, setContent] = React.useState(emptyLogs);
+      content = logText(text);
+      logs = usePodDrawerLogs({ api, clusterId: "cluster-a", pod: row, resource, tab: "logs", currentObjectKey: resource + "/default/api", isDeploymentResource: deployment, setContent, setError });
+      return null;
+    }
+    const view = mount(React.createElement(Probe));
+    try {
+      await settle();
+      if (deployment) {
+        React.act(() => logs.setLogsPodFilter("api-1"));
+        await settle();
+      }
+      assert.equal(content, "last");
+      assert.equal(requests.at(-1).tail, 500);
+      await React.act(async () => {
+        await logs.downloadFullLogs((name, text) => saved.push([name, text]));
+      });
+      assert.equal(requests.at(-1).all, true);
+      assert.equal(requests.at(-1).tail, undefined);
+      if (deployment) assert.equal(requests.at(-1).pod, "api-1");
+      assert.deepEqual(saved, [[deployment ? "api.deployment.full.log" : "api.full.log", "first\nlast"]]);
+      assert.equal(content, "last");
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("Follow appends complete batches, reports dropped lines and cancels pending data on container change", () => {
+  const h = harness();
+  try {
+    h.follow();
+    h.act(() => {
+      h.socket.open();
+      h.socket.receive({ type: "lines", lines: ["first", ""] });
+    });
+    h.advance(60);
+    h.act(() => h.socket.receive({ type: "lines", lines: ["second"], dropped: 3 }));
+    h.advance(60);
+    assert.equal(h.content, "first\n\n… 3 lines dropped, the stream was ahead of the window …\nsecond");
+    const old = h.socket;
+    h.act(() => old.receive({ type: "lines", lines: ["obsolete"] }));
+    h.rerender(pod({ containers: ["other"] }));
+    assert.ok(old.closedByClient);
+    assert.equal(h.content, "");
+    h.act(() => {
+      h.socket.open();
+      h.socket.receive({ type: "lines", lines: ["replacement"] });
+    });
+    h.advance(100);
+    assert.equal(h.content, "replacement");
+    const previous = h.socket;
+    h.rerender(pod({ containers: ["other"] }), "cluster-b");
+    assert.ok(previous.closedByClient);
+    assert.equal(h.content, "");
+    h.act(() => previous.receive({ type: "lines", lines: ["obsolete"] }));
+    h.advance(100);
+    assert.equal(h.content, "");
+    assert.ok(!h.contents.some((text) => text.includes("obsolete")));
   } finally {
     h.close();
   }

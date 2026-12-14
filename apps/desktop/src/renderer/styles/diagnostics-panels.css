@@ -330,3 +330,17 @@
     grid-template-columns: 1fr;
   }
 }
+
+.table-counters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  padding: 8px 0;
+  color: var(--muted-strong);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.table-counters strong {
+  color: var(--text);
+}

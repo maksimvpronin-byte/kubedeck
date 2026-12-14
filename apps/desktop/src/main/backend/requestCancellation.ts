@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { KubectlError } from "./kubectl/errors";
 
@@ -32,4 +33,23 @@ export function requestAbortSignal(request: IncomingMessage, response: ServerRes
 export function isRequestCancelled(error: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return true;
   return error instanceof KubectlError && error.info.code === "KUBECTL_CANCELLED";
+}
+
+// Each read is much shorter than the connection or watch that owns it.
+// Explicit disposal avoids per-request AbortSignal.any registrations that
+// Node 22 otherwise retains until those long-lived sources are collected.
+export function scopedSignal(owner: AbortSignal, caller?: AbortSignal) {
+  if (!caller || caller === owner || owner.aborted || caller.aborted) {
+    return { signal: caller?.aborted ? caller : owner, dispose() {} };
+  }
+  const controller = new AbortController();
+  const a = addAbortListener(owner, () => controller.abort(owner.reason));
+  const b = addAbortListener(caller, () => controller.abort(caller.reason));
+  return {
+    signal: controller.signal,
+    dispose() {
+      a[Symbol.dispose]();
+      b[Symbol.dispose]();
+    },
+  };
 }

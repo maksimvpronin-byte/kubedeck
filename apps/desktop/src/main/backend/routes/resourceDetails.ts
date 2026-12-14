@@ -217,6 +217,7 @@ async function executeResourceDetails(
   const command = clusterCommand(configStore, target.clusterId, invocation.args, invocation.timeoutSeconds, invocation.maxOutputBytes);
   const stdout = readText && (target.operation === "yaml" || target.operation === "describe") ? await readText(target.operation, target, command, signal) : (await runner.run(command, signal)).stdout;
   signal.throwIfAborted();
+  if (target.operation === "yaml") response.setHeader("Cache-Control", "no-store");
   writePlainText(response, stdout);
 }
 

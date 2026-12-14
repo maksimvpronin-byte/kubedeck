@@ -705,7 +705,10 @@ test("saving settings does not make connected clusters look disconnected", async
   await fetch(`${gateway.baseUrl}/clusters/${cluster.id}/open`, { method: "POST", headers });
 
   const settings = (await (await fetch(`${gateway.baseUrl}/config`, { headers })).json()).settings;
-  const saved = await fetch(`${gateway.baseUrl}/settings`, { method: "PUT", headers, body: JSON.stringify({ settings: { ...settings, logsTailLines: 250 } }) });
+  assert.deepEqual(settings.logHistory, { lines: 100000, sessionMiB: 32, totalMiB: 128 });
+  const logHistory = { lines: 50000, sessionMiB: 16, totalMiB: 64 };
+  const saved = await fetch(`${gateway.baseUrl}/settings`, { method: "PUT", headers, body: JSON.stringify({ settings: { ...settings, logsTailLines: 250, logHistory } }) });
+  assert.deepEqual((await (await fetch(`${gateway.baseUrl}/config`, { headers })).json()).settings.logHistory, logHistory);
   assert.equal(saved.status, 200);
 
   // The renderer replaces its whole config with this response. Serialising it

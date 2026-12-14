@@ -459,6 +459,7 @@ export interface ResourceCacheEntry {
 }
 
 export interface ResourceCacheStatus {
+  tables?: import("../shared/tableDiagnostics").TableStats[];
   enabled: boolean;
   mode: string;
   entries: number;
@@ -471,6 +472,8 @@ export interface ResourceCacheStatus {
 }
 
 export interface WatchSession {
+  subscribers?: number;
+  snapshot?: import("../shared/tableDiagnostics").SnapshotStats;
   id: string;
   clusterId: string;
   resource: string;

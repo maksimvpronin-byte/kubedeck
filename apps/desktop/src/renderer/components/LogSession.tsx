@@ -1,17 +1,19 @@
 import { ArrowDownLeft, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { ApiClient } from "../api";
 import { type LogPreferences, usePodDrawerLogs } from "../hooks/usePodDrawerLogs";
 import type { ErrorInfo } from "../types";
-import { stripAnsi } from "../utils/ansi";
 import type { DetachedWindow } from "../utils/detachedWindow";
+import { LogBudget } from "../utils/logBudget";
+import { logText } from "../utils/logHistory";
 import type { ResourceWorkspaceTab } from "../utils/workspaceTabs";
 import { ErrorPanel } from "./ErrorPanel";
 import { LogsTab } from "./LogsTab";
 import { downloadTextFile, initContainerNames, logContainerNames } from "./podDrawerHelpers";
 
 interface Props {
+  budget?: LogBudget;
   api: ApiClient;
   target: ResourceWorkspaceTab;
   dock?: HTMLDivElement;
@@ -27,13 +29,14 @@ interface Props {
   onPreferencesChange: (value: LogPreferences) => void;
 }
 
-export function LogSession({ api, target, dock, popup, t, title, detachFailed, returnFailed, onDetach, onReturn, onClose, preferences, onPreferencesChange }: Props) {
+export function LogSession({ budget, api, target, dock, popup, t, title, detachFailed, returnFailed, onDetach, onReturn, onClose, preferences, onPreferencesChange }: Props) {
   const [host] = useState(() => {
     const element = document.createElement("div");
     element.className = "log-session";
     return element;
   });
-  const [content, setContent] = useState("");
+  const [session] = useState(() => (budget ?? new LogBudget()).session());
+  const content = useSyncExternalStore(session.subscribe, session.read);
   const [error, setError] = useState<ErrorInfo | null>(null);
   const [copied, setCopied] = useState(false);
   const { clusterId, resource, row } = target;
@@ -46,7 +49,7 @@ export function LogSession({ api, target, dock, popup, t, title, detachFailed, r
     tab: dock || popup ? "logs" : "summary",
     currentObjectKey: target.id,
     isDeploymentResource: deployment,
-    setContent,
+    setContent: session.write,
     setError,
     preferences,
   });
@@ -92,7 +95,7 @@ export function LogSession({ api, target, dock, popup, t, title, detachFailed, r
     const clipboard = host.ownerDocument.defaultView?.navigator.clipboard;
     if (!clipboard) return;
     try {
-      await clipboard.writeText(stripAnsi(content));
+      await clipboard.writeText(logText(content));
       setCopied(true);
     } catch {
       setCopied(false);

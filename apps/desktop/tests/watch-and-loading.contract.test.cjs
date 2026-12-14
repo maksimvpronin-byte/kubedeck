@@ -528,3 +528,64 @@ test("Pod API retries a mismatched delta once with a plain full request", async 
   assert.match(paths[0], /since=1/);
   assert.doesNotMatch(paths[1], /tableRows|since/);
 });
+
+test("watch keeps the last change without an extra leading request just below the debounce", () => {
+  const { createWatchRefreshCoalescer } = loadTypeScript("hooks/useResourceWatch.ts");
+  for (const [gap, expected] of [
+    [50, 20],
+    [200, 20],
+    [300, 20],
+    [320, 19],
+    [330, 19],
+    [340, 20],
+    [400, 51],
+  ]) {
+    const clock = createTestScheduler();
+    const { scheduler } = clock;
+    const calls = [];
+    let revision = 0;
+    const queue = createWatchRefreshCoalescer(() => calls.push({ at: scheduler.now(), revision }), scheduler.setTimeout, scheduler.clearTimeout, scheduler.now);
+    for (let t = 0; t < 64000; t += 10) {
+      if (t < 60000 && t % gap === 0) {
+        revision++;
+        queue.requestRefresh();
+      }
+      clock.advance(10);
+    }
+    assert.equal(calls.length, expected, "gap " + gap);
+    assert.equal(calls.at(-1).revision, revision);
+    assert.equal(clock.pending(), 0);
+  }
+});
+
+test("a slow watch load keeps one trailing request including the last change", async () => {
+  const saved = global.window;
+  global.window = { setTimeout: () => 0, clearTimeout: () => {} };
+  try {
+    const { createWatchRefreshCoalescer } = loadTypeScript("hooks/useResourceWatch.ts");
+    for (const fast of [false, true]) {
+      const { load, batches, state } = createResourceLoaderHarness();
+      const { scheduler: s, advance } = createTestScheduler();
+      const calls = [];
+      const args = [() => calls.push(load("cluster-a", "pods", ["all"], true)), s.setTimeout, s.clearTimeout, s.now];
+      const q = fast ? require("../../../scripts/watch-candidate.cjs")(createWatchRefreshCoalescer, ...args) : createWatchRefreshCoalescer(...args);
+      for (let t = 0; t < 3000; t += 10) {
+        if (t % 400 === 0 && t <= 2000) q.requestRefresh();
+        advance(10);
+      }
+      assert.equal(calls.length, 3);
+      assert.equal(batches.length, 1);
+      assert.equal(batches[0].signal.aborted, false);
+      batches[0].resolve([{ items: [{ uid: "old" }] }]);
+      await Promise.all(calls);
+      assert.equal(batches.length, 2);
+      batches[1].resolve([{ items: [{ uid: "latest" }] }]);
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.deepEqual(state.rows.pods, [{ uid: "latest" }]);
+      q.stop();
+    }
+  } finally {
+    global.window = saved;
+  }
+});

@@ -228,7 +228,7 @@ test("a searched-for match is highlighted rather than selected, in the manifest 
   assert.match(yamlTab, /onFindPrevious=\{findPrevious\}/);
 
   // The log viewer searches the same way, with every occurrence in reading order.
-  assert.match(logsTab, /matchRanges\(line\.text, normalizedQuery\)/);
+  assert.match(fs.readFileSync(path.join(rendererRoot, "utils/logHistory.ts"), "utf8"), /matchRanges\(line\.text, normalizedQuery\)/);
   assert.match(logsTab, /nextMatchIndex\(currentMatch, direction, matchCount\)/);
   assert.match(logsTab, /jumpMatch\(event\.shiftKey \? -1 : 1\)/);
   assert.match(logsTab, /aria-label=\{t\("logs\.previousMatch"\)\}/);

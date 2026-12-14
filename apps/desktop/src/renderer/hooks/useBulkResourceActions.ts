@@ -91,7 +91,7 @@ export function selectedRowAfterBulkDelete(targetResource: string, selectedResou
   return failures.find((failure) => resourceIdentityLabel(failure.row) === selectedIdentity)?.row ?? selectedRow;
 }
 
-// What runs, in the order it runs. Cordon and uncordon name every selected
+// CLI equivalents in execution order. Cordon and uncordon name every selected
 // node in one command; a drain cordons them all that way first, so pods leaving
 // one node cannot be scheduled onto the next one in line, and then drains five
 // nodes at a time.

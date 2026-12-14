@@ -72,7 +72,7 @@ test("every cluster is one button, and only the active one is marked current", (
   // stamping "K8" on all three.
   assert.deepEqual(
     r.items().map((item) => item.querySelector("span[aria-hidden]").textContent),
-    ["PR", "ST", "OF"],
+    ["PROD", "STAG", "OFFI"],
   );
 });
 
