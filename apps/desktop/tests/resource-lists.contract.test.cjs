@@ -1455,6 +1455,10 @@ test("workload status agrees across the normalized row, list chips and details",
   assert.equal(tone(row("statefulsets", { ...counts, updateRevision: "v2", updatedReplicas: 1 }, { updateStrategy: { type: "OnDelete" } })), "success");
   assert.equal(tone(row("daemonsets", { desiredNumberScheduled: 2, numberReady: 2, numberAvailable: 2, updatedNumberScheduled: 2 })), "success");
   assert.equal(tone(row("daemonsets", { desiredNumberScheduled: 2, numberReady: 2, numberAvailable: 2, updatedNumberScheduled: 1 })), "pending");
+  const oldDaemons = { desiredNumberScheduled: 2, numberReady: 2, numberAvailable: 2 };
+  assert.equal(tone(row("daemonsets", oldDaemons)), "pending", "the API omits an updated count of zero");
+  assert.equal(tone(row("daemonsets", { ...oldDaemons, updatedNumberScheduled: 0 })), "pending");
+  assert.equal(tone(row("daemonsets", oldDaemons, { updateStrategy: { type: "OnDelete" } })), "success");
   assert.equal(tone(row("daemonsets", { desiredNumberScheduled: 0 })), "neutral");
   assert.equal(
     tone(
@@ -1478,4 +1482,19 @@ test("workload status agrees across the normalized row, list chips and details",
     ),
     "danger",
   );
+});
+
+test("Events use the last repeat for display and chronological sorting", () => {
+  const first = "2026-12-18T10:00:00Z";
+  const repeat = "2026-12-18T11:00:00Z";
+  const [series, legacy, single] = normalizeResourceItems("events", [
+    { metadata: { name: "series", creationTimestamp: first }, eventTime: first, lastTimestamp: first, series: { count: 3, lastObservedTime: repeat } },
+    { metadata: { name: "legacy", creationTimestamp: first }, lastTimestamp: repeat },
+    { metadata: { name: "single" }, eventTime: first },
+  ]);
+  assert.equal(series.count, 3);
+  assert.equal(series.createdAt, repeat);
+  assert.equal(series.lastTimestamp, repeat);
+  assert.equal(legacy.lastTimestamp, repeat);
+  assert.equal(single.lastTimestamp, first);
 });

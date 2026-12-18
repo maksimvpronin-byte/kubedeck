@@ -1,9 +1,9 @@
 import { X } from "lucide-react";
-import { deleteArgs, formatKubectlDeletePreview, isForcedPodDelete } from "../../shared/resourceDelete";
-import type { ResourceRow } from "../types";
-import { CommandPreviewBlock } from "./CommandPreviewBlock";
+import { deleteFlags, isForcedPodDelete } from "../../shared/resourceDelete";
 import type { BulkDeleteTarget, NodeActionConfirmation } from "../hooks/useBulkResourceActions";
 import { bulkDeleteListText, bulkDeleteNamespaceSummary, nodeActionLabel, resourceIdentityLabel } from "../hooks/useBulkResourceActions";
+
+import { DeleteOptions } from "./DeleteOptions";
 
 interface Props {
   bulkDelete: BulkDeleteTarget | null;
@@ -14,17 +14,6 @@ interface Props {
   onConfirmBulkDelete: () => void;
   onCloseNodeAction: () => void;
   onConfirmNodeAction: () => void;
-}
-
-export function bulkDeleteCommands(resource: string, rows: ResourceRow[]): string {
-  const namesByNamespace = new Map<string, string[]>();
-  for (const row of rows) {
-    const scope = String(row.namespace || "_cluster");
-    const names = namesByNamespace.get(scope) ?? [];
-    names.push(row.name);
-    namesByNamespace.set(scope, names);
-  }
-  return [...namesByNamespace].map(([scope, names]) => formatKubectlDeletePreview([...deleteArgs(resource, names, scope), "-o", "name"])).join("\n");
 }
 
 export function BulkActionModals(props: Props) {
@@ -130,7 +119,7 @@ export function BulkActionModals(props: Props) {
               </div>
               <pre className="bulk-delete-list">{bulkDeleteListText(bulkDelete.resource, bulkDelete.rows)}</pre>
               <p className="muted">{t("bulkDelete.noWait")}</p>
-              <CommandPreviewBlock command={bulkDeleteCommands(bulkDelete.resource, bulkDelete.rows)} label={t("bulkDelete.command")} copyLabel={t("bulkDelete.copyCommand")} />
+              <DeleteOptions flags={deleteFlags(bulkDelete.resource)} t={t} />
             </div>
             <footer>
               <button onClick={props.onCloseBulkDelete}>{t("common.cancel")}</button>

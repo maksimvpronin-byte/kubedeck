@@ -113,7 +113,7 @@ export function workloadConditionItems(item: JsonObject): WorkloadConditionItem[
       (kind === "StatefulSet" || daemonSet) &&
       text(strategy.type) !== "OnDelete" &&
       updated < Math.max(0, desired - numberValue(record(strategy.rollingUpdate).partition)) &&
-      (daemonSet ? "updatedNumberScheduled" in status : Boolean(status.updateRevision));
+      (daemonSet || Boolean(status.updateRevision));
     const observedOrUnspecified = !("observedGeneration" in status) || upToDate;
     const steady = observedOrUnspecified && replicasReady && !revisionPending;
     // No DaemonSet targets is distinct from a workload intentionally scaled to zero.

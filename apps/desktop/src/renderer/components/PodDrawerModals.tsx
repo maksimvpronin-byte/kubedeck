@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
-import { deleteArgs, formatKubectlDeletePreview, isForcedPodDelete } from "../../shared/resourceDelete";
+import { deleteFlags, isForcedPodDelete } from "../../shared/resourceDelete";
 import { CommandPreviewBlock } from "./CommandPreviewBlock";
+import { DeleteOptions } from "./DeleteOptions";
 import type { ResourceRow } from "../types";
 
 export type ResourceAction = "restart" | "redeploy" | "scale" | "delete" | "trigger";
@@ -42,8 +43,14 @@ export function ResourceActionConfirmModal({ action, resource, row, replicas, on
           <code>
             {resource}/{row.name}
           </code>
-          <p className="muted">{t("drawer.modal.reviewPreview")}</p>
-          <CommandPreviewBlock command={commandPreview(action, resource, namespace, row.name, replicas, jobName)} />
+          {action === "delete" || (action === "restart" && resource === "pods") ? (
+            <DeleteOptions flags={action === "delete" ? deleteFlags(resource) : ["--wait=false"]} t={t} />
+          ) : (
+            <>
+              <p className="muted">{t("drawer.modal.reviewPreview")}</p>
+              <CommandPreviewBlock command={commandPreview(action, resource, namespace, row.name, replicas, jobName)} />
+            </>
+          )}
         </div>
         <footer>
           <button onClick={onCancel} disabled={loading}>
@@ -224,10 +231,9 @@ function commandPreview(action: ResourceAction, resource: string, namespace: str
   const ns = namespace && namespace !== "_cluster" ? ` -n ${quoteKubectlArg(namespace)}` : "";
   const target = `${resource}/${name}`;
   if (action === "trigger") return `kubectl create job ${quoteKubectlArg(jobName)} --from=cronjob/${quoteKubectlArg(name)}${ns}`;
-  if (action === "restart" && resource === "pods") return `kubectl delete pod ${quoteKubectlArg(name)} --wait=false${ns}`;
   if (action === "redeploy") return `kubectl rollout restart ${quoteKubectlArg(target)}${ns}`;
   if (action === "scale") return `kubectl scale ${quoteKubectlArg(target)} --replicas=${replicas}${ns}`;
-  return formatKubectlDeletePreview(deleteArgs(resource, [name], namespace));
+  return "";
 }
 
 function quoteKubectlArg(value: string) {

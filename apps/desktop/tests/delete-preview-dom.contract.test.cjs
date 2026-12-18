@@ -7,7 +7,7 @@ const { BulkActionModals } = loadComponent("components/BulkActionModals.tsx", { 
 const { resourceTree } = loadComponent("navigation.ts");
 const { buildResourceActionPlan } = require("../dist/main/backend/routes/resourceActions.js");
 
-test("bulk confirmation shows actual commands and selected cluster without executing anything", () => {
+test("bulk deletion shows the cluster and real flags but offers no executable command", () => {
   let confirmed = false;
   const view = mount(
     React.createElement(BulkActionModals, {
@@ -29,10 +29,11 @@ test("bulk confirmation shows actual commands and selected cluster without execu
   );
   try {
     assert.match(view.text(".bulk-delete-meta"), /Local/);
-    assert.deepEqual(view.text(".command-preview-block pre").split("\n"), [
-      "kubectl delete pods pod-a --force --grace-period=0 --wait=false -n one -o name",
-      "kubectl delete pods pod-b --force --grace-period=0 --wait=false -n two -o name",
-    ]);
+    assert.equal(view.text(".command-preview-block pre"), "--force --grace-period=0 --wait=false");
+    assert.match(view.text(".bulk-delete-list"), /one\/pod-a/);
+    assert.match(view.text(".bulk-delete-list"), /two\/pod-b/);
+    assert.doesNotMatch(view.text(".confirm-body"), /kubectl delete/);
+    assert.equal(view.first(".command-preview-block button"), null);
     assert.equal(confirmed, false);
   } finally {
     view.unmount();
@@ -64,4 +65,22 @@ test("the normal delete plan covers resource groups and custom instances without
     assert.deepEqual(plan.authorizationChecks, [{ verb: "delete", resource, namespace }]);
   }
   assert.ok(resources.length > 30);
+});
+
+test("single Pod delete and restart show only their own flags, with no terminal command", () => {
+  const { ResourceActionConfirmModal } = loadComponent("components/PodDrawerModals.tsx", { "../../shared/resourceDelete": args });
+  const row = { name: "demo", namespace: "test" };
+  for (const [action, flags] of [
+    ["delete", "--force --grace-period=0 --wait=false"],
+    ["restart", "--wait=false"],
+  ]) {
+    const view = mount(React.createElement(ResourceActionConfirmModal, { action, resource: "pods", row, t: (key) => key }));
+    try {
+      assert.equal(view.text(".command-preview-block pre"), flags);
+      assert.doesNotMatch(view.text(".confirm-body"), /kubectl delete/);
+      assert.equal(view.first(".command-preview-block button"), null);
+    } finally {
+      view.unmount();
+    }
+  }
 });

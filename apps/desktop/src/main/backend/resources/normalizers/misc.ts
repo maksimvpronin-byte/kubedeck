@@ -63,7 +63,7 @@ export function eventSummary(item: JsonObject): ResourceRow {
   const involved = record(item.involvedObject);
   const series = record(item.series);
   const source = record(item.source);
-  const eventTime = text(item.lastTimestamp) || text(item.eventTime) || text(item.firstTimestamp) || text(base.createdAt);
+  const eventTime = text(series.lastObservedTime) || text(item.lastTimestamp) || text(item.eventTime) || text(item.firstTimestamp) || text(base.createdAt);
 
   return {
     ...base,

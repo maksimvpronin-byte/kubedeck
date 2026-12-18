@@ -1,3 +1,9 @@
+## 3.3.1 - Safer deletion and more accurate statuses
+
+- Delete confirmations show selected resources and the exact flags without offering an unscoped shell command. The in-app API still targets the selected cluster.
+- RollingUpdate DaemonSets stay in progress when the API omits an updated-node count of zero.
+- Recurring Events are sorted by their most recent occurrence rather than their initial timestamp.
+
 ## 3.3.0 - Deep Blue and resource favorites
 
 - Choose Deep Blue in Settings for navy panels, clearer typography and labeled resource tabs. Existing themes remain available.
