@@ -306,3 +306,23 @@ test("resource discovery and events HTTP handler", async (t) => {
   assert.equal(missing.status, 502);
   assert.equal((await missing.json()).detail.code, "NOT_FOUND");
 });
+
+test("resource diagnostics keep the latest recurring warning among the recent events", () => {
+  const { eventSummary } = require("../dist/main/backend/resources/normalizers/misc.js");
+  const target = { clusterId: "demo", resource: "pods", namespace: "default", name: "web-0" };
+  const involvedObject = { kind: "Pod", name: "web-0", namespace: "default" };
+  const event = (reason, lastTimestamp) => ({ involvedObject, reason, lastTimestamp, type: "Warning" });
+  const recurring = {
+    ...event("BackOff", "2026-06-21T10:00:00Z"),
+    series: { count: 3, lastObservedTime: "2026-06-21T12:00:00Z" },
+  };
+  const other = Array.from({ length: 6 }, (_, i) => event(`Warning-${i}`, `2026-06-21T11:0${i}:00Z`));
+  const recent = filterEventsForTarget([recurring, ...other], target, {})
+    .slice(0, 5)
+    .map(summarizeEvent);
+  assert.equal(recent.length, 5);
+  assert.equal(recent[0].reason, "BackOff");
+  assert.equal(recent[0].createdAt, "2026-06-21T12:00:00Z");
+  assert.equal(recent[0].createdAt, eventSummary(recurring).createdAt);
+  assert.equal(recent[1].createdAt, "2026-06-21T11:05:00Z");
+});

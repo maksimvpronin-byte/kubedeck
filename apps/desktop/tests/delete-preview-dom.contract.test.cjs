@@ -67,20 +67,48 @@ test("the normal delete plan covers resource groups and custom instances without
   assert.ok(resources.length > 30);
 });
 
-test("single Pod delete and restart show only their own flags, with no terminal command", () => {
+test("single Pod delete and restart identify the exact scope and show only their own flags", () => {
   const { ResourceActionConfirmModal } = loadComponent("components/PodDrawerModals.tsx", { "../../shared/resourceDelete": args });
-  const row = { name: "demo", namespace: "test" };
   for (const [action, flags] of [
     ["delete", "--force --grace-period=0 --wait=false"],
     ["restart", "--wait=false"],
   ]) {
-    const view = mount(React.createElement(ResourceActionConfirmModal, { action, resource: "pods", row, t: (key) => key }));
-    try {
-      assert.equal(view.text(".command-preview-block pre"), flags);
-      assert.doesNotMatch(view.text(".confirm-body"), /kubectl delete/);
-      assert.equal(view.first(".command-preview-block button"), null);
-    } finally {
-      view.unmount();
+    for (const namespace of ["dev", "prod"]) {
+      const view = mount(
+        React.createElement(ResourceActionConfirmModal, {
+          action,
+          resource: "pods",
+          clusterId: "local-colima",
+          clusterName: "Colima Local",
+          row: { name: "web-0", namespace },
+          t: (key) => key,
+        }),
+      );
+      try {
+        assert.match(view.text(".bulk-delete-meta"), /Colima Local \(local-colima\)/);
+        assert.ok(view.text(".bulk-delete-meta").endsWith(`drawer.modal.namespace: ${namespace}`));
+        assert.equal(view.text(".confirm-body > code"), "pods/web-0");
+        assert.equal(view.text(".command-preview-block pre"), flags);
+        assert.doesNotMatch(view.text(".confirm-body"), /kubectl delete/);
+        assert.equal(view.first(".command-preview-block button"), null);
+      } finally {
+        view.unmount();
+      }
     }
+  }
+  const view = mount(
+    React.createElement(ResourceActionConfirmModal, {
+      action: "delete",
+      resource: "nodes",
+      clusterId: "local-colima",
+      row: { name: "node-1" },
+      t: (key) => key,
+    }),
+  );
+  try {
+    assert.match(view.text(".bulk-delete-meta"), /local-colima.*drawer.modal.clusterScoped/);
+    assert.equal(view.text(".confirm-body > code"), "nodes/node-1");
+  } finally {
+    view.unmount();
   }
 });

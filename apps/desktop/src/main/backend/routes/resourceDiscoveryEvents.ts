@@ -4,6 +4,7 @@ import { writeJson } from "../http";
 import { clusterCommand } from "../kubectl/clusterCommand";
 import type { KubectlRunner } from "../kubectl/runner";
 import { clearApiResourcesCache, getApiResourcesOutput } from "../resources/apiResourcesCache";
+import { eventLastObservedTime } from "../resources/normalizers/eventTime";
 import { requestAbortSignal } from "../requestCancellation";
 import { decodePathPart, validateIdentifier } from "../validation";
 import { writeRouteError } from "./routeErrors";
@@ -151,10 +152,9 @@ function kindForResource(resource: string): string {
   return mapping[resource] ?? singularKind(resource);
 }
 
-function eventTimestamp(event: JsonObject): string {
-  const metadata = asObject(event.metadata);
-
-  return asString(event.lastTimestamp) || asString(event.eventTime) || asString(event.firstTimestamp) || asString(metadata.creationTimestamp);
+function eventTimestampMs(event: JsonObject): number {
+  const parsed = Date.parse(eventLastObservedTime(event));
+  return Number.isFinite(parsed) ? parsed : Number.MIN_SAFE_INTEGER;
 }
 
 export function filterEventsForTarget(events: JsonObject[], target: ResourceEventTarget, targetRaw: JsonObject): JsonObject[] {
@@ -182,7 +182,7 @@ export function filterEventsForTarget(events: JsonObject[], target: ResourceEven
     return true;
   });
 
-  return matched.sort((left, right) => eventTimestamp(right).localeCompare(eventTimestamp(left)));
+  return matched.sort((left, right) => eventTimestampMs(right) - eventTimestampMs(left));
 }
 
 export function summarizeEvent(event: JsonObject): JsonObject {
@@ -191,7 +191,7 @@ export function summarizeEvent(event: JsonObject): JsonObject {
   const regarding = asObject(event.regarding);
   const involved = Object.keys(involvedObject).length > 0 ? involvedObject : regarding;
   const series = asObject(event.series);
-  const createdAt = eventTimestamp(event);
+  const createdAt = eventLastObservedTime(event);
 
   const count = event.count || series.count || 1;
   const source = asObject(event.source);

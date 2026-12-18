@@ -93,6 +93,7 @@ export function AppResourceWorkspace(props: Props) {
           <PodDrawer
             api={api}
             clusterId={clusterId}
+            clusterName={clusterName ?? clusterId}
             pod={row}
             resource={props.resource}
             canLogs={props.resource === "pods" || props.resource === "deployments" || props.resource === "deployments.apps"}

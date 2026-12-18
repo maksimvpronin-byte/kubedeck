@@ -37,6 +37,9 @@ function workloadTone(resource: string, row: Row): "healthy" | "pending" | "dang
     if (/complete|completed|succeeded/.test(phase)) return "healthy";
     return "pending";
   }
+  // Ready DaemonSet Pods can all be from the old revision. Use the
+  // normalized rollout state rather than counting those Pods as up to date.
+  if (resource === "daemonsets" && phase.split(",").some((condition) => condition.trim() === "progressing")) return "pending";
   const [ready, desired] = readyPair(row.ready);
   if (desired > 0 && ready === desired) return "healthy";
   // Scaled to zero and settled there: nothing is pending.

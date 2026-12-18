@@ -8,6 +8,8 @@ export type ResourceAction = "restart" | "redeploy" | "scale" | "delete" | "trig
 
 interface ResourceActionConfirmModalProps {
   action: ResourceAction;
+  clusterId: string;
+  clusterName: string;
   resource: string;
   row: ResourceRow;
   replicas: number;
@@ -21,8 +23,9 @@ interface ResourceActionConfirmModalProps {
   t: (key: string) => string;
 }
 
-export function ResourceActionConfirmModal({ action, resource, row, replicas, onReplicasChange, jobName, loading, onCancel, onConfirm, t }: ResourceActionConfirmModalProps) {
+export function ResourceActionConfirmModal({ action, clusterId, clusterName, resource, row, replicas, onReplicasChange, jobName, loading, onCancel, onConfirm, t }: ResourceActionConfirmModalProps) {
   const namespace = String(row.namespace || "_cluster");
+  const isDeletion = action === "delete" || (action === "restart" && resource === "pods");
   return (
     <div className="modal-backdrop" role="presentation">
       <section className="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
@@ -43,8 +46,16 @@ export function ResourceActionConfirmModal({ action, resource, row, replicas, on
           <code>
             {resource}/{row.name}
           </code>
-          {action === "delete" || (action === "restart" && resource === "pods") ? (
-            <DeleteOptions flags={action === "delete" ? deleteFlags(resource) : ["--wait=false"]} t={t} />
+          {isDeletion ? (
+            <>
+              <div className="bulk-delete-meta" aria-label={t("drawer.modal.actionScope")}>
+                <span title={clusterId}>
+                  {t("bulkDelete.cluster")}: {clusterName && clusterName !== clusterId ? `${clusterName} (${clusterId})` : clusterId}
+                </span>
+                <span>{namespace === "_cluster" ? t("drawer.modal.clusterScoped") : `${t("drawer.modal.namespace")}: ${namespace}`}</span>
+              </div>
+              <DeleteOptions flags={action === "delete" ? deleteFlags(resource) : ["--wait=false"]} t={t} />
+            </>
           ) : (
             <>
               <p className="muted">{t("drawer.modal.reviewPreview")}</p>

@@ -294,3 +294,24 @@ test("capacity keeps pool labels with more than twelve distinct values", () => {
   assert.equal(result.capacity.views.find((v) => v.key === "label:example.com/pool").groups.length, 24);
   assert.ok(!result.capacity.views.some((v) => v.key === "label:example.com/serial"));
 });
+
+test("Overview distinguishes ready old DaemonSet pods from a complete rollout", () => {
+  const { daemonSetSummary } = require("../dist/main/backend/resources/normalizers/workload.js");
+  for (const [strategy, updated, progressing] of [
+    ["RollingUpdate", undefined, true],
+    ["RollingUpdate", 0, true],
+    ["RollingUpdate", 1, true],
+    ["RollingUpdate", 3, false],
+    ["OnDelete", undefined, false],
+  ]) {
+    const status = { desiredNumberScheduled: 3, currentNumberScheduled: 3, numberReady: 3, numberAvailable: 3, observedGeneration: 1 };
+    if (updated !== undefined) status.updatedNumberScheduled = updated;
+    const row = daemonSetSummary({ metadata: { name: "agent", generation: 1 }, spec: { updateStrategy: { type: strategy } }, status });
+    const overview = buildOverviewSnapshot("demo", ["all"], { daemonsets: [row] }, []);
+    const summary = overview.workloads.find(({ resource }) => resource === "daemonsets");
+    assert.equal(row.ready, "3/3");
+    assert.equal(row.status, progressing ? "Progressing" : "Available");
+    assert.equal(summary.pending, progressing ? 1 : 0);
+    assert.equal(overview.verdict.tone, progressing ? "pending" : "success");
+  }
+});

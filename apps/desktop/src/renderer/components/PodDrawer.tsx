@@ -28,6 +28,7 @@ import type { NodeActionKind } from "../hooks/useBulkResourceActions";
 interface Props {
   api: ApiClient;
   clusterId: string;
+  clusterName: string;
   pod: ResourceRow | null;
   resource: string;
   canLogs: boolean;
@@ -61,6 +62,7 @@ interface Props {
 export function PodDrawer({
   api,
   clusterId,
+  clusterName,
   pod,
   resource,
   canLogs,
@@ -384,6 +386,8 @@ export function PodDrawer({
         <ResourceActionConfirmModal
           t={t}
           action={pendingAction}
+          clusterId={clusterId}
+          clusterName={clusterName}
           resource={resource}
           row={pod}
           replicas={replicas}

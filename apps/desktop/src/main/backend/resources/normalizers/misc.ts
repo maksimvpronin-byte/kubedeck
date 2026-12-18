@@ -1,3 +1,4 @@
+import { eventLastObservedTime } from "./eventTime";
 import { type JsonObject, meta, record, records, type ResourceRow, strings, text } from "./primitives";
 
 export function keyValueSummary(item: JsonObject): ResourceRow {
@@ -63,7 +64,7 @@ export function eventSummary(item: JsonObject): ResourceRow {
   const involved = record(item.involvedObject);
   const series = record(item.series);
   const source = record(item.source);
-  const eventTime = text(series.lastObservedTime) || text(item.lastTimestamp) || text(item.eventTime) || text(item.firstTimestamp) || text(base.createdAt);
+  const eventTime = eventLastObservedTime(item);
 
   return {
     ...base,
