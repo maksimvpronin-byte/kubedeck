@@ -22,6 +22,7 @@ export interface NodeLabelTarget {
 }
 export interface BulkDeleteTarget {
   clusterId: string;
+  clusterName?: string;
   resource: string;
   rows: ResourceRow[];
 }
@@ -162,7 +163,7 @@ export function useBulkResourceActions(options: Options) {
   const requestBulkDelete = useCallback(
     (resource: string, rows: ResourceRow[]) => {
       if (!activeCluster) return;
-      setBulkDelete({ clusterId: activeCluster.id, resource, rows });
+      setBulkDelete({ clusterId: activeCluster.id, clusterName: activeCluster.displayName, resource, rows });
     },
     [activeCluster],
   );

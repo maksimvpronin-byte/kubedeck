@@ -1,6 +1,7 @@
 import { Plus } from "lucide-react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useCallback, useMemo, useRef, useState } from "react";
+import { normalizeClusterLabel } from "../../shared/clusterLabel";
 import type { Cluster } from "../types";
 import { ClusterLabel } from "./ClusterLabel";
 import { ClusterMenu, type ClusterMenuActions, type ClusterMenuLabels, clusterTitle } from "./ClusterMenu";
@@ -12,43 +13,11 @@ import { ClusterMenu, type ClusterMenuActions, type ClusterMenuLabels, clusterTi
 export type ClusterConnectionState = "connected" | "disconnected" | "failed";
 
 export function clusterInitials(displayName: string) {
-  const words = String(displayName ?? "")
-    .trim()
-    .split(/[\s._-]+/)
-    .filter(Boolean);
-  if (words.length === 0) return "?";
-  if (words.length === 1) return shortLabel(words[0]);
-  const perWord = words.length === 2 ? 2 : 1;
-  return shortLabel(
-    words
-      .slice(0, 4)
-      .map((word) => [...word].slice(0, perWord).join(""))
-      .join(""),
-  );
+  return normalizeClusterLabel(displayName) || "?";
 }
 
-function sharedPrefixLength(names: string[]) {
-  const [first, ...rest] = names.map((name) => name.toLowerCase());
-  let length = 0;
-  while (length < first.length && rest.every((name) => name[length] === first[length])) length += 1;
-  return length;
-}
-
-function shortLabel(value: string) {
-  const compact = value.replace(/[^\p{L}\p{N}]/gu, "") || value;
-  return [...compact.toUpperCase()].slice(0, 4).join("");
-}
-
-// Cluster names usually share a prefix (k8s1, k8s2, k8s-office), so plain
-// initials would label almost every button "K8". The rail labels the part that
-// actually differs, and falls back to initials when there is no shared prefix.
-export function clusterRailLabels(clusters: Array<{ id: string; displayName: string }>) {
-  const names = clusters.map((cluster) => String(cluster.displayName ?? "").trim());
-  const shared = names.length > 1 ? sharedPrefixLength(names) : 0;
-  const remainders = names.map((name) => name.slice(shared).replace(/^[\s._-]+/, ""));
-  const distinguishing = shared > 0 && remainders.every((remainder) => remainder.length > 0);
-
-  return new Map(clusters.map((cluster, index) => [cluster.id, distinguishing ? shortLabel(remainders[index]) : clusterInitials(names[index])]));
+export function clusterRailLabels(clusters: Array<Pick<Cluster, "id" | "displayName" | "railLabel">>) {
+  return new Map(clusters.map(({ id, displayName, railLabel }) => [id, normalizeClusterLabel(railLabel ?? "") || clusterInitials(displayName)]));
 }
 
 // A stable hue per cluster id keeps neighbouring buttons visually apart even

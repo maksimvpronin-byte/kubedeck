@@ -148,7 +148,7 @@ function groupingLabels(nodes: Row[]) {
             ? 3
             : 10;
   return [...labels.entries()]
-    .filter(([, values]) => values.size > 1 && values.size <= 12)
+    .filter(([key, values]) => values.size > 1 && (values.size <= 12 || priority(key) < 10))
     .sort(([left], [right]) => priority(left) - priority(right) || left.localeCompare(right))
     .slice(0, 12)
     .map(([key]) => ({ key, label: labelName(key) }));
@@ -209,11 +209,14 @@ function clusterProfile(nodes: Row[], sources: ProblemSourceRows) {
 }
 
 export function buildOverviewSnapshot(clusterId: string, namespaces: string[], sources: ProblemSourceRows, errors: Array<Record<string, unknown>>, restartThreshold = 3) {
-  const problems = buildProblemRows(sources.pods ?? [], sources.deployments ?? [], sources.events ?? [], sources.nodes ?? [], sources.persistentvolumeclaims ?? [], restartThreshold);
+  // Events and cumulative restart counts describe history, not current health.
+  const problems = buildProblemRows(sources.pods ?? [], sources.deployments ?? [], [], sources.nodes ?? [], sources.persistentvolumeclaims ?? [], restartThreshold).filter(
+    (problem) => problem.reason !== "Restart threshold",
+  );
   const problemSummary = summarizeProblems(problems, sources, errors);
   const workloads = ["pods", "deployments", "statefulsets", "daemonsets", "jobs"].map((resource) => workloadSummary(resource, sources[resource] ?? []));
   const nodes = sources.nodes ?? [];
-  const nodesReady = nodes.filter((row) => /^ready$/i.test(text(row.status))).length;
+  const nodesReady = nodes.filter((row) => /^ready$/i.test(text(row.status).split(",")[0].trim())).length;
   const healthy = workloads.reduce((sum, item) => sum + item.healthy, 0);
   const total = workloads.reduce((sum, item) => sum + item.total, 0);
   const pending = workloads.reduce((sum, item) => sum + item.pending, 0);

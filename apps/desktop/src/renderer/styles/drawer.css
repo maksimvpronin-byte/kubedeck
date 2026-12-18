@@ -1057,3 +1057,24 @@ dd {
   font-size: 11px;
   padding-left: 6px;
 }
+
+.drawer-tab-label {
+  display: none;
+}
+
+:root[data-theme="deepblue"] .drawer-tabs {
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+:root[data-theme="deepblue"] .drawer-tabs button.drawer-tab-button {
+  width: auto;
+  padding-inline: 8px;
+  gap: 6px;
+}
+
+:root[data-theme="deepblue"] .drawer-tab-label {
+  display: inline;
+  font-size: 12px;
+  font-weight: 600;
+}

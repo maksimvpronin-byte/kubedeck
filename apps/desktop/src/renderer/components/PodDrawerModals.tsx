@@ -1,4 +1,5 @@
 import { X } from "lucide-react";
+import { deleteArgs, formatKubectlDeletePreview, isForcedPodDelete } from "../../shared/resourceDelete";
 import { CommandPreviewBlock } from "./CommandPreviewBlock";
 import type { ResourceRow } from "../types";
 
@@ -213,7 +214,7 @@ function actionDescription(action: ResourceAction, resource: string, name: strin
           ? "redeploy"
           : action === "scale"
             ? "scale"
-            : action === "delete" && resource === "pods"
+            : action === "delete" && isForcedPodDelete(resource)
               ? "deletePod"
               : "delete";
   return t(`drawer.modal.describe.${key}`).replace("{name}", name);
@@ -226,8 +227,7 @@ function commandPreview(action: ResourceAction, resource: string, namespace: str
   if (action === "restart" && resource === "pods") return `kubectl delete pod ${quoteKubectlArg(name)} --wait=false${ns}`;
   if (action === "redeploy") return `kubectl rollout restart ${quoteKubectlArg(target)}${ns}`;
   if (action === "scale") return `kubectl scale ${quoteKubectlArg(target)} --replicas=${replicas}${ns}`;
-  const force = action === "delete" && resource === "pods" ? " --force --grace-period=0" : "";
-  return `kubectl delete ${quoteKubectlArg(resource)} ${quoteKubectlArg(name)}${force} --wait=false${ns}`;
+  return formatKubectlDeletePreview(deleteArgs(resource, [name], namespace));
 }
 
 function quoteKubectlArg(value: string) {

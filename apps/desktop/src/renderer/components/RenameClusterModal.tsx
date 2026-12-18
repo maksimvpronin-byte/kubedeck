@@ -1,8 +1,11 @@
 import { X } from "lucide-react";
+import { normalizeClusterLabel } from "../../shared/clusterLabel";
 
 interface Props {
   open: boolean;
   draft: string;
+  labelDraft: string;
+  onLabelDraftChange: (value: string) => void;
   renaming: boolean;
   t: (key: string) => string;
   onDraftChange: (value: string) => void;
@@ -10,7 +13,7 @@ interface Props {
   onConfirm: () => void;
 }
 
-export function RenameClusterModal({ open, draft, renaming, t, onDraftChange, onCancel, onConfirm }: Props) {
+export function RenameClusterModal({ open, draft, labelDraft, renaming, t, onDraftChange, onLabelDraftChange, onCancel, onConfirm }: Props) {
   if (!open) return null;
   return (
     <div className="modal-backdrop" role="presentation">
@@ -33,6 +36,21 @@ export function RenameClusterModal({ open, draft, renaming, t, onDraftChange, on
                 if (event.key === "Escape") onCancel();
               }}
             />
+          </label>
+          <label className="confirm-field">
+            {t("clusters.railLabel")}
+            <input
+              value={labelDraft}
+              placeholder={normalizeClusterLabel(draft) || "?"}
+              aria-describedby="cluster-rail-label-hint"
+              disabled={renaming}
+              onChange={(event) => onLabelDraftChange(normalizeClusterLabel(event.target.value))}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") onConfirm();
+                if (event.key === "Escape") onCancel();
+              }}
+            />
+            <small id="cluster-rail-label-hint">{t("clusters.railLabelHint")}</small>
           </label>
         </div>
         <footer>

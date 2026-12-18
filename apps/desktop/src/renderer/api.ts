@@ -188,8 +188,8 @@ export class ApiClient {
     return this.request<Cluster>("/clusters/import", { method: "POST", body: JSON.stringify({ sourcePath, displayName }) });
   }
 
-  renameCluster(id: string, displayName: string) {
-    return this.request<Cluster>(`/clusters/${id}`, { method: "PATCH", body: JSON.stringify({ displayName }) });
+  renameCluster(id: string, displayName: string, railLabel?: string) {
+    return this.request<Cluster>(`/clusters/${id}`, { method: "PATCH", body: JSON.stringify({ displayName, railLabel }) });
   }
 
   reorderClusters(clusterIds: string[]) {
@@ -352,10 +352,10 @@ export class ApiClient {
     return this.request<ClusterKubeconfig>(`/clusters/${clusterId}/kubeconfig`, { signal });
   }
 
-  saveClusterKubeconfig(clusterId: string, content: string, typedName: string) {
+  saveClusterKubeconfig(clusterId: string, content: string, typedName: string, identity?: { displayName: string; railLabel: string }) {
     return this.request<{ ok: boolean; cluster: Cluster; path: string }>(`/clusters/${clusterId}/kubeconfig`, {
       method: "PUT",
-      body: JSON.stringify({ content, confirmation: { clusterId, action: "kubeconfig.update", typedName } }),
+      body: JSON.stringify({ content, identity, confirmation: { clusterId, action: "kubeconfig.update", typedName } }),
     });
   }
 

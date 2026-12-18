@@ -446,3 +446,54 @@
   --terminal-bright-cyan: #0d6068;
   --terminal-bright-white: #172033;
 }
+
+:root[data-theme="deepblue"] {
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --app-bg: #0a1220;
+  --sidebar-bg: #101b2b;
+  --topbar-bg: #152238;
+  --panel: #16243a;
+  --panel-muted: #121e30;
+  --surface: #111d2e;
+  --surface-2: #0d1828;
+  --surface-hover: #20344f;
+  --surface-active: #284568;
+  --surface-selected: #1d3350;
+  --table-head: #1b2b41;
+  --code-bg: #0b1525;
+  --text: #e0ebf9;
+  --text-strong: #edf4fd;
+  --muted: #a7b9ce;
+  --muted-strong: #c5d4e6;
+  --muted-soft: #91a8c2;
+  --border: #28374c;
+  --border-strong: #4b6080;
+  --input-bg: #122039;
+  --input-border: #425975;
+  --button-bg: #1b2b41;
+  --button-border: #405879;
+  --button-hover: #253e60;
+  --button-active: #2d4c75;
+  --button-disabled-bg: #18263a;
+  --button-disabled-text: #859bb5;
+  --focus-ring: #91c7ff;
+  --primary: #2a5d9e;
+  --primary-text: #79b8ff;
+  --primary-hover: #286ab0;
+  --primary-border: #5e9ee8;
+  --primary-soft: rgb(94 158 232 / 0.17);
+  --primary-resize: rgb(94 158 232 / 0.72);
+  --metric-cpu: #78bfff;
+  --metric-memory: #bea8f2;
+  --success-text: #7de3b4;
+  --warning-text: #ffc975;
+  --danger-text: #ffaeb5;
+  --error-text: #ff909a;
+  --scrollbar-track: #0d1828;
+  --scrollbar-thumb: #405879;
+  --scrollbar-thumb-hover: #5b7396;
+  --terminal-bg: #0b1525;
+  --terminal-text: #e0ebf9;
+  --terminal-cursor: #91c7ff;
+  --terminal-selection: rgb(94 158 232 / 0.32);
+}

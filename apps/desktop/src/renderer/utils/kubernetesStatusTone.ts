@@ -5,7 +5,16 @@ const PENDING = /pending|containercreating|podinitializing|terminating|progressi
 const SUCCESS = /ready|available|succeeded|complete|completed|bound|active/;
 
 export function kubernetesStatusTone(row: Record<string, unknown>): KubernetesStatusTone {
-  const phase = String(row.deletionTimestamp ? "Terminating" : row.phase || row.status || "").toLowerCase();
+  if (row.deletionTimestamp) return "pending";
+  const conditions = Array.isArray(row.workloadConditions) ? row.workloadConditions : row.nodeConditions;
+  if (Array.isArray(conditions) && conditions.length) {
+    const tones = new Set(conditions.map((condition) => condition?.tone));
+    if (tones.has("danger")) return "danger";
+    if (tones.has("warning") || tones.has("info")) return "pending";
+    if (tones.has("success")) return "success";
+    return "neutral";
+  }
+  const phase = String(row.phase || row.status || "").toLowerCase();
   const reason = String(row.reason || row.statusReason || row.containerProblems || "").toLowerCase();
   const combined = `${phase} ${reason}`;
 

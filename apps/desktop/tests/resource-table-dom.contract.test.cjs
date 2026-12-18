@@ -48,7 +48,8 @@ test("the table renders a row per resource, with the cells its columns name", ()
     assert.deepEqual(view.rowNames(), ["api-server", "cache", "worker"]);
     const cells = [...view.rows()[0].querySelectorAll("td:not(.filler-col)")].map((cell) => cell.textContent.trim());
     assert.deepEqual(cells.slice(1), ["api-server", "default", "Running"]);
-    assert.match(view.text(".resource-table-header .muted"), /^3 shown of 3/);
+    assert.equal(view.text(".resource-table-header"), "Pods");
+    assert.match(view.text(".table-footer > span"), /^Rows 1-3 of 3/);
   } finally {
     view.unmount();
   }
@@ -137,7 +138,7 @@ test("the filter narrows the rows and the empty state offers to clear it", () =>
   try {
     view.type(view.first(".table-filter input"), "work");
     assert.deepEqual(view.rowNames(), ["worker"]);
-    assert.match(view.text(".resource-table-header .muted"), /^1 shown of 3/);
+    assert.match(view.text(".table-footer > span"), /^Rows 1-1 of 1 · total: 3/);
 
     view.type(view.first(".table-filter input"), "nothing-matches-this");
     assert.equal(view.rows().length, 0);
@@ -615,7 +616,7 @@ test("Pod updates keep the scroll container and reapply active filters, sort and
     assert.deepEqual(view.rowNames(), ["worker", "cache"]);
     view.update(table({ ...props, rows: DEFAULT_ROWS }));
     assert.deepEqual(view.rowNames(), ["cache"]);
-    assert.match(view.text(".resource-table-header .muted"), /^1 shown of 3/);
+    assert.match(view.text(".table-footer > span"), /^Rows 1-1 of 1 · total: 3/);
   } finally {
     view.unmount();
   }

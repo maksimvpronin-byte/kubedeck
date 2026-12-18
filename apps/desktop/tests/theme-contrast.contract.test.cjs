@@ -98,6 +98,7 @@ test("a terminal selection does not swallow the text it covers", () => {
 const DISABLED_FLOOR = {
   midnight: 3.55,
   graphite: 3.8,
+  deepblue: 3.5,
   nord: 3.5,
   forest: 3.55,
   plum: 3.2,

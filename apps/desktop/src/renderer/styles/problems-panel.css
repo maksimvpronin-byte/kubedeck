@@ -207,3 +207,34 @@
     justify-content: flex-start;
   }
 }
+
+.diagnostic-bar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 0;
+}
+
+.diagnostic-bar > p {
+  flex: 1 1 260px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.diagnostic-bar .segmented-control button,
+.diagnostic-details > summary {
+  cursor: pointer;
+}
+
+.diagnostic-details {
+  margin-bottom: 8px;
+}
+
+.diagnostic-details > summary {
+  width: fit-content;
+  padding: 6px 0;
+  color: var(--primary-text);
+}

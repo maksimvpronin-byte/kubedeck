@@ -73,70 +73,94 @@ export function AboutPanel({
 
   async function copyDiagnostics() {
     const { llm, ...report } = diagnostics;
-    await navigator.clipboard.writeText(JSON.stringify({ ...report, llm: llm && { enabled: llm.enabled, configured: llm.configured } }, null, 2));
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    try {
+      await navigator.clipboard.writeText(JSON.stringify({ ...report, llm: llm && { enabled: llm.enabled, configured: llm.configured } }, null, 2));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch (error) {
+      onError(asErrorInfo(error));
+    }
   }
 
   return (
-    <section className="about-panel">
-      <div className="about-hero">
-        <div>
-          <span className="about-badge">{t("about.badge")}</span>
-          <h2>{t("about.title")}</h2>
-          <p>{t("about.description")}</p>
+    <section className="about-panel deck-support-page">
+      <header className="support-hero">
+        <span className="about-badge">{t("about.badge")}</span>
+        <div className="about-version-title">
+          <h2>{desktopInfo?.appName || "KubeDeck"}</h2>
+          {desktopInfo?.appVersion ? <span className="support-version">v{desktopInfo.appVersion}</span> : null}
         </div>
-        <div className="about-actions">
-          <AsyncActionButton className="secondary-btn" phase={refreshFeedback.phase} labels={refreshActionLabels(t)} onClick={() => void refreshFeedback.run(() => load())} disabled={loading} />
-          <button className="primary" onClick={copyDiagnostics}>
-            {copied ? t("common.copied") : t("about.copyDiagnostics")}
-          </button>
-        </div>
-      </div>
+        <p>{t("about.subtitle")}</p>
+      </header>
 
-      <div className="about-grid">
-        <AboutCard title={t("about.application")}>
-          <InfoRow label={t("about.name")} value={desktopInfo?.appName || "KubeDeck"} />
-          <InfoRow label={t("about.version")} value={desktopInfo?.appVersion || "—"} />
-          <InfoRow label={t("about.mode")} value={desktopInfo?.isPackaged ? t("about.packaged") : t("about.development")} />
-          <InfoRow label={t("about.platform")} value={desktopInfo ? `${desktopInfo.platform}/${desktopInfo.arch}` : "-"} />
-        </AboutCard>
-
-        <AboutCard title={t("about.components")}>
-          <InfoRow label={t("about.backend")} value={backendInfo ? `${backendInfo.backendVersion} · ${backendInfo.service}` : backendOk ? t("common.ok") : "-"} />
-          <InfoRow label={t("about.kubectl")} value={kubectlVersion || "-"} />
-          <InfoRow label={t("about.electron")} value={desktopInfo?.electronVersion || "-"} />
-          <InfoRow label={t("about.chrome")} value={desktopInfo?.chromeVersion || "-"} />
-          <InfoRow label={t("about.node")} value={desktopInfo?.nodeVersion || "-"} />
-        </AboutCard>
-
+      <div className="about-grid support-about-grid">
         <UpdatesCard t={t} />
-
-        <AboutCard title={t("about.storage")} wide>
-          <PathRow label={t("about.appData")} value={backendInfo?.paths.root || desktopInfo?.paths.root} action={() => window.kubedeck.openAppFolder("root")} t={t} />
-          <PathRow label={t("about.configPath")} value={backendInfo?.paths.config || desktopInfo?.paths.config} action={() => window.kubedeck.openAppFolder("config")} t={t} />
-          <PathRow label={t("about.kubeconfigsPath")} value={backendInfo?.paths.kubeconfigs || desktopInfo?.paths.kubeconfigs} action={() => window.kubedeck.openAppFolder("kubeconfigs")} t={t} />
-          <PathRow label={t("about.logsPath")} value={backendInfo?.paths.logs || desktopInfo?.paths.logs} action={() => window.kubedeck.openAppFolder("logs")} t={t} />
+        <AboutCard title={t("about.runtime")}>
+          <dl className="support-detail-list">
+            <InfoRow label={t("about.platform")} value={desktopInfo ? `${desktopInfo.platform}/${desktopInfo.arch}` : "—"} />
+            <InfoRow label={t("about.backend")} value={backendOk ? t("common.ok") : t("about.backendUnavailable")} />
+            <InfoRow label={t("about.kubectl")} value={kubectlVersion || "—"} />
+            <InfoRow label={t("about.clusterName")} value={activeCluster?.displayName || "—"} />
+          </dl>
         </AboutCard>
-
-        <AboutCard title={t("about.currentCluster")}>
-          <InfoRow label={t("about.clusterName")} value={activeCluster?.displayName || "-"} />
-          <InfoRow label={t("about.clusterId")} value={activeCluster?.id || "-"} mono />
-          <InfoRow label={t("about.kubeconfig")} value={activeCluster?.kubeconfigPath || "-"} mono />
-          <InfoRow label={t("about.clusterCount")} value={String(config?.clusters.length ?? backendInfo?.clusters ?? 0)} />
-          <InfoRow label={t("about.llm")} value={llmSummary(backendInfo, t)} />
+        <AboutCard title={t("about.diagnostics")}>
+          <p className="support-diagnostics-copy">{t("about.diagnosticsHint")}</p>
+          <div className="about-card-actions">
+            <button type="button" className="primary" onClick={copyDiagnostics}>
+              {copied ? t("common.copied") : t("about.copyDiagnostics")}
+            </button>
+            <button type="button" className="secondary-btn" onClick={() => void window.kubedeck.openAppFolder("logs")}>
+              {t("about.openLogs")}
+            </button>
+          </div>
         </AboutCard>
+        <details className="about-card wide support-details">
+          <summary>{t("about.buildDetails")}</summary>
+          <div className="about-card-actions support-refresh">
+            <AsyncActionButton className="secondary-btn" phase={refreshFeedback.phase} labels={refreshActionLabels(t)} onClick={() => void refreshFeedback.run(() => load())} disabled={loading} />
+          </div>
+          <div className="about-grid support-build-grid">
+            <AboutCard title={t("about.application")}>
+              <InfoRow label={t("about.name")} value={desktopInfo?.appName || "KubeDeck"} />
+              <InfoRow label={t("about.version")} value={desktopInfo?.appVersion || "—"} />
+              <InfoRow label={t("about.mode")} value={desktopInfo?.isPackaged ? t("about.packaged") : t("about.development")} />
+              <InfoRow label={t("about.platform")} value={desktopInfo ? `${desktopInfo.platform}/${desktopInfo.arch}` : "-"} />
+            </AboutCard>
 
-        {/* KubeDeck is Apache-2.0 and redistributes third-party components, and
-            none of that was visible anywhere in the packaged application - only
-            in files in the repository, which someone running the portable exe
-            does not have. */}
-        <AboutCard title={t("about.licensing")} wide>
-          <InfoRow label={t("about.license")} value="Apache License 2.0" />
-          {/* Verbatim from NOTICE. A computed year would misstate it. */}
-          <InfoRow label={t("about.copyright")} value="Copyright 2026 Maksim Pronin" />
-          <InfoRow label={t("about.thirdParty")} value={t("about.thirdPartyValue")} />
-        </AboutCard>
+            <AboutCard title={t("about.components")}>
+              <InfoRow label={t("about.backend")} value={backendInfo ? `${backendInfo.backendVersion} · ${backendInfo.service}` : backendOk ? t("common.ok") : "-"} />
+              <InfoRow label={t("about.kubectl")} value={kubectlVersion || "-"} />
+              <InfoRow label={t("about.electron")} value={desktopInfo?.electronVersion || "-"} />
+              <InfoRow label={t("about.chrome")} value={desktopInfo?.chromeVersion || "-"} />
+              <InfoRow label={t("about.node")} value={desktopInfo?.nodeVersion || "-"} />
+            </AboutCard>
+
+            <AboutCard title={t("about.storage")} wide>
+              <PathRow label={t("about.appData")} value={backendInfo?.paths.root || desktopInfo?.paths.root} action={() => window.kubedeck.openAppFolder("root")} t={t} />
+              <PathRow label={t("about.configPath")} value={backendInfo?.paths.config || desktopInfo?.paths.config} action={() => window.kubedeck.openAppFolder("config")} t={t} />
+              <PathRow label={t("about.kubeconfigsPath")} value={backendInfo?.paths.kubeconfigs || desktopInfo?.paths.kubeconfigs} action={() => window.kubedeck.openAppFolder("kubeconfigs")} t={t} />
+              <PathRow label={t("about.logsPath")} value={backendInfo?.paths.logs || desktopInfo?.paths.logs} action={() => window.kubedeck.openAppFolder("logs")} t={t} />
+            </AboutCard>
+
+            <AboutCard title={t("about.currentCluster")}>
+              <InfoRow label={t("about.clusterName")} value={activeCluster?.displayName || "-"} />
+              <InfoRow label={t("about.clusterId")} value={activeCluster?.id || "-"} mono />
+              <InfoRow label={t("about.kubeconfig")} value={activeCluster?.kubeconfigPath || "-"} mono />
+              <InfoRow label={t("about.clusterCount")} value={String(config?.clusters.length ?? backendInfo?.clusters ?? 0)} />
+              <InfoRow label={t("about.llm")} value={llmSummary(backendInfo, t)} />
+            </AboutCard>
+          </div>
+        </details>
+
+        <details className="about-card wide support-details">
+          <summary>{t("about.licensing")}</summary>
+          <dl className="support-detail-list">
+            <InfoRow label={t("about.license")} value="Apache License 2.0" />
+            {/* Verbatim from NOTICE. */}
+            <InfoRow label={t("about.copyright")} value="Copyright 2026 Maksim Pronin" />
+            <InfoRow label={t("about.thirdParty")} value={t("about.thirdPartyValue")} />
+          </dl>
+        </details>
       </div>
     </section>
   );

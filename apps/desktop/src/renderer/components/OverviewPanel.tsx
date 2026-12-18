@@ -10,6 +10,7 @@ import { pageHidden } from "../utils/pageVisibility";
 import { getAutoRefreshIntervalSeconds, shouldSkipSilentRefresh } from "../utils/refresh";
 import { formatElapsed } from "../utils/time";
 import type { ResourceWorkspaceTab } from "../utils/workspaceTabs";
+import { capacityAttention, OverviewCapacityTable } from "./OverviewCapacityTable";
 import { ThemedSelect } from "./ThemedSelect";
 
 type CapacityAmount = {
@@ -139,6 +140,7 @@ export function OverviewPanel({
   const title = t(`overview.verdict.${data.verdict.tone}`);
   const now = Date.now();
   const capacityView = data.capacity.views.find((view) => view.key === capacityViewKey) ?? data.capacity.views[0];
+  const attention = capacityAttention(capacityView?.groups ?? []);
   const excluded = namespaceExclusions(namespaces);
   return (
     <section className="overview-panel" aria-busy={loading}>
@@ -175,35 +177,34 @@ export function OverviewPanel({
       ) : null}
 
       <div className="overview-grid">
-        <OverviewCard title={t("overview.capacity")} onAction={() => onNavigate("nodes")} action={t("overview.openNodes")} wide>
-          {data.capacity.views.length > 1 ? (
-            <div className="overview-capacity-toolbar">
-              <span>{t("overview.capacityGroupBy")}</span>
-              <ThemedSelect
-                value={capacityView?.key ?? "role"}
-                options={data.capacity.views.map((view) => ({
-                  value: view.key,
-                  label: view.key === "role" ? t("overview.capacityNodeRole") : view.label,
-                  description: view.key.startsWith("label:") && view.key.slice(6) !== view.label ? view.key.slice(6) : undefined,
-                }))}
-                ariaLabel={t("overview.capacityGroupBy")}
-                onChange={(key) => {
-                  setCapacityViewKey(key);
-                  saveCapacityViewKey(cluster.id, key);
-                }}
-              />
-            </div>
-          ) : null}
-          {capacityView?.groups.length ? (
-            <div className="overview-capacity-groups">
-              {capacityView.groups.map((group) => (
-                <section className="overview-capacity-group" key={group.id}>
-                  <header>
-                    <strong>{capacityGroupName(group.name, t)}</strong>
-                    <span>
-                      {group.readyNodes}/{group.nodes} {t("overview.capacityNodes")}
-                    </span>
-                  </header>
+        <div className="overview-column">
+          <OverviewCard title={t("overview.capacity")} onAction={() => onNavigate("nodes")} action={t("overview.openNodes")} wide>
+            {data.capacity.views.length > 1 ? (
+              <div className="overview-capacity-toolbar">
+                <span>{t("overview.capacityGroupBy")}</span>
+                <ThemedSelect
+                  value={capacityView?.key ?? "role"}
+                  options={data.capacity.views.map((view) => ({
+                    value: view.key,
+                    label: view.key === "role" ? t("overview.capacityNodeRole") : view.label,
+                    description: view.key.startsWith("label:") && view.key.slice(6) !== view.label ? view.key.slice(6) : undefined,
+                  }))}
+                  ariaLabel={t("overview.capacityGroupBy")}
+                  onChange={(key) => {
+                    setCapacityViewKey(key);
+                    saveCapacityViewKey(cluster.id, key);
+                  }}
+                />
+              </div>
+            ) : null}
+            {capacityView?.groups.length ? (
+              <OverviewCapacityTable
+                key={`${cluster.id}:${capacityView.key}`}
+                groups={capacityView.groups}
+                name={(name) => capacityGroupName(name, t)}
+                format={(metric, value) => (metric === "cpu" ? formatCpuCapacity(value) : formatMemoryCapacity(value))}
+                t={t}
+                renderDetails={(group) => (
                   <CapacityRings
                     metrics={[
                       { id: "cpu", label: "CPU", amount: group.cpu, format: formatCpuCapacity, totalLabel: t("overview.capacityAllocatable") },
@@ -213,71 +214,74 @@ export function OverviewPanel({
                     usedLabel={t("overview.capacityUsed")}
                     availableLabel={t("overview.capacityAvailable")}
                   />
-                  {Math.min(group.cpu.measuredNodes, group.memory.measuredNodes, group.storage.measuredNodes) < group.nodes ? (
-                    <p>
-                      {t("overview.capacityMetrics")} {Math.min(group.cpu.measuredNodes, group.memory.measuredNodes, group.storage.measuredNodes)}/{group.nodes}
-                    </p>
-                  ) : group.pressuredNodes ? (
-                    <p className="is-danger">
-                      {group.pressuredNodes} {t("overview.pressuredNodes")}
-                    </p>
-                  ) : null}
-                </section>
-              ))}
+                )}
+              />
+            ) : (
+              <div className="overview-capacity-empty">{t("overview.capacityNoWorkers")}</div>
+            )}
+            <CapacityExclusions excluded={data.capacity.excluded} t={t} />
+          </OverviewCard>
+
+          <OverviewCard title={t("overview.workloadHealth")} wide>
+            <div className="overview-workloads">
+              {data.workloads
+                .filter((item) => item.total > 0)
+                .map((item) => (
+                  <button key={item.resource} onClick={() => onNavigate(item.resource)}>
+                    <strong>{item.resource}</strong>
+                    <span className="is-success">{item.healthy}</span>
+                    <span className="is-pending">{item.pending}</span>
+                    <span className="is-danger">{item.danger}</span>
+                  </button>
+                ))}
             </div>
-          ) : (
-            <div className="overview-capacity-empty">{t("overview.capacityNoWorkers")}</div>
-          )}
-          <CapacityExclusions excluded={data.capacity.excluded} t={t} />
-        </OverviewCard>
+          </OverviewCard>
+        </div>
+        <div className="overview-column">
+          <OverviewCard title={t("overview.clusterProfile")}>
+            <div className="overview-profile">
+              <ProfileFact label={t("overview.kubernetes")} values={data.clusterProfile.kubernetesVersions} />
+              <ProfileFact label={t("overview.operatingSystems")} values={data.clusterProfile.operatingSystems} />
+              <ProfileFact label={t("overview.architectures")} values={data.clusterProfile.architectures} />
+              <ProfileFact label={t("overview.containerRuntimes")} values={data.clusterProfile.containerRuntimes} />
+              <ProfileFact label={t("overview.schedulingDisabled")} values={[String(data.clusterProfile.schedulingDisabled)]} />
+            </div>
+          </OverviewCard>
 
-        <OverviewCard title={t("overview.clusterProfile")}>
-          <div className="overview-profile">
-            <ProfileFact label={t("overview.kubernetes")} values={data.clusterProfile.kubernetesVersions} />
-            <ProfileFact label={t("overview.operatingSystems")} values={data.clusterProfile.operatingSystems} />
-            <ProfileFact label={t("overview.architectures")} values={data.clusterProfile.architectures} />
-            <ProfileFact label={t("overview.containerRuntimes")} values={data.clusterProfile.containerRuntimes} />
-            <ProfileFact label={t("overview.schedulingDisabled")} values={[String(data.clusterProfile.schedulingDisabled)]} />
-          </div>
-        </OverviewCard>
-
-        <OverviewCard title={t("overview.workloadHealth")} wide>
-          <div className="overview-workloads">
-            {data.workloads
-              .filter((item) => item.total > 0)
-              .map((item) => (
-                <button key={item.resource} onClick={() => onNavigate(item.resource)}>
-                  <strong>{item.resource}</strong>
-                  <span className="is-success">{item.healthy}</span>
-                  <span className="is-pending">{item.pending}</span>
-                  <span className="is-danger">{item.danger}</span>
-                </button>
-              ))}
-          </div>
-        </OverviewCard>
-
-        <OverviewCard title={t("overview.continue")}>
-          <div className="overview-list compact">
-            {recentTabs
-              .slice(-4)
-              .reverse()
-              .map((tab) => (
-                <button key={tab.id} className="overview-list-row" onClick={() => onOpenTab(tab)}>
-                  <strong>{tab.row.name}</strong>
-                  <span>
-                    {tab.resource} · {tab.namespace}
-                  </span>
-                  <ArrowRight size={14} />
-                </button>
-              ))}
-            {!recentTabs.length ? <QuickAccess onNavigate={onNavigate} /> : null}
-          </div>
-          {terminalCount ? (
-            <p className="overview-card-note">
-              {terminalCount} {t("overview.terminals")}
-            </p>
+          {attention.length ? (
+            <OverviewCard title={t("overview.capacityAttention")}>
+              <ul className="overview-capacity-attention">
+                {attention.slice(0, 4).map(({ group, metric, percent }) => (
+                  <li key={`${group.id}:${metric}`}>
+                    {capacityGroupName(group.name, t)} · {metric === "cpu" ? "CPU" : metric === "memory" ? "RAM" : t("overview.capacityDisk")} {Math.round(percent)}%
+                  </li>
+                ))}
+              </ul>
+            </OverviewCard>
           ) : null}
-        </OverviewCard>
+          <OverviewCard title={t("overview.continue")}>
+            <div className="overview-list compact">
+              {recentTabs
+                .slice(-4)
+                .reverse()
+                .map((tab) => (
+                  <button key={tab.id} className="overview-list-row" onClick={() => onOpenTab(tab)}>
+                    <strong>{tab.row.name}</strong>
+                    <span>
+                      {tab.resource} · {tab.namespace}
+                    </span>
+                    <ArrowRight size={14} />
+                  </button>
+                ))}
+              {!recentTabs.length ? <QuickAccess onNavigate={onNavigate} /> : null}
+            </div>
+            {terminalCount ? (
+              <p className="overview-card-note">
+                {terminalCount} {t("overview.terminals")}
+              </p>
+            ) : null}
+          </OverviewCard>
+        </div>
       </div>
     </section>
   );

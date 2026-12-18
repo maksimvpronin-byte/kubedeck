@@ -177,6 +177,19 @@ test("cluster kubeconfig is readable and writable through the gateway", async (t
   assert.deepEqual(harness.released, [harness.cluster.id]);
 });
 
+test("confirmed kubeconfig updates may save the display name and label together", async (t) => {
+  const harness = createHarness(t);
+  const baseUrl = await listen(harness.server);
+  const content = VALID_KUBECONFIG.replace("6443", "6444");
+  const rejected = await put(baseUrl, harness.cluster.id, { content, confirmation: { typedName: "new name" }, identity: { displayName: "new name", railLabel: "lo" } });
+  assert.equal(rejected.status, 422);
+  const response = await put(baseUrl, harness.cluster.id, { content, confirmation: { typedName: "demo cluster" }, identity: { displayName: "new name", railLabel: "lo" } });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.cluster.displayName, "new name");
+  assert.equal(response.body.cluster.railLabel, "LO");
+  assert.equal(fs.readFileSync(harness.cluster.kubeconfigPath, "utf8"), content);
+});
+
 test("kubeconfig writes are rejected without confirmation, when invalid and when too large", async (t) => {
   const harness = createHarness(t);
   const baseUrl = await listen(harness.server);

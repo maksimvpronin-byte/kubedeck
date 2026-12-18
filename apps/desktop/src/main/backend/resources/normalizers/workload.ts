@@ -18,6 +18,7 @@ const WORKLOAD_CONDITION_PRIORITY: Record<string, number> = {
   Unavailable: 3,
   Available: 4,
   Progressing: 5,
+  "Rollout complete": 5,
 };
 
 interface ReplicaCounts {
@@ -59,6 +60,13 @@ function replicaCounts(item: JsonObject): ReplicaCounts {
 export function workloadConditionItems(item: JsonObject): WorkloadConditionItem[] {
   const metadata = record(item.metadata);
   const status = record(item.status);
+  const spec = record(item.spec);
+  const { desired, ready, current, updated, available } = replicaCounts(item);
+  const generation = numberValue(metadata.generation);
+  const observedGeneration = numberValue(status.observedGeneration);
+  const upToDate = !generation || observedGeneration >= generation;
+  const replicasReady = ready >= desired && available >= desired;
+  const rolloutComplete = upToDate && replicasReady && updated === desired && current === desired;
   const result: WorkloadConditionItem[] = [];
   if (metadata.deletionTimestamp) {
     result.push({ type: "Terminating", label: "Terminating", status: "True", reason: "", message: "", tone: "warning", lastUpdateTime: "", lastTransitionTime: "" });
@@ -69,11 +77,17 @@ export function workloadConditionItems(item: JsonObject): WorkloadConditionItem[
     const reason = text(condition.reason);
     let label = type;
     let tone: WorkloadConditionItem["tone"] = "neutral";
-    if (conditionStatus === "True") {
-      tone = type === "Available" ? "success" : type === "Progressing" ? "info" : type === "ReplicaFailure" ? "danger" : "neutral";
-    } else if (type === "Progressing" && reason === "ProgressDeadlineExceeded") {
+    if (type === "Progressing" && conditionStatus === "False" && reason === "ProgressDeadlineExceeded") {
       label = reason;
       tone = "danger";
+    } else if (conditionStatus === "True") {
+      if (type === "Progressing" && reason === "NewReplicaSetAvailable" && rolloutComplete) {
+        // Kubernetes retains Progressing=True after a Deployment finishes.
+        label = "Rollout complete";
+        tone = "success";
+      } else {
+        tone = type === "Available" ? "success" : type === "Progressing" ? "info" : type === "ReplicaFailure" ? "danger" : "neutral";
+      }
     } else if (type === "Available" && conditionStatus === "False") {
       label = "Unavailable";
       tone = "danger";
@@ -92,10 +106,27 @@ export function workloadConditionItems(item: JsonObject): WorkloadConditionItem[
     });
   }
   if (!result.length) {
-    const { desired, ready, available } = replicaCounts(item);
-    const daemonSet = text(item.kind) === "DaemonSet" || "desiredNumberScheduled" in status;
-    // A DaemonSet with nothing to run has no nodes to match, not a scale of zero.
-    const label = desired === 0 && !daemonSet ? "Scaled to zero" : desired > 0 && ready >= desired && available >= desired ? "Available" : Object.keys(status).length ? "Progressing" : "Unknown";
+    const kind = text(item.kind);
+    const daemonSet = kind === "DaemonSet" || "desiredNumberScheduled" in status;
+    const strategy = record(daemonSet ? spec.updateStrategy : (spec.updateStrategy ?? spec.strategy));
+    const revisionPending =
+      (kind === "StatefulSet" || daemonSet) &&
+      text(strategy.type) !== "OnDelete" &&
+      updated < Math.max(0, desired - numberValue(record(strategy.rollingUpdate).partition)) &&
+      (daemonSet ? "updatedNumberScheduled" in status : Boolean(status.updateRevision));
+    const observedOrUnspecified = !("observedGeneration" in status) || upToDate;
+    const steady = observedOrUnspecified && replicasReady && !revisionPending;
+    // No DaemonSet targets is distinct from a workload intentionally scaled to zero.
+    const label =
+      daemonSet && desired === 0 && "desiredNumberScheduled" in status && observedOrUnspecified
+        ? "No matching nodes"
+        : desired === 0 && !daemonSet && observedOrUnspecified && current === 0 && spec.replicas === 0
+          ? "Scaled to zero"
+          : desired > 0 && steady
+            ? "Available"
+            : Object.keys(status).length
+              ? "Progressing"
+              : "Unknown";
     result.push({
       type: label,
       label,
@@ -119,6 +150,9 @@ export function deploymentSummary(item: JsonObject): ResourceRow {
   const podSpec = record(template.spec);
   const workloadConditions = workloadConditionItems(item);
   const { desired, ready, current, updated, available, unavailable } = replicaCounts(item);
+  const headline = workloadConditions.some((condition) => condition.label === "Available" && condition.tone === "success")
+    ? workloadConditions.filter((condition) => condition.label !== "Rollout complete")
+    : workloadConditions;
   return {
     ...meta(item),
     ready: `${ready}/${desired}`,
@@ -134,12 +168,16 @@ export function deploymentSummary(item: JsonObject): ResourceRow {
       .join(", "),
     workloadConditions,
     workloadConditionsText: workloadConditions.map((condition) => `${condition.label} ${condition.reason} ${condition.message}`.trim()).join("; "),
-    status: workloadConditions.map((condition) => condition.label).join(", "),
+    status: headline.map((condition) => condition.label).join(", "),
     conditions: workloadConditions
       .filter((condition) => condition.tone === "danger" || condition.tone === "warning")
       .map((condition) => `${condition.label}: ${condition.reason} ${condition.message}`.trim())
       .join("; "),
   };
+}
+
+export function statefulSetSummary(item: JsonObject): ResourceRow {
+  return deploymentSummary({ ...item, kind: "StatefulSet" });
 }
 
 // List items from the API server carry no `kind`, so the resource they were

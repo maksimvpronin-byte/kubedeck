@@ -1,4 +1,4 @@
-import { lazy } from "react";
+import { lazy, useEffect, useMemo, useState } from "react";
 import type { ApiClient } from "../api";
 import type { ResourceWorkspaceTab } from "../utils/workspaceTabs";
 import type { BottomTerminalTarget } from "./BottomTerminalPanel";
@@ -6,6 +6,7 @@ import { isPlaceholderSection, sectionTitle } from "../navigation";
 import type { ApiKeyUpdate, AppConfig, Cluster, ErrorInfo, ResourceDefinition, ResourceRow, Section, Settings } from "../types";
 import { canDeleteResource } from "../utils/kubeResources";
 import { AppResourceTable } from "./AppResourceTable";
+import { EventLogControls, filterEventRows, isWarningEvent } from "./EventLogControls";
 import { DisconnectedClusterPanel } from "./DisconnectedClusterPanel";
 import { LazySurface } from "./LazySurface";
 import { PlaceholderSection } from "./PlaceholderSection";
@@ -58,7 +59,7 @@ interface Props {
   onImportKubeconfig: () => void;
   onOpenCluster: (cluster: Cluster) => void;
   onKubeconfigSaved: (cluster: Cluster) => void;
-  onRenameCluster: (cluster: Cluster) => void;
+  onSaveClusterIdentity: (cluster: Cluster, name: string, label: string) => Promise<boolean>;
   onRemoveCluster: (cluster: Cluster) => void;
   onReorderClusters: (clusters: Cluster[]) => Promise<void> | void;
   onOpenResourceLocator: (row: ResourceRow) => Promise<void>;
@@ -78,6 +79,13 @@ interface Props {
 // is configured but not connected.
 export function AppSectionRouter(props: Props) {
   const { section, activeCluster, selectedNamespaces, t } = props;
+  const [warningScope, setWarningScope] = useState<string | null>(null);
+  const eventScope = `${activeCluster?.id ?? ""}:${selectedNamespaces.join(",")}`;
+  const warningOnly = section === "events" && warningScope === eventScope;
+  useEffect(() => {
+    if (section !== "events") setWarningScope(null);
+  }, [section]);
+  const visibleRows = useMemo(() => filterEventRows(props.rows, warningOnly), [props.rows, warningOnly]);
 
   if (section === "overview") {
     return (
@@ -108,7 +116,7 @@ export function AppSectionRouter(props: Props) {
   if (section === "help") {
     return (
       <LazySurface resetKey="help">
-        <HelpPanel t={t} />
+        <HelpPanel t={t} onOpenAbout={() => props.onSelectSection("about")} />
       </LazySurface>
     );
   }
@@ -139,7 +147,8 @@ export function AppSectionRouter(props: Props) {
           importKubeconfig={props.onImportKubeconfig}
           openCluster={props.onOpenCluster}
           onKubeconfigSaved={props.onKubeconfigSaved}
-          renameCluster={props.onRenameCluster}
+          saveClusterIdentity={props.onSaveClusterIdentity}
+          connectedClusterIds={props.config.connectedClusterIds}
           removeCluster={props.onRemoveCluster}
           reorderClusters={props.onReorderClusters}
           reorderingClusters={props.reorderingClusters}
@@ -158,6 +167,7 @@ export function AppSectionRouter(props: Props) {
           settings={props.settings}
           copyLabel={t("error.copy")}
           t={t}
+          onOpenEvents={() => props.onSelectSection("events")}
           onOpenResource={(row) => {
             void props.onOpenResourceLocator(row);
           }}
@@ -201,10 +211,21 @@ export function AppSectionRouter(props: Props) {
           if (activeCluster) props.onOpenCluster(activeCluster);
         }}
       />
+      {activeCluster && props.activeClusterConnected && section === "events" ? (
+        <EventLogControls
+          total={props.rows.length}
+          warnings={props.rows.reduce((count, row) => count + (isWarningEvent(row) ? 1 : 0), 0)}
+          warningOnly={warningOnly}
+          onWarningOnly={(enabled) => setWarningScope(enabled ? eventScope : null)}
+          onOpenProblems={() => props.onSelectSection("problems")}
+          t={t}
+        />
+      ) : null}
       {activeCluster && props.activeClusterConnected ? (
         <AppResourceTable
+          key={section === "events" ? "events" : "resources"}
           title={sectionTitle(section, props.resourceTab, t)}
-          rows={props.rows}
+          rows={visibleRows}
           columns={props.columns}
           loading={props.loading}
           loadError={props.resourceLoadError}

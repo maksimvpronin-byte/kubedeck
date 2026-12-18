@@ -14,7 +14,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { loadComponent, mount, React, window } = require("./helpers/dom.cjs");
 
-const { ClusterRail } = loadComponent("components/ClusterRail.tsx");
+const { ClusterRail, clusterRailLabels } = loadComponent("components/ClusterRail.tsx");
 
 const CLUSTERS = [
   { id: "c-prod", displayName: "k8s-production" },
@@ -68,11 +68,10 @@ test("every cluster is one button, and only the active one is marked current", (
   assert.equal(current.length, 1, "exactly one cluster may be the current one");
   assert.ok(current[0] === r.itemFor("c-prod"));
 
-  // The names share a prefix, so the rail labels what differs rather than
-  // stamping "K8" on all three.
+  // Use the first four letters or numbers; a custom label overrides this.
   assert.deepEqual(
     r.items().map((item) => item.querySelector("span[aria-hidden]").textContent),
-    ["PROD", "STAG", "OFFI"],
+    ["K8SP", "K8SS", "K8SO"],
   );
 });
 
@@ -258,4 +257,13 @@ test("a menu opened low on the rail is moved back inside the window", (t) => {
   r.rightClick(item);
   const top = Number.parseFloat(r.menu().style.top);
   assert.ok(top + 200 <= window.innerHeight, `the menu ends inside the window (top ${top}, window ${window.innerHeight})`);
+});
+
+test("the rail uses a customized label and otherwise keeps the start of the name", () => {
+  const labels = clusterRailLabels([
+    { id: "colima", displayName: "Colima Local" },
+    { id: "config", displayName: "Config", railLabel: "t-3" },
+  ]);
+  assert.equal(labels.get("colima"), "COLI");
+  assert.equal(labels.get("config"), "T3");
 });

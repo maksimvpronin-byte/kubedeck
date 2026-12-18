@@ -45,7 +45,8 @@ export function SettingsPanel({
   importKubeconfig,
   openCluster,
   onKubeconfigSaved,
-  renameCluster,
+  saveClusterIdentity,
+  connectedClusterIds,
   removeCluster,
   reorderClusters,
   reorderingClusters,
@@ -66,7 +67,8 @@ export function SettingsPanel({
   openCluster: (cluster: Cluster) => void;
   // The editor's save; what follows it is the cluster controller's to decide.
   onKubeconfigSaved: (cluster: Cluster) => void;
-  renameCluster: (cluster: Cluster) => void;
+  saveClusterIdentity: (cluster: Cluster, name: string, label: string) => Promise<boolean>;
+  connectedClusterIds?: string[];
   removeCluster: (cluster: Cluster) => void;
   reorderClusters: (clusters: Cluster[]) => void | Promise<void>;
   reorderingClusters: boolean;
@@ -92,6 +94,7 @@ export function SettingsPanel({
     saveUiState({ ...loadUiState(), settingsSection: next });
   };
   const [kubeconfigCluster, setKubeconfigCluster] = useState<Cluster | null>(null);
+  const [clusterEditorDirty, setClusterEditorDirty] = useState(false);
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [clearApiKey, setClearApiKey] = useState(false);
   const [secretStorageAvailable, setSecretStorageAvailable] = useState<boolean | null>(null);
@@ -164,8 +167,8 @@ export function SettingsPanel({
   // The application asks before leaving a section; it has to know there is
   // something to lose, and that there is nothing once this panel is gone.
   useEffect(() => {
-    onDirtyChange?.(dirty);
-  }, [dirty, onDirtyChange]);
+    onDirtyChange?.(dirty || clusterEditorDirty);
+  }, [dirty, clusterEditorDirty, onDirtyChange]);
   useEffect(
     () => () => {
       onDirtyChange?.(false);
@@ -323,7 +326,7 @@ export function SettingsPanel({
         <nav className="settings-nav" aria-label={t("nav.settings")}>
           {SETTINGS_SECTIONS.map((item) => {
             const Icon = item.icon;
-            const changed = changedSections.has(item.id);
+            const changed = changedSections.has(item.id) || (item.id === "clusters" && clusterEditorDirty);
             return (
               <button key={item.id} type="button" className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined} onClick={() => chooseSection(item.id)}>
                 <Icon size={16} aria-hidden="true" />
@@ -415,21 +418,21 @@ export function SettingsPanel({
               </div>
             </>
           ) : null}
-          {section === "clusters" ? (
-            <ClusterPanel
-              clusters={clusters}
-              activeCluster={activeCluster}
-              openingClusterId={openingClusterId}
-              importKubeconfig={importKubeconfig}
-              openCluster={openCluster}
-              renameCluster={renameCluster}
-              removeCluster={removeCluster}
-              editKubeconfig={setKubeconfigCluster}
-              reorderClusters={reorderClusters}
-              reorderingClusters={reorderingClusters}
-              t={t}
-            />
-          ) : null}
+          <ClusterPanel
+            hidden={section !== "clusters"}
+            clusters={clusters}
+            activeCluster={activeCluster}
+            openingClusterId={openingClusterId}
+            importKubeconfig={importKubeconfig}
+            openCluster={openCluster}
+            editingClusterId={kubeconfigCluster?.id}
+            connectedClusterIds={connectedClusterIds}
+            removeCluster={removeCluster}
+            editKubeconfig={setKubeconfigCluster}
+            reorderClusters={reorderClusters}
+            reorderingClusters={reorderingClusters}
+            t={t}
+          />
           {section === "ssh" ? (
             <>
               <div className="settings-card settings-ssh-card">
@@ -500,7 +503,19 @@ export function SettingsPanel({
           {section === "activity" ? <AuditPanel api={api} t={t} onError={onError} /> : null}
         </div>
       </div>
-      <KubeconfigEditorModal api={api} cluster={kubeconfigCluster} t={t} onClose={() => setKubeconfigCluster(null)} onSaved={onKubeconfigSaved} />
+      {kubeconfigCluster ? (
+        <KubeconfigEditorModal
+          key={kubeconfigCluster.id}
+          api={api}
+          cluster={kubeconfigCluster}
+          t={t}
+          editIdentity
+          onClose={() => setKubeconfigCluster(null)}
+          onSaved={onKubeconfigSaved}
+          onSaveIdentity={saveClusterIdentity}
+          onDirtyChange={setClusterEditorDirty}
+        />
+      ) : null}
     </section>
   );
 }

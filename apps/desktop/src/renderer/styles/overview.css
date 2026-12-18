@@ -111,7 +111,8 @@
 }
 .overview-grid {
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(280px, 2fr);
+  grid-template-columns: minmax(0, 3fr) minmax(261px, 1.25fr);
+  align-items: start;
   gap: 12px;
   margin-top: 12px;
 }
@@ -194,11 +195,6 @@
 .overview-capacity-toolbar .themed-select-menu {
   z-index: 40;
   max-width: min(320px, calc(100vw - 48px));
-}
-.overview-capacity-groups {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr));
-  gap: 8px;
 }
 .overview-capacity-group {
   min-width: 0;
@@ -465,4 +461,152 @@
     width: 100%;
     min-width: 0;
   }
+}
+
+.overview-column {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 12px;
+}
+
+.overview-capacity-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.overview-capacity-totals > div {
+  display: grid;
+  gap: 3px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.overview-capacity-totals span,
+.overview-capacity-footer {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.overview-capacity-tools,
+.overview-capacity-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-block: 8px;
+}
+
+.overview-capacity-tools input {
+  flex: 1 1 140px;
+}
+
+.overview-capacity-tools label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.overview-capacity-footer {
+  justify-content: space-between;
+}
+
+.overview-capacity-table-wrap {
+  max-height: 370px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.overview-capacity-table {
+  width: 100%;
+  min-width: 450px;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+}
+
+.overview-capacity-table :is(th, td) {
+  padding: 5px 7px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+
+.overview-capacity-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  color: var(--muted);
+  background: var(--table-head);
+}
+
+.overview-capacity-table tbody tr.is-selected {
+  background: var(--surface-selected);
+}
+
+.overview-capacity-table tbody button {
+  max-width: 175px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 4px 0;
+  border: 0;
+  color: var(--primary-text);
+  background: transparent;
+  text-align: left;
+}
+
+.overview-capacity-meter {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.overview-capacity-meter progress {
+  appearance: none;
+  width: 100%;
+  min-width: 30px;
+  max-width: 86px;
+  height: 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 10px;
+  --capacity-meter-color: var(--metric-cpu);
+}
+
+.overview-capacity-meter.is-memory progress {
+  --capacity-meter-color: var(--metric-memory);
+}
+
+.overview-capacity-meter.is-storage progress {
+  --capacity-meter-color: var(--metric-storage);
+}
+
+.overview-capacity-table .is-pressure {
+  color: var(--warning-text);
+}
+
+.overview-capacity-meter.is-pressure progress {
+  --capacity-meter-color: var(--warning-text);
+}
+
+.overview-capacity-meter progress::-webkit-progress-bar {
+  background: var(--surface-active);
+}
+
+.overview-capacity-meter progress::-webkit-progress-value {
+  background: var(--capacity-meter-color);
+  border-radius: 10px;
+}
+
+.overview-capacity-attention {
+  margin: 0;
+  padding-inline-start: 18px;
+  color: var(--warning-text);
+  font-size: 12px;
+  line-height: 1.6;
 }

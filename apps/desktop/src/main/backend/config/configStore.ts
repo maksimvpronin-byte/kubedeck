@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isMap, isSeq, parseDocument } from "yaml";
+import { normalizeClusterLabel } from "../../../shared/clusterLabel";
 import { normalizeLogLimits } from "../../../shared/logLimits";
 import { isRecord } from "../validation";
 import { kubeconfigClusterName, MAX_KUBECONFIG_BYTES } from "./kubeconfigName";
@@ -9,7 +10,7 @@ import { type AppPaths, ensureAppPaths } from "./paths";
 import type { AppConfig, Cluster, Language, LlmSettings, Settings, SshAuthMethod, SshSettings, Theme } from "./types";
 
 const LANGUAGES = new Set<Language>(["system", "ru", "en"]);
-const THEMES = new Set<Theme>(["system", "light", "midnight", "nord", "forest", "plum", "mocha", "graphite"]);
+const THEMES = new Set<Theme>(["system", "light", "midnight", "nord", "forest", "plum", "mocha", "graphite", "deepblue"]);
 const SSH_AUTH_METHODS = new Set<SshAuthMethod>(["agent", "password", "privateKey"]);
 
 function utcNow(): string {
@@ -220,9 +221,11 @@ function normalizeCluster(value: unknown): Cluster {
     throw new Error("cluster id, displayName and kubeconfigPath are required");
   }
 
+  const railLabel = normalizeClusterLabel(asString(value.railLabel));
   return {
     id,
     displayName,
+    ...(railLabel ? { railLabel } : {}),
     kubeconfigPath,
     lastOpened: asBoolean(value.lastOpened, false),
     createdAt: asString(value.createdAt, utcNow()),
@@ -563,10 +566,15 @@ export class ConfigStore {
     }
   }
 
-  renameCluster(clusterId: string, displayName: string): Cluster {
+  renameCluster(clusterId: string, displayName: string, railLabel?: string): Cluster {
     const config = this.load();
     const cluster = this.getCluster(clusterId, config);
     cluster.displayName = displayName.trim() || cluster.displayName;
+    if (railLabel !== undefined) {
+      const label = normalizeClusterLabel(railLabel);
+      if (label) cluster.railLabel = label;
+      else delete cluster.railLabel;
+    }
     cluster.updatedAt = utcNow();
     this.save(config);
     return cluster;
@@ -621,7 +629,7 @@ export class ConfigStore {
     return { path: cluster.kubeconfigPath, editable, content: fs.readFileSync(cluster.kubeconfigPath, "utf8"), sizeBytes: stat.size };
   }
 
-  writeKubeconfig(clusterId: string, content: string): { cluster: Cluster; path: string; sizeBytes: number; backupPath: string } {
+  writeKubeconfig(clusterId: string, content: string, identity?: { displayName: string; railLabel: string }): { cluster: Cluster; path: string; sizeBytes: number; backupPath: string } {
     const { cluster, editable } = this.editableKubeconfig(clusterId);
     if (!editable) {
       throw new KubeconfigEditError("KUBECONFIG_NOT_EDITABLE", "Only kubeconfig copies managed by KubeDeck can be edited");
@@ -654,6 +662,12 @@ export class ConfigStore {
 
     const config = this.load();
     const stored = this.getCluster(clusterId, config);
+    if (identity) {
+      stored.displayName = identity.displayName.trim() || stored.displayName;
+      const label = normalizeClusterLabel(identity.railLabel);
+      if (label) stored.railLabel = label;
+      else delete stored.railLabel;
+    }
     stored.updatedAt = utcNow();
     this.save(config);
 

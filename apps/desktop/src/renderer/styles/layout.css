@@ -1193,3 +1193,72 @@ tr.selected td:first-child {
   color: var(--muted);
   font-size: 12px;
 }
+
+:root[data-theme="deepblue"] .topbar {
+  grid-template-columns: minmax(125px, 190px) minmax(120px, 460px) minmax(0, 1fr);
+  gap: 12px;
+}
+
+:root[data-theme="deepblue"] .status-line {
+  justify-self: end;
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 10px;
+  white-space: normal;
+}
+
+.nav-favorites {
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.nav-favorites-heading,
+.nav-favorite-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 30px;
+  align-items: center;
+  gap: 2px;
+}
+
+.nav-favorites-heading > span,
+.nav-favorites > p {
+  padding-inline: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.nav-favorites-heading > span {
+  font-weight: 700;
+}
+
+.nav-favorites > p {
+  margin-block: 3px 6px;
+  line-height: 1.4;
+}
+
+.nav-favorite-row button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar .nav-favorite-toggle {
+  min-height: 30px;
+  padding: 0;
+  justify-content: center;
+}
+
+.nav-favorite-toggle[aria-pressed="true"] {
+  color: var(--primary-text);
+}
+
+/* Hidden tabs no longer occupy a grid item; give Content the full second row. */
+:root[data-theme="deepblue"] .workspace:has(> .tabs.tabs-sidebar-duplicate) {
+  grid-template-rows: 56px minmax(0, 1fr);
+}
+
+:root[data-theme="deepblue"] .tabs.tabs-sidebar-duplicate {
+  display: none;
+}

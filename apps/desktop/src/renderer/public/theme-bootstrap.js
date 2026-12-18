@@ -1,5 +1,5 @@
 (() => {
-  const themes = new Set(["system", "light", "midnight", "nord", "forest", "plum", "mocha", "graphite"]);
+  const themes = new Set(["system", "light", "midnight", "nord", "forest", "plum", "mocha", "graphite", "deepblue"]);
   let preference = "system";
   try {
     const stored = localStorage.getItem("kubedeck.theme");

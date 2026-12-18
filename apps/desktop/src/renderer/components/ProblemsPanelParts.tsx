@@ -4,12 +4,6 @@ import type { ProblemsSummary, ResourceRow } from "../types";
 import { categoryLabel, type GuidanceItem, normalizeSeverity, problemCategory, problemTargetLabel, readString, rowKey, type SeverityFilter } from "./problemsModel";
 
 export function ProblemsSummaryBar({ summary, loading, visibleCount, t }: { summary: ProblemsSummary | null; loading: boolean; visibleCount: number; t: (key: string) => string }) {
-  const categorySummary = summary?.categories
-    ? Object.entries(summary.categories)
-        .slice(0, 5)
-        .map(([name, count]) => `${categoryLabel(name, t)}: ${count}`)
-        .join(" · ")
-    : "";
   const cards = [
     { label: t("problems.total"), value: summary?.total ?? 0, className: "" },
     { label: t("problems.visible"), value: visibleCount, className: "" },
@@ -25,24 +19,6 @@ export function ProblemsSummaryBar({ summary, loading, visibleCount, t }: { summ
           <strong>{loading && !summary ? "..." : card.value}</strong>
         </article>
       ))}
-      {summary ? (
-        <>
-          <article className="problem-summary-card wide">
-            <span>{t("problems.sources")}</span>
-            <strong>
-              {Object.entries(summary.sources)
-                .map(([name, count]) => `${name}: ${count}`)
-                .join(" · ")}
-            </strong>
-          </article>
-          {categorySummary ? (
-            <article className="problem-summary-card wide">
-              <span>{t("problems.categories")}</span>
-              <strong>{categorySummary}</strong>
-            </article>
-          ) : null}
-        </>
-      ) : null}
     </section>
   );
 }
@@ -81,7 +57,7 @@ export function ProblemsControls({
     <section className="problems-controls">
       <div className="segmented-control" aria-label={t("problems.filterSeverity")}>
         {severityOptions.map((option) => (
-          <button type="button" key={option} className={severityFilter === option ? "active" : ""} onClick={() => onSeverityChange(option)}>
+          <button type="button" key={option} className={severityFilter === option ? "active" : ""} aria-pressed={severityFilter === option} onClick={() => onSeverityChange(option)}>
             {t(`problems.severity.${option}`)}
           </button>
         ))}

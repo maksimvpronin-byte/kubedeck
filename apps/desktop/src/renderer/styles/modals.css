@@ -1020,3 +1020,83 @@
   padding: 0 12px;
   font-weight: 600;
 }
+
+.kubeconfig-modal-unified {
+  width: min(990px, calc(100vw - 28px));
+  height: min(800px, calc(100vh - 28px));
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.kubeconfig-modal-unified .kubeconfig-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: auto;
+}
+
+.kubeconfig-modal-unified .kubeconfig-body h3 {
+  margin: 4px 0 0;
+  font-size: 14px;
+}
+
+.kubeconfig-modal-unified .kubeconfig-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kubeconfig-modal-unified .yaml-ide-editor {
+  flex: 1 0 110px;
+  height: auto;
+  min-height: 110px;
+  min-width: 0;
+}
+
+.kubeconfig-modal-unified footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+
+.kubeconfig-modal-unified .kubeconfig-actions {
+  justify-self: end;
+  flex-wrap: wrap;
+}
+
+.kubeconfig-modal-unified .kubeconfig-confirm {
+  display: grid;
+  min-width: 0;
+}
+
+.kubeconfig-modal-unified .kubeconfig-confirm input,
+.kubeconfig-modal-unified .kubeconfig-identity input {
+  min-width: 0;
+  width: 100%;
+}
+
+.kubeconfig-identity {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  align-items: start;
+  gap: 12px;
+  padding: 3px 2px 7px;
+}
+
+.kubeconfig-identity .confirm-field {
+  align-content: start;
+  justify-items: stretch;
+  min-width: 0;
+}
+
+.kubeconfig-identity .cluster-manager-label-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .kubeconfig-modal-unified footer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

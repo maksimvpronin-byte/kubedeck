@@ -189,3 +189,15 @@ test("the open Pod follows updates by UID and closes on same-name replacement", 
     view.unmount();
   }
 });
+
+test("bare Pods use core verbs, not the PodMetrics entry listed before them", () => {
+  const { findResourceDefinition, canDeleteResource } = loadComponent("utils/kubeResources.ts");
+  const metrics = { ...PODS, apiGroup: "metrics.k8s.io/v1beta1", kind: "PodMetrics", verbs: "get,list" };
+  const core = { ...PODS, apiGroup: "v1", verbs: "create,delete,get,list,patch,update,watch" };
+  assert.equal(findResourceDefinition([metrics, core], "pods"), core);
+  assert.equal(findResourceDefinition([metrics, core], "pods.metrics.k8s.io"), metrics);
+  assert.equal(canDeleteResource(findResourceDefinition([metrics, core], "pods")), true);
+  assert.equal(canDeleteResource(findResourceDefinition([metrics, core], "pods.metrics.k8s.io")), false);
+  assert.equal(canDeleteResource({ ...metrics, verbs: "deletecollection,get,list" }), false);
+  assert.equal(canDeleteResource({ ...core, verbs: "[delete get list] all" }), true);
+});

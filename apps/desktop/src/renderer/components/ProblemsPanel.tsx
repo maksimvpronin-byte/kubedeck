@@ -17,6 +17,7 @@ export function ProblemsPanel({
   copyLabel,
   t,
   onOpenResource,
+  onOpenEvents,
 }: {
   api: ApiClient | null;
   cluster: Cluster | null;
@@ -24,6 +25,7 @@ export function ProblemsPanel({
   copyLabel: string;
   t: (key: string) => string;
   onOpenResource: (row: ResourceRow) => void;
+  onOpenEvents?: () => void;
 }) {
   const [problems, setProblems] = useState<ResourceRow[]>([]);
   const [summary, setSummary] = useState<ProblemsSummary | null>(null);
@@ -118,17 +120,19 @@ export function ProblemsPanel({
   }, [api, cluster?.id, settings?.refreshIntervalSeconds]);
 
   const enhancedProblems = useMemo<ResourceRow[]>(() => {
-    return problems.map((problem) => {
-      const category = problemCategory(problem);
-      const advice = problemAdvice(problem, t);
-      return {
-        ...problem,
-        category,
-        categoryLabel: categoryLabel(category, t),
-        diagnosis: advice.summary,
-        nextCheck: advice.nextCheck,
-      } as ResourceRow;
-    });
+    return problems
+      .filter((problem) => readString(problem, "resource") !== "events" && readString(problem, "kind").toLowerCase() !== "event" && readString(problem, "reason") !== "Restart threshold")
+      .map((problem) => {
+        const category = problemCategory(problem);
+        const advice = problemAdvice(problem, t);
+        return {
+          ...problem,
+          category,
+          categoryLabel: categoryLabel(category, t),
+          diagnosis: advice.summary,
+          nextCheck: advice.nextCheck,
+        } as ResourceRow;
+      });
   }, [problems, t]);
 
   const namespaces = useMemo(() => uniqueSorted(enhancedProblems.map((item) => readString(item, "namespace")).filter(Boolean)), [enhancedProblems]);
@@ -164,6 +168,15 @@ export function ProblemsPanel({
     });
   }, [enhancedProblems, severityFilter, namespaceFilter, kindFilter, categoryFilter]);
 
+  const currentSummary = useMemo(() => {
+    if (!summary) return null;
+    return {
+      ...summary,
+      total: enhancedProblems.length,
+      critical: enhancedProblems.filter((item) => readString(item, "severity").toLowerCase() === "critical").length,
+      warning: enhancedProblems.filter((item) => readString(item, "severity").toLowerCase() === "warning").length,
+    };
+  }, [summary, enhancedProblems]);
   const guidance = useMemo(() => summarizeGuidance(filteredProblems, t), [filteredProblems, t]);
   const priorityProblems = useMemo(() => filteredProblems.slice(0, 5), [filteredProblems]);
 
@@ -179,7 +192,15 @@ export function ProblemsPanel({
   return (
     <>
       <ErrorPanel error={localError} copyLabel={copyLabel} t={t} />
-      <ProblemsSummaryBar summary={summary} loading={loading} visibleCount={filteredProblems.length} t={t} />
+      <section className="diagnostic-bar" aria-label={t("nav.problems")}>
+        <p>{t("diagnostics.problems.hint")}</p>
+        {onOpenEvents ? (
+          <button type="button" className="secondary-btn" onClick={onOpenEvents}>
+            {t("nav.events")} →
+          </button>
+        ) : null}
+      </section>
+      <ProblemsSummaryBar summary={currentSummary} loading={loading} visibleCount={filteredProblems.length} t={t} />
       <ProblemsControls
         severityFilter={severityFilter}
         namespaceFilter={namespaceFilter}
@@ -200,8 +221,14 @@ export function ProblemsPanel({
         }}
         t={t}
       />
-      {priorityProblems.length ? <PriorityProblems items={priorityProblems} copiedProblemId={copiedProblemId} onOpen={openProblem} onCopy={copyProblem} t={t} /> : null}
-      {guidance.length ? <ProblemsGuidance items={guidance} t={t} /> : <ProblemsEmptyState loading={loading} total={problems.length} t={t} />}
+      {filteredProblems.length ? (
+        <details className="diagnostic-details">
+          <summary>{t("diagnostics.problems.details")}</summary>
+          <PriorityProblems items={priorityProblems} copiedProblemId={copiedProblemId} onOpen={openProblem} onCopy={copyProblem} t={t} />
+          <ProblemsGuidance items={guidance} t={t} />
+        </details>
+      ) : null}
+      {!localError && !partialErrors.length && summary ? <ProblemsEmptyState loading={loading} total={enhancedProblems.length} t={t} /> : null}
       {partialErrors.length ? (
         <section className="problem-partial-warning">
           <strong>{t("problems.partial")}</strong>
@@ -236,8 +263,7 @@ export function ProblemsPanel({
         refreshLabel={t("resources.refresh")}
         refreshActionLabels={refreshActionLabels(t)}
         labels={{
-          shownOf: t("resources.shownOf"),
-          page: t("resources.page"),
+          total: t("resources.total"),
           deleteSelected: t("resources.deleteSelected"),
           rows: t("resources.rows"),
           of: t("resources.of"),

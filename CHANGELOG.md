@@ -1,3 +1,14 @@
+## 3.3.0 - Deep Blue and resource favorites
+
+- Choose Deep Blue in Settings for navy panels, clearer typography and labeled resource tabs. Existing themes remain available.
+- Overview shows node groups in a searchable capacity table with CPU, RAM, and storage bars; the cluster profile no longer stretches with the group list.
+- Pin frequently used resource types in the sidebar with the star. Pins are saved locally and open in the active cluster.
+- Cluster buttons, Pods columns and CPU/memory bars keep their existing behavior.
+
+- Edit kubeconfig and cluster labels in one dialog. Events shows the full feed by default; Problems shows current issues.
+- Completed Deployment rollouts no longer show as in progress. Bulk deletion previews commands and flags before confirmation.
+- Search Help, find updates and diagnostics in About, and use the table footer for counts and paging.
+
 ## 3.2.0 - Faster log viewing and configurable history
 
 - Browse long Pod and Deployment logs without rendering every line. Follow keeps your place while you read older messages.

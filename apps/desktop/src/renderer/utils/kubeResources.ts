@@ -32,7 +32,15 @@ export function arraysEqual(left: string[], right: string[]) {
 }
 
 export function findResourceDefinition(definitions: ResourceDefinition[], resource: string) {
-  return definitions.find((item) => item.name === resource || fullyQualifiedResource(item) === resource);
+  const isCore = (item: ResourceDefinition) => !item.apiGroup || item.apiGroup === "v1";
+  // The core Pod and the metrics PodMetrics are both named "pods". For a
+  // bare resource name use core v1 before an identically named extension.
+  return (
+    definitions.find((item) => item.name === resource && isCore(item)) ??
+    definitions.find((item) => item.name === resource) ??
+    definitions.find((item) => fullyQualifiedResource(item) === resource) ??
+    definitions.find((item) => !isCore(item) && `${item.name}.${item.apiGroup.split("/")[0]}` === resource)
+  );
 }
 
 export function sameResourceIdentity(target: ResourceRow, candidate: ResourceRow) {
@@ -83,7 +91,7 @@ export function groupCrds(rows: ResourceRow[]): CrdGroup[] {
 export function canDeleteResource(definition: ResourceDefinition | undefined) {
   if (!definition) return true;
   return String(definition.verbs ?? "")
-    .split(/\s*,\s*|\s+/)
+    .split(/[\s,\[\]]+/)
     .includes("delete");
 }
 

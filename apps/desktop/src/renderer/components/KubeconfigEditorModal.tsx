@@ -1,5 +1,6 @@
 import { ShieldAlert, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { normalizeClusterLabel } from "../../shared/clusterLabel";
 import type { ApiClient } from "../api";
 import type { Cluster, ErrorInfo } from "../types";
 import { asErrorInfo, isAbortError } from "../utils/errors";
@@ -13,6 +14,9 @@ interface Props {
   t: (key: string) => string;
   onClose: () => void;
   onSaved: (cluster: Cluster) => void;
+  editIdentity?: boolean;
+  onSaveIdentity?: (cluster: Cluster, name: string, label: string) => Promise<boolean>;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 // The editor keeps "\n" whatever the file had, so a Windows kubeconfig in CRLF
@@ -28,7 +32,7 @@ function fileText(content: string, lineEnding: string): string {
 
 // The kubeconfig holds cluster credentials: it is fetched only while the modal
 // is open, kept in component state, and never persisted to UI state.
-export function KubeconfigEditorModal({ api, cluster, t, onClose, onSaved }: Props) {
+export function KubeconfigEditorModal({ api, cluster, t, onClose, onSaved, editIdentity = false, onSaveIdentity, onDirtyChange }: Props) {
   const [content, setContent] = useState("");
   const [loadedContent, setLoadedContent] = useState("");
   const [path, setPath] = useState("");
@@ -39,16 +43,31 @@ export function KubeconfigEditorModal({ api, cluster, t, onClose, onSaved }: Pro
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<ErrorInfo | null>(null);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
-  const changed = content !== loadedContent;
+  const [name, setName] = useState(cluster?.displayName ?? "");
+  const [label, setLabel] = useState(cluster?.railLabel ?? "");
+  const yamlChanged = content !== loadedContent;
+  const identityChanged = editIdentity && (name.trim() !== cluster?.displayName || label !== (cluster?.railLabel ?? ""));
+  const changed = Boolean(cluster && (yamlChanged || identityChanged));
+  const confirmName = !editIdentity || yamlChanged;
+  const canSave = Boolean(cluster && api && !saving && !loading && changed && (!editIdentity || name.trim()) && (!yamlChanged || (editable && typedName.trim() === cluster.displayName)));
+
+  useEffect(() => {
+    onDirtyChange?.(changed || saving);
+  }, [changed, saving, onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   useEffect(() => {
     if (!api || !cluster) return undefined;
+    setName(cluster.displayName);
+    setLabel(cluster.railLabel ?? "");
+    setEditable(false);
     const controller = new AbortController();
     setLoading(true);
     setError(null);
     api
       .clusterKubeconfig(cluster.id, controller.signal)
       .then((result) => {
+        if (controller.signal.aborted) return;
         const text = editorText(result.content);
         setContent(text);
         setLoadedContent(text);
@@ -60,7 +79,9 @@ export function KubeconfigEditorModal({ api, cluster, t, onClose, onSaved }: Pro
         if (isAbortError(err)) return;
         setError(asErrorInfo(err));
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
     return () => {
       controller.abort();
       setContent("");
@@ -78,11 +99,16 @@ export function KubeconfigEditorModal({ api, cluster, t, onClose, onSaved }: Pro
   }
 
   async function save() {
-    if (!api || !cluster || saving) return;
+    if (!api || !cluster || !canSave) return;
     setSaving(true);
     setError(null);
     try {
-      const result = await api.saveClusterKubeconfig(cluster.id, fileText(content, lineEnding), typedName.trim());
+      if (!yamlChanged) {
+        if (onSaveIdentity && (await onSaveIdentity(cluster, name.trim(), label))) onClose();
+        return;
+      }
+      const identity = identityChanged ? { displayName: name.trim(), railLabel: label } : undefined;
+      const result = await api.saveClusterKubeconfig(cluster.id, fileText(content, lineEnding), typedName.trim(), identity);
       setLoadedContent(content);
       setTypedName("");
       onSaved(result.cluster);
@@ -94,49 +120,93 @@ export function KubeconfigEditorModal({ api, cluster, t, onClose, onSaved }: Pro
     }
   }
 
+  const editor = (
+    <section
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || saving) return;
+        event.preventDefault();
+        event.stopPropagation();
+        requestClose();
+      }}
+      className={editIdentity ? "kubeconfig-modal kubeconfig-modal-unified" : "kubeconfig-modal"}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="kubeconfig-title"
+    >
+      <header>
+        <h2 id="kubeconfig-title">{`${t(editIdentity ? "clusters.editTitle" : "kubeconfig.title")} — ${cluster.displayName}`}</h2>
+        <button className="icon-button" onClick={requestClose} disabled={saving} title={t("common.close")} aria-label={t("common.close")}>
+          <X size={16} />
+        </button>
+      </header>
+      <div className="kubeconfig-body">
+        <p className="kubeconfig-warning">
+          <ShieldAlert size={15} aria-hidden="true" />
+          <span>{t("kubeconfig.credentialsWarning")}</span>
+        </p>
+        <p className="muted small kubeconfig-path" title={path}>
+          {path}
+        </p>
+        <ErrorPanel error={error} copyLabel={t("error.copy")} t={t} />
+        {editIdentity ? <h3>{t("kubeconfig.title")}</h3> : null}
+        {!editable && !loading ? <p className="kubeconfig-readonly">{t("kubeconfig.readOnly")}</p> : null}
+        {loading ? (
+          <div className="panel-loading" role="status">
+            {t("common.loading")}
+          </div>
+        ) : (
+          <YamlSourceEditor value={content} readOnly={!editable || saving} ariaLabel={t("kubeconfig.title")} onChange={setContent} />
+        )}
+        {editIdentity ? (
+          <div className="kubeconfig-identity">
+            <label className="confirm-field">
+              {t("clusters.name")}
+              <input value={name} disabled={saving} onChange={(event) => setName(event.target.value)} />
+            </label>
+            <label className="confirm-field">
+              {t("clusters.railLabel")}
+              <span className="cluster-manager-label-field">
+                <input
+                  value={label}
+                  disabled={saving}
+                  placeholder={normalizeClusterLabel(name) || "?"}
+                  aria-describedby="kubeconfig-label-hint"
+                  onChange={(event) => setLabel(normalizeClusterLabel(event.target.value))}
+                />
+                <span className="cluster-manager-label" aria-hidden="true">
+                  {label || normalizeClusterLabel(name) || "?"}
+                </span>
+              </span>
+              <small className="muted" id="kubeconfig-label-hint">
+                {t("clusters.railLabelHint")}
+              </small>
+            </label>
+          </div>
+        ) : null}
+      </div>
+      <footer>
+        {confirmName ? (
+          <label className="kubeconfig-confirm">
+            {t("kubeconfig.confirm")}
+            <input value={typedName} placeholder={cluster.displayName} disabled={!editable || saving} onChange={(event) => setTypedName(event.target.value)} />
+          </label>
+        ) : null}
+        <div className="kubeconfig-actions">
+          <button onClick={requestClose} disabled={saving}>
+            {t("common.cancel")}
+          </button>
+          <button className="primary" onClick={() => void save()} disabled={!canSave}>
+            {saving ? t("kubeconfig.saving") : t(editIdentity ? "clusters.saveChanges" : "kubeconfig.save")}
+          </button>
+        </div>
+      </footer>
+    </section>
+  );
+
   return (
     <>
       <div className="modal-backdrop" role="presentation">
-        <section className="kubeconfig-modal" role="dialog" aria-modal="true" aria-labelledby="kubeconfig-title">
-          <header>
-            <h2 id="kubeconfig-title">{`${t("kubeconfig.title")} — ${cluster.displayName}`}</h2>
-            <button className="icon-button" onClick={requestClose} disabled={saving} title={t("common.close")} aria-label={t("common.close")}>
-              <X size={16} />
-            </button>
-          </header>
-          <div className="kubeconfig-body">
-            <p className="kubeconfig-warning">
-              <ShieldAlert size={15} aria-hidden="true" />
-              <span>{t("kubeconfig.credentialsWarning")}</span>
-            </p>
-            <p className="muted small kubeconfig-path" title={path}>
-              {path}
-            </p>
-            <ErrorPanel error={error} copyLabel={t("error.copy")} t={t} />
-            {!editable && !loading ? <p className="kubeconfig-readonly">{t("kubeconfig.readOnly")}</p> : null}
-            {loading ? (
-              <div className="panel-loading" role="status">
-                {t("common.loading")}
-              </div>
-            ) : (
-              <YamlSourceEditor value={content} readOnly={!editable || saving} ariaLabel={t("kubeconfig.title")} onChange={setContent} />
-            )}
-          </div>
-          <footer>
-            <label className="kubeconfig-confirm">
-              {t("kubeconfig.confirm")}
-              <input value={typedName} placeholder={cluster.displayName} disabled={!editable || saving} onChange={(event) => setTypedName(event.target.value)} />
-            </label>
-            <div className="kubeconfig-actions">
-              <button onClick={requestClose} disabled={saving}>
-                {t("common.cancel")}
-              </button>
-              <button className="primary" onClick={() => void save()} disabled={!editable || saving || loading || !changed || typedName.trim() !== cluster.displayName}>
-                {saving ? t("kubeconfig.saving") : t("kubeconfig.save")}
-              </button>
-            </div>
-          </footer>
-        </section>
+        {editor}
       </div>
       <ConfirmDialog
         request={confirmingDiscard ? { title: t("common.unsavedTitle"), message: t("kubeconfig.discard"), confirmLabel: t("common.discardChanges"), onConfirm: onClose } : null}

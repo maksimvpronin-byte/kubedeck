@@ -95,6 +95,25 @@ test("overview snapshot keeps health conservative and summaries actionable", () 
   assert.equal(snapshot.workloads.find((item) => item.resource === "pods").pending, 1);
 });
 
+test("historical warnings and restart counts do not hide a healthy cluster", () => {
+  const sources = {
+    nodes: [{ uid: "node", name: "node", status: "Ready, SchedulingDisabled", unschedulable: true }],
+    pods: [{ uid: "healthy", name: "api", namespace: "default", phase: "Running", ready: "1/1", restarts: 12 }],
+    events: [{ uid: "old", type: "Warning", reason: "FailedScheduling", message: "Insufficient cpu" }],
+  };
+  const snapshot = buildOverviewSnapshot("cluster", ["all"], sources, []);
+  assert.equal(snapshot.verdict.tone, "success");
+  assert.equal(snapshot.summary.critical, 0);
+  assert.equal(snapshot.summary.warning, 0);
+  assert.equal(snapshot.sources.events, 1);
+  assert.equal(snapshot.clusterProfile.schedulingDisabled, 1);
+
+  const withPending = { ...sources, pods: [...sources.pods, { uid: "pending", phase: "Pending", ready: "0/1" }] };
+  assert.equal(buildOverviewSnapshot("cluster", ["all"], withPending, []).verdict.tone, "pending");
+  const withFailure = { ...sources, pods: [{ ...sources.pods[0], ready: "0/1", containerProblems: "CrashLoopBackOff" }] };
+  assert.equal(buildOverviewSnapshot("cluster", ["all"], withFailure, []).verdict.tone, "danger");
+});
+
 test("overview sources load concurrently and preserve partial failures", async () => {
   let active = 0;
   let maximum = 0;
@@ -267,4 +286,11 @@ test("a previous Watch revision, failed read or cleared generation cannot popula
     { name: "AbortError" },
   );
   clearAggregateSourceCache(source.clusterId);
+});
+
+test("capacity keeps pool labels with more than twelve distinct values", () => {
+  const nodes = Array.from({ length: 24 }, (_, i) => ({ uid: `n-${i}`, name: `worker-${i}`, status: "Ready", labels: { "example.com/pool": `test-${i}`, "example.com/serial": String(i) } }));
+  const result = buildOverviewSnapshot("cluster-1", ["all"], { nodes, pods: [], deployments: [], statefulsets: [], daemonsets: [], events: [], persistentvolumeclaims: [] }, []);
+  assert.equal(result.capacity.views.find((v) => v.key === "label:example.com/pool").groups.length, 24);
+  assert.ok(!result.capacity.views.some((v) => v.key === "label:example.com/serial"));
 });

@@ -44,6 +44,22 @@ test("cluster removal stays successful when its managed kubeconfig cannot be unl
   assert.equal(fs.existsSync(cluster.kubeconfigPath), true);
 });
 
+test("custom cluster rail labels survive reloads and can be reset", (t) => {
+  const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-rail-label-"));
+  t.after(() => fs.rmSync(appDataRoot, { recursive: true, force: true }));
+  const source = path.join(appDataRoot, "source.yaml");
+  fs.writeFileSync(source, "apiVersion: v1\n", "utf8");
+  const store = new ConfigStore(appDataRoot);
+  const cluster = store.importCluster(source, "Colima Local");
+  assert.equal(store.renameCluster(cluster.id, "Colima Local", "c-o-l").railLabel, "COL");
+  assert.equal(store.listClusters()[0].railLabel, "COL");
+  store.renameCluster(cluster.id, "Colima");
+  assert.equal(store.listClusters()[0].railLabel, "COL");
+  store.renameCluster(cluster.id, "Colima", "");
+  assert.equal(store.listClusters()[0].railLabel, undefined);
+  assert.equal(store.listClusters()[0].kubeconfigPath, cluster.kubeconfigPath);
+});
+
 test("config recovery uses a valid backup and preserves files on access errors", (t) => {
   const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-config-recovery-"));
   const source = path.join(appDataRoot, "source.yaml");

@@ -36,7 +36,7 @@ import { useResourceWatch } from "./hooks/useResourceWatch";
 import { useResourceWorkspaceTabs } from "./hooks/useResourceWorkspaceTabs";
 import { useSectionNavigation } from "./hooks/useSectionNavigation";
 import { createTranslator } from "./i18n";
-import { isPlaceholderSection, normalizeStoredSection, resourceLabel, sectionForResource, visibleTabs } from "./navigation";
+import { isPlaceholderSection, normalizeStoredSection, resourceLabel, resourceTree, sectionForResource, visibleTabs } from "./navigation";
 import type { ApiKeyUpdate, Cluster, ErrorInfo, NavigationGuard, ResourceRow, Section, Settings } from "./types";
 import { loadUiState } from "./uiState";
 import { asErrorInfo } from "./utils/errors";
@@ -107,6 +107,8 @@ export function App() {
     renameTarget,
     renameDraft,
     setRenameDraft,
+    renameLabelDraft,
+    setRenameLabelDraft,
     renaming,
     reorderingClusters,
     namespaces,
@@ -121,6 +123,7 @@ export function App() {
     startRenameCluster,
     cancelRenameCluster,
     confirmRenameCluster,
+    saveClusterIdentity,
     removeCluster,
     reorderClusters,
     connectedClusterIds,
@@ -441,6 +444,7 @@ export function App() {
     openResourceLocator,
   });
   const resourceTabs = visibleTabs(section, resourceTab);
+  const tabsDuplicateOpenSidebar = section !== "crd" && expandedSections.has(section) && resourceTabs.every((tab) => resourceTree[section]?.includes(tab));
   const tableColumns = useMemo(() => buildResourceTableColumns(t), [t]);
   // A fresh array here is a fresh identity for the table's filter and sort
   // memos, which re-ran the whole comparison on every App render for CRD and
@@ -609,7 +613,7 @@ export function App() {
           onCommandPaletteOpenChange={setCommandPaletteOpen}
         />
         {resourceTabs.length > 1 ? (
-          <section className="tabs">
+          <section className={`tabs${tabsDuplicateOpenSidebar ? " tabs-sidebar-duplicate" : ""}`}>
             {resourceTabs.map((tab) => (
               <button
                 className={resourceTab === tab ? "active" : ""}
@@ -686,7 +690,7 @@ export function App() {
                 }}
                 onOpenCluster={openClusterFromUi}
                 onKubeconfigSaved={(cluster) => void kubeconfigSaved(cluster)}
-                onRenameCluster={startRenameCluster}
+                onSaveClusterIdentity={saveClusterIdentity}
                 onRemoveCluster={removeClusterWorkspace}
                 onReorderClusters={reorderClusters}
                 onOpenResourceLocator={openResourceLocator}
@@ -778,7 +782,17 @@ export function App() {
       </main>
       {api ? <LogWorkspace limits={settings?.logHistory} api={api} dock={logDock} clusters={clusters} t={t} onOpenResource={openLogsResource} /> : null}
       <ConfirmDialog request={confirmRequest} t={t} onClose={() => setConfirmRequest(null)} />
-      <RenameClusterModal open={Boolean(renameTarget)} draft={renameDraft} renaming={renaming} t={t} onDraftChange={setRenameDraft} onCancel={cancelRenameCluster} onConfirm={confirmRenameCluster} />
+      <RenameClusterModal
+        open={Boolean(renameTarget)}
+        draft={renameDraft}
+        labelDraft={renameLabelDraft}
+        onLabelDraftChange={setRenameLabelDraft}
+        renaming={renaming}
+        t={t}
+        onDraftChange={setRenameDraft}
+        onCancel={cancelRenameCluster}
+        onConfirm={confirmRenameCluster}
+      />
       <AppCommandPalette
         open={commandPaletteOpen}
         query={globalSearch}

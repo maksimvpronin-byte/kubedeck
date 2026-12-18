@@ -22,16 +22,19 @@ test("theme preferences normalize legacy values and resolve System safely", () =
   assert.equal(model.resolveTheme("system", lightMedia), "light");
   assert.equal(model.resolveTheme("nord", lightMedia), "nord");
   assert.equal(model.resolveTheme("graphite", lightMedia), "graphite");
+  assert.equal(model.resolveTheme("deepblue", lightMedia), "deepblue");
   assert.deepEqual(
     model.THEME_OPTIONS.map(({ id }) => id),
-    ["system", "light", "midnight", "nord", "forest", "plum", "mocha", "graphite"],
+    ["system", "light", "midnight", "nord", "forest", "plum", "mocha", "graphite", "deepblue"],
   );
   const bootstrap = fs.readFileSync(path.join(rendererRoot, "public/theme-bootstrap.js"), "utf8");
-  assert.match(bootstrap, /themes = new Set\(\[[^\]]*"graphite"/);
+  assert.match(bootstrap, /themes = new Set\(\[[^\]]*"deepblue"/);
   for (const locale of ["en", "ru"]) {
     const messages = JSON.parse(fs.readFileSync(path.join(rendererRoot, `locales/${locale}.json`), "utf8"));
     assert.ok(messages["settings.theme.graphite"]);
     assert.ok(messages["settings.theme.graphite.description"]);
+    assert.ok(messages["settings.theme.deepblue"]);
+    assert.ok(messages["settings.theme.deepblue.description"]);
   }
 });
 
@@ -85,6 +88,7 @@ test("theme application updates data attributes and persists the preference", ()
 // ratchet holds the fix in place. See section B of docs/unseen-defects-plan.md.
 const PRIMARY_BUTTON_FLOOR = {
   midnight: { primary: 5.5, "primary-hover": 4.6 },
+  deepblue: { primary: 5.5, "primary-hover": 4.5 },
   graphite: { primary: 5.55, "primary-hover": 4.6 },
   nord: { primary: 5.5, "primary-hover": 4.6 },
   forest: { primary: 5.5, "primary-hover": 4.6 },
@@ -264,4 +268,10 @@ test("the YAML editor is themed by the application palette rather than a bundled
   }
   // The token classes stay: the manifest diff still renders YAML lines as markup.
   assert.match(drawerStyles, /[.]yaml-key \{/);
+});
+
+test("Deep Blue gives Content the full remaining grid track when redundant tabs are hidden", () => {
+  const css = fs.readFileSync(path.join(rendererRoot, "styles/layout.css"), "utf8");
+  assert.match(css, /:root\[data-theme="deepblue"\] \.workspace:has\(> \.tabs\.tabs-sidebar-duplicate\)\s*\{\s*grid-template-rows: 56px minmax\(0, 1fr\);/);
+  assert.match(css, /:root\[data-theme="deepblue"\] \.tabs\.tabs-sidebar-duplicate\s*\{\s*display: none;/);
 });

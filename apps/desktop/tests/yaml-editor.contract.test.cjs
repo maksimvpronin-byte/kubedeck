@@ -76,10 +76,10 @@ test("the kubeconfig editor reuses the YAML editor and never persists credential
   // Kubeconfig content holds credentials: it must not reach persisted UI state.
   assert.doesNotMatch(modal, /saveUiState|localStorage|uiState/);
   // Saving is confirmed by typing the cluster name.
-  assert.match(modal, /typedName\.trim\(\) !== cluster\.displayName/);
-  assert.match(api, /saveClusterKubeconfig\(clusterId: string, content: string, typedName: string\)/);
+  assert.match(modal, /typedName\.trim\(\) === cluster\.displayName/);
+  assert.match(api, /saveClusterKubeconfig\(clusterId: string, content: string, typedName: string, identity\?/);
 
-  assert.match(clusterPanel, /clusters\.editKubeconfig/);
+  assert.match(clusterPanel, /clusters\.edit/);
 });
 
 test("YAML folding preserves full source and hides only collection descendants", () => {

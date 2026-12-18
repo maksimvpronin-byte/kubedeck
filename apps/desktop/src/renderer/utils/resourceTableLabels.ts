@@ -1,7 +1,6 @@
 export function createResourceTableLabels(t: (key: string) => string) {
   return {
-    shownOf: t("resources.shownOf"),
-    page: t("resources.page"),
+    total: t("resources.total"),
     deleteSelected: t("resources.deleteSelected"),
     editLabels: t("nodeLabels.button"),
     rows: t("resources.rows"),

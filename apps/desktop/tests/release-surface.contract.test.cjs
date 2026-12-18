@@ -180,7 +180,8 @@ test("2.9.0 overview and navigation polish stay contracted", () => {
   assert.match(overview, /view\.key\.slice\(6\) !== view\.label \? view\.key\.slice\(6\) : undefined/);
   assert.match(terminalStyles, /\.themed-select-trigger\s*\{[^}]*display:\s*flex;[^}]*width:\s*100%;/s);
   assert.match(terminalStyles, /\.themed-select-option\s*\{[^}]*display:\s*flex;[^}]*text-align:\s*left;/s);
-  assert.match(overviewStyles, /\.overview-capacity-groups\s*\{[^}]*minmax\(min\(400px, 100%\), 1fr\)/s);
+  assert.match(overviewStyles, /\.overview-grid\s*\{[^}]*align-items:\s*start;/s);
+  assert.match(overview, /<OverviewCapacityTable/);
   assert.match(overviewStyles, /\.overview-capacity-group\s*\{[^}]*container-type:\s*inline-size;/s);
   assert.match(overviewStyles, /@container \(max-width:\s*360px\)[^}]*\.overview-capacity-visual\s*\{[^}]*grid-template-columns:\s*1fr;/s);
   assert.match(overview, /capacityControlPlane/);

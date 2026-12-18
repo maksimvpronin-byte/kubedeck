@@ -39,6 +39,7 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
   const [openingClusterId, setOpeningClusterId] = useState<string | null>(null);
   const [resourceDefinitions, setResourceDefinitions] = useState<ResourceDefinition[]>([]);
   const [runtimeError, setRuntimeError] = useState("");
+  const [renameLabelDraft, setRenameLabelDraft] = useState("");
   const [renameTarget, setRenameTarget] = useState<Cluster | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
@@ -289,6 +290,7 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
   const startRenameCluster = useCallback((cluster: Cluster) => {
     setRenameTarget(cluster);
     setRenameDraft(cluster.displayName);
+    setRenameLabelDraft(cluster.railLabel ?? "");
   }, []);
 
   const cancelRenameCluster = useCallback(() => {
@@ -296,6 +298,24 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
     setRenameTarget(null);
     setRenameDraft("");
   }, [renaming]);
+
+  const saveClusterIdentity = useCallback(
+    async (cluster: Cluster, name: string, label: string) => {
+      if (!api || !name.trim()) return false;
+      try {
+        const renamed = await api.renameCluster(cluster.id, name, label);
+        setActiveCluster((current) => (current?.id === renamed.id ? renamed : current));
+        setUnavailableCluster((current) => (current?.id === renamed.id ? renamed : current));
+        await reloadConfig();
+        setError(null);
+        return true;
+      } catch (error) {
+        setError(asErrorInfo(error));
+        return false;
+      }
+    },
+    [api, reloadConfig, setError],
+  );
 
   const confirmRenameCluster = useCallback(async () => {
     // Enter in the name field reaches here as well as the button, which is
@@ -305,19 +325,14 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
     if (!name) return;
     setRenaming(true);
     try {
-      const renamed = await api.renameCluster(renameTarget.id, name);
-      setActiveCluster((current) => (current?.id === renamed.id ? renamed : current));
-      setUnavailableCluster((current) => (current?.id === renamed.id ? renamed : current));
-      await reloadConfig();
-      setRenameTarget(null);
-      setRenameDraft("");
-      setError(null);
-    } catch (error) {
-      setError(asErrorInfo(error));
+      if (await saveClusterIdentity(renameTarget, name, renameLabelDraft)) {
+        setRenameTarget(null);
+        setRenameDraft("");
+      }
     } finally {
       setRenaming(false);
     }
-  }, [api, renameTarget, renameDraft, renaming, reloadConfig, setError]);
+  }, [api, renameTarget, renameDraft, renameLabelDraft, renaming, saveClusterIdentity]);
 
   const removeCluster = useCallback(
     // The caller asks first: it also knows which tabs and terminals go with it.
@@ -418,6 +433,8 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
     renameTarget,
     renameDraft,
     setRenameDraft,
+    renameLabelDraft,
+    setRenameLabelDraft,
     renaming,
     reorderingClusters,
     reloadConfig,
@@ -426,6 +443,7 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
     startRenameCluster,
     cancelRenameCluster,
     confirmRenameCluster,
+    saveClusterIdentity,
     removeCluster,
     reorderClusters,
     connectedClusterIds: config?.connectedClusterIds ?? [],

@@ -429,12 +429,15 @@
   flex: 0 0 auto;
 }
 
+/* Reload is near the drawer edge even though it is not the first icon. */
+.drawer .yaml-action-row .yaml-action-tooltip[data-tooltip-align="start"]::after,
 .drawer .yaml-action-row .yaml-action-tooltip:first-child::after {
   right: auto;
   left: 0;
   transform: translate(0, -3px);
 }
 
+.drawer .yaml-action-row .yaml-action-tooltip[data-tooltip-align="start"]:is(:hover, :focus-visible, :focus-within)::after,
 .drawer .yaml-action-row .yaml-action-tooltip:first-child:hover::after,
 .drawer .yaml-action-row .yaml-action-tooltip:first-child:focus-visible::after {
   transform: translate(0, 0);
@@ -511,4 +514,9 @@
 .drawer-tabs .drawer-tab-button:last-child:hover::after,
 .drawer-tabs .drawer-tab-button:last-child:focus-visible::after {
   transform: translate(0, 0);
+}
+
+/* The wrapper is not focusable; it shows the tooltip for its focused button. */
+.drawer .yaml-action-row .yaml-action-tooltip[data-tooltip-align="start"]:focus-within::after {
+  opacity: 1;
 }

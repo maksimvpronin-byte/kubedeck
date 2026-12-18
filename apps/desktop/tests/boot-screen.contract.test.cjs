@@ -400,7 +400,7 @@ test("the boot screen is wired into the page and the stages it reports exist", (
     }
   }
   // Same reason for the palette: tokens.css is in the bundle too.
-  for (const theme of ["midnight", "graphite", "nord", "forest", "plum", "mocha", "light"]) {
+  for (const theme of ["midnight", "graphite", "nord", "forest", "plum", "mocha", "light", "deepblue"]) {
     assert.match(bootScreenSource, new RegExp(`data-theme="${theme}"\\] \\{ --boot-bg:`), `boot screen has no ${theme} background`);
   }
 });

@@ -122,44 +122,29 @@ test("the cluster dropdown has not come back, and the rail is where it replaced 
 test("cluster rail initials stay short and readable", () => {
   const model = loadTypeScript("components/ClusterRail.tsx", { "lucide-react": { Plus: () => null } });
   assert.equal(model.clusterInitials("production"), "PROD");
-  assert.equal(model.clusterInitials("prod-eu-west"), "PEW");
-  assert.equal(model.clusterInitials("  staging cluster "), "STCL");
+  assert.equal(model.clusterInitials("prod-eu-west"), "PROD");
+  assert.equal(model.clusterInitials("  staging cluster "), "STAG");
   assert.equal(model.clusterInitials("nfs"), "NFS");
   assert.equal(model.clusterInitials("live"), "LIVE");
   assert.equal(model.clusterInitials("k"), "K");
   assert.equal(model.clusterInitials(""), "?");
-  assert.equal(model.clusterInitials("тест-кластер"), "ТЕКЛ");
+  assert.equal(model.clusterInitials("тест-кластер"), "ТЕСТ");
 });
 
-test("cluster rail labels the part of the name that differs", () => {
+test("cluster rail labels use a stable prefix or explicit override", () => {
   const model = loadTypeScript("components/ClusterRail.tsx", { "lucide-react": { Plus: () => null } });
   const label = (clusters) => [...model.clusterRailLabels(clusters).values()];
-
-  // Real-world naming: initials alone would read "K8" on almost every button.
-  assert.deepEqual(label(["k8s1", "k8s2", "k8s7", "k8s-infr", "k8s-office"].map((displayName, index) => ({ id: `c${index}`, displayName }))), ["1", "2", "7", "INFR", "OFFI"]);
+  const colima = { id: "a", displayName: "Colima Local" };
+  assert.deepEqual(label([colima]), ["COLI"]);
+  assert.deepEqual(label([colima, { id: "b", displayName: "config" }]), ["COLI", "CONF"]);
   assert.deepEqual(
     label([
-      { id: "a", displayName: "prod-eu" },
-      { id: "b", displayName: "prod-us" },
+      { ...colima, railLabel: " col " },
+      { id: "b", displayName: "k8s7" },
     ]),
-    ["EU", "US"],
+    ["COL", "K8S7"],
   );
-  // Without a shared prefix, or with a name that is only the prefix, initials stay.
-  assert.deepEqual(
-    label([
-      { id: "a", displayName: "production" },
-      { id: "b", displayName: "staging" },
-    ]),
-    ["PROD", "STAG"],
-  );
-  assert.deepEqual(
-    label([
-      { id: "a", displayName: "k8s" },
-      { id: "b", displayName: "k8s1" },
-    ]),
-    ["K8S", "K8S1"],
-  );
-  assert.deepEqual(label([{ id: "a", displayName: "k8s-office" }]), ["K8OF"]);
+  assert.deepEqual(label([{ ...colima, railLabel: "!" }]), ["COLI"]);
 
   // The accent hue is stable per cluster id and differs between clusters.
   assert.equal(model.clusterAccentHue("cluster-a"), model.clusterAccentHue("cluster-a"));

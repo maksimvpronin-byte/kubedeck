@@ -7,10 +7,17 @@
 
 .resource-table-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 2px;
+}
+
+.resource-table-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
 }
 
 .resource-table-header h2 {
@@ -44,6 +51,17 @@
   width: 34px;
   min-width: 34px;
   padding: 0;
+}
+
+/* Keep the tooltip inside the clipping table panel at its right edge. */
+.resource-table-panel .table-columns-trigger[data-tooltip]::after {
+  right: 0;
+  left: auto;
+  transform: translateY(-3px);
+}
+
+.resource-table-panel .table-columns-trigger[data-tooltip]:is(:hover, :focus-visible)::after {
+  transform: translateY(0);
 }
 
 .resource-table-panel .table-columns-trigger.is-open {
@@ -598,10 +616,40 @@
   opacity: 1;
 }
 
-.table-footer select {
-  border-color: var(--input-border);
+.table-page-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.table-page-size-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.table-page-size-control select {
+  appearance: none;
+  min-width: 68px;
+  height: 32px;
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
   background: var(--input-bg);
   color: var(--text);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.table-page-size-control select:hover {
+  border-color: var(--primary-border);
+}
+
+.table-page-size-chevron {
+  position: absolute;
+  right: 9px;
+  color: var(--muted);
+  pointer-events: none;
 }
 /* End KubeDeck 1.0.5 UI hotfix */
 /* KubeDeck 1.0.5 button style hotfix */
@@ -1111,4 +1159,10 @@
   background: transparent;
   border: 0;
   pointer-events: none;
+}
+
+:root[data-theme="deepblue"] .resource-table-header h2 {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }

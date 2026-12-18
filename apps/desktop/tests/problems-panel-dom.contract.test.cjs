@@ -153,3 +153,19 @@ test("another cluster does not inherit the previous cluster's problems", async (
     view.unmount();
   }
 });
+
+test("historical Event rows and accumulated restarts do not inflate current problems", async () => {
+  const api = fakeApi();
+  const view = mount(panel(api));
+  try {
+    await React.act(async () =>
+      api.settle([problem("active-pod"), { ...problem("old-event"), kind: "Event", resource: "events" }, { ...problem("past-restarts"), reason: "Restart threshold", category: "restarts" }]),
+    );
+    assert.equal(view.rows().length, 1);
+    assert.match(view.rows()[0].textContent, /active-pod/);
+    assert.doesNotMatch(view.container.textContent, /old-event|past-restarts/);
+    assert.ok(!view.first(".diagnostic-details").open);
+  } finally {
+    view.unmount();
+  }
+});

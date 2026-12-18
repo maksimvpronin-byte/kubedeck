@@ -25,7 +25,7 @@ const sheet = document.createElement("style");
 sheet.textContent = fs.readFileSync(path.join(rendererRoot, "styles/tokens.css"), "utf8");
 document.head.appendChild(sheet);
 
-const THEMES = ["midnight", "graphite", "nord", "forest", "plum", "mocha", "light"];
+const THEMES = ["midnight", "graphite", "nord", "forest", "plum", "mocha", "light", "deepblue"];
 
 // The sixteen ANSI slots, paired with the custom property each is read from.
 const ANSI = [

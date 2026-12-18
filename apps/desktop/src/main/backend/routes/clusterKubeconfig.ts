@@ -153,8 +153,16 @@ async function saveKubeconfig(
     throw new RequestValidationError(422, "CONFIRMATION_REQUIRED", "Type the cluster name to confirm the kubeconfig change");
   }
 
+  let identity: { displayName: string; railLabel: string } | undefined;
+  if (body.identity !== undefined) {
+    const fields = body.identity;
+    if (!isRecord(fields) || typeof fields.displayName !== "string" || !fields.displayName.trim() || typeof fields.railLabel !== "string") {
+      throw new RequestValidationError(422, "INVALID_BODY", "Cluster name and sidebar label must be strings");
+    }
+    identity = { displayName: fields.displayName, railLabel: fields.railLabel };
+  }
   const shape = validateKubeconfigDocument(body.content);
-  const written = configStore.writeKubeconfig(clusterId, body.content);
+  const written = configStore.writeKubeconfig(clusterId, body.content, identity);
   // The API server or context may have changed, so cached data and live
   // sessions of this cluster cannot be trusted any more.
   await onKubeconfigChanged(clusterId);

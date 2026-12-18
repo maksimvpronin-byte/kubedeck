@@ -39,8 +39,7 @@ interface Props {
   refreshActionLabels?: AsyncActionLabels;
   stateKey: string;
   labels?: Partial<{
-    shownOf: string;
-    page: string;
+    total: string;
     deleteSelected: string;
     editLabels: string;
     rows: string;
@@ -92,8 +91,7 @@ export function ResourceTable({
   labels,
 }: Props) {
   const ui = {
-    shownOf: labels?.shownOf ?? "shown of",
-    page: labels?.page ?? "page",
+    total: labels?.total ?? "total",
     deleteSelected: labels?.deleteSelected ?? "Delete selected",
     editLabels: labels?.editLabels ?? "Labels",
     rows: labels?.rows ?? "Rows",
@@ -289,18 +287,13 @@ export function ResourceTable({
   return (
     <section className="resource-table-panel" ref={tableRef}>
       <div className="resource-table-header">
-        <div>
+        <div className="resource-table-heading">
           <h2>{title}</h2>
-          <div className="muted small">
-            {visibleRows.length} {ui.shownOf} {rows.length}
-            {visibleRows.length > 0 ? `, ${ui.page} ${safePageIndex + 1}/${totalPages}` : ""}
-            {refreshing ? (
-              <span className="resource-table-updating" role="status">
-                {" · "}
-                {ui.updating}
-              </span>
-            ) : null}
-          </div>
+          {refreshing ? (
+            <span className="resource-table-updating" role="status">
+              {ui.updating}
+            </span>
+          ) : null}
         </div>
         <div className="resource-table-actions">
           {nodeActionsVisible ? (
@@ -487,6 +480,7 @@ export function ResourceTable({
 
       <ResourceTablePagination
         rowCount={visibleRows.length}
+        unfilteredCount={hasFilter ? rows.length : undefined}
         pageStart={pageStart}
         renderedCount={renderedRows.length}
         pageSize={pageSize}

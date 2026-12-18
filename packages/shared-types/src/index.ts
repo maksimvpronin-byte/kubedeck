@@ -1,4 +1,4 @@
-export type DarkTheme = "midnight" | "nord" | "forest" | "plum" | "mocha" | "graphite";
+export type DarkTheme = "midnight" | "nord" | "forest" | "plum" | "mocha" | "graphite" | "deepblue";
 export type Theme = "system" | "light" | DarkTheme;
 export type Language = "system" | "ru" | "en";
 export type SshAuthMethod = "agent" | "password" | "privateKey";
@@ -52,6 +52,7 @@ export interface Settings {
 export interface Cluster {
   id: string;
   displayName: string;
+  railLabel?: string;
   kubeconfigPath: string;
   // The API server of the kubeconfig's cluster, read when the config is served
   // and never stored; it tells apart clusters that share a name.

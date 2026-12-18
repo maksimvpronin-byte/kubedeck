@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { ChevronDown, ChevronUp, GripVertical, Plus } from "lucide-react";
+import { GripVertical, Plus } from "lucide-react";
+import { normalizeClusterLabel } from "../../shared/clusterLabel";
 import type { Cluster } from "../types";
 
 export function moveCluster(clusters: Cluster[], fromIndex: number, toIndex: number): Cluster[] {
@@ -18,7 +19,9 @@ export function ClusterPanel(props: {
   openingClusterId: string | null;
   importKubeconfig: () => void;
   openCluster: (cluster: Cluster) => void;
-  renameCluster: (cluster: Cluster) => void;
+  editingClusterId?: string;
+  hidden?: boolean;
+  connectedClusterIds?: string[];
   removeCluster: (cluster: Cluster) => void;
   editKubeconfig: (cluster: Cluster) => void;
   reorderClusters: (clusters: Cluster[]) => void | Promise<void>;
@@ -28,6 +31,8 @@ export function ClusterPanel(props: {
   const [draggedClusterId, setDraggedClusterId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const actionsDisabled = props.reorderingClusters;
+  const connectedIds = new Set(props.connectedClusterIds ?? []);
+  const { t } = props;
 
   const move = (fromIndex: number, toIndex: number) => {
     const next = moveCluster(props.clusters, fromIndex, toIndex);
@@ -42,96 +47,122 @@ export function ClusterPanel(props: {
   };
 
   return (
-    <section className="cluster-panel">
+    <section className="cluster-panel cluster-manager" hidden={props.hidden}>
       <header>
-        <h2>{props.t("clusters.title")}</h2>
-        <button className="icon-text" onClick={props.importKubeconfig} disabled={actionsDisabled}>
-          <Plus size={15} />
-          {props.t("clusters.import")}
+        <div>
+          <h2>{t("clusters.title")}</h2>
+          <p className="muted">{t("clusters.openHint")}</p>
+        </div>
+        <button type="button" className="icon-text primary" onClick={props.importKubeconfig} disabled={actionsDisabled}>
+          <Plus size={15} aria-hidden />
+          {t("clusters.import")}
         </button>
       </header>
-      {props.clusters.length === 0 ? <p className="muted">{props.t("clusters.empty")}</p> : null}
-      <div className="cluster-list">
-        {props.clusters.map((cluster, index) => (
-          <article
-            className={["cluster-card", props.activeCluster?.id === cluster.id ? "active" : "", draggedClusterId === cluster.id ? "dragging" : "", dropTargetId === cluster.id ? "drop-target" : ""]
-              .filter(Boolean)
-              .join(" ")}
-            key={cluster.id}
-            onDragOver={(event) => {
-              if (actionsDisabled || !draggedClusterId) return;
-              event.preventDefault();
-              setDropTargetId(cluster.id);
-            }}
-            onDragLeave={() => setDropTargetId((current) => (current === cluster.id ? null : current))}
-            onDrop={(event) => {
-              event.preventDefault();
-              if (!actionsDisabled) drop(index);
-            }}
-          >
-            <button
-              className="cluster-drag-handle"
-              draggable={!actionsDisabled}
-              disabled={actionsDisabled}
-              aria-label={props.t("clusters.drag")}
-              title={props.t("clusters.drag")}
-              onDragStart={(event) => {
-                setDraggedClusterId(cluster.id);
-                event.dataTransfer.effectAllowed = "move";
-                event.dataTransfer.setData("text/plain", cluster.id);
-              }}
-              onDragEnd={() => {
-                setDraggedClusterId(null);
-                setDropTargetId(null);
-              }}
-            >
-              <GripVertical size={16} />
-            </button>
-            <div className="cluster-card-info">
-              <strong title={cluster.displayName}>{cluster.displayName}</strong>
-              {/* The path is KubeDeck's own copy, named by a UUID; the server says
-                  which cluster this is. */}
-              <span title={cluster.kubeconfigPath}>{cluster.server || cluster.kubeconfigPath}</span>
+      {props.clusters.length === 0 ? <p className="muted">{t("clusters.empty")}</p> : null}
+      <div className="cluster-manager-content">
+        <div className="cluster-manager-list">
+          {props.clusters.length > 0 ? (
+            <div className="cluster-manager-grid cluster-manager-head" aria-hidden="true">
+              <span />
+              <span>{t("clusters.name")}</span>
+              <span>{t("clusters.railLabel")}</span>
+              <span>{t("clusters.status")}</span>
+              <span />
             </div>
-            {/* Order, then actions, each in its own area: in one row with the
-                name, four text buttons took the width and left the name a
-                column a few letters wide, with the arrows drawn over it. */}
-            <div className="row-actions cluster-card-order">
-              <button
-                className="cluster-order-button"
-                disabled={actionsDisabled || index === 0}
-                onClick={() => move(index, index - 1)}
-                aria-label={props.t("clusters.moveUp")}
-                title={props.t("clusters.moveUp")}
+          ) : null}
+          {props.clusters.map((cluster, index) => {
+            const connected = connectedIds.has(cluster.id);
+            const opening = props.openingClusterId === cluster.id;
+            const disabled = actionsDisabled || opening;
+            const label = cluster.railLabel || normalizeClusterLabel(cluster.displayName) || "?";
+            return (
+              <article
+                key={cluster.id}
+                className={[
+                  "cluster-manager-row",
+                  props.editingClusterId === cluster.id ? "is-editing" : "",
+                  props.activeCluster?.id === cluster.id ? "is-current" : "",
+                  draggedClusterId === cluster.id ? "is-dragging" : "",
+                  dropTargetId === cluster.id ? "is-drop-target" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                onDragOver={(event) => {
+                  if (actionsDisabled || !draggedClusterId) return;
+                  event.preventDefault();
+                  setDropTargetId(cluster.id);
+                }}
+                onDragLeave={() => setDropTargetId((current) => (current === cluster.id ? null : current))}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  if (!actionsDisabled) drop(index);
+                }}
               >
-                <ChevronUp size={15} />
-              </button>
-              <button
-                className="cluster-order-button"
-                disabled={actionsDisabled || index === props.clusters.length - 1}
-                onClick={() => move(index, index + 1)}
-                aria-label={props.t("clusters.moveDown")}
-                title={props.t("clusters.moveDown")}
-              >
-                <ChevronDown size={15} />
-              </button>
-            </div>
-            <div className="row-actions cluster-card-actions">
-              <button disabled={actionsDisabled || props.openingClusterId === cluster.id} onClick={() => props.openCluster(cluster)}>
-                {props.openingClusterId === cluster.id ? props.t("clusters.opening") : props.t("clusters.open")}
-              </button>
-              <button disabled={actionsDisabled || props.openingClusterId === cluster.id} onClick={() => props.renameCluster(cluster)}>
-                {props.t("clusters.rename")}
-              </button>
-              <button disabled={actionsDisabled || props.openingClusterId === cluster.id} onClick={() => props.editKubeconfig(cluster)}>
-                {props.t("clusters.editKubeconfig")}
-              </button>
-              <button className="danger" disabled={actionsDisabled || props.openingClusterId === cluster.id} onClick={() => props.removeCluster(cluster)}>
-                {props.t("clusters.remove")}
-              </button>
-            </div>
-          </article>
-        ))}
+                <div
+                  className="cluster-manager-grid"
+                  tabIndex={disabled || props.editingClusterId ? -1 : 0}
+                  role="group"
+                  aria-label={`${cluster.displayName}. ${t("clusters.openHint")}`}
+                  aria-keyshortcuts="Enter"
+                  onDoubleClick={(event) => {
+                    if (!disabled && !props.editingClusterId && !(event.target as HTMLElement).closest("button")) props.openCluster(cluster);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.target === event.currentTarget && event.key === "Enter" && !disabled && !props.editingClusterId) {
+                      event.preventDefault();
+                      props.openCluster(cluster);
+                    }
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="cluster-drag-handle"
+                    draggable={!actionsDisabled}
+                    disabled={actionsDisabled}
+                    aria-label={t("clusters.drag")}
+                    title={t("clusters.drag")}
+                    aria-keyshortcuts="ArrowUp ArrowDown"
+                    onKeyDown={(event) => {
+                      if (actionsDisabled || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+                      event.preventDefault();
+                      move(index, index + (event.key === "ArrowUp" ? -1 : 1));
+                    }}
+                    onDragStart={(event) => {
+                      setDraggedClusterId(cluster.id);
+                      event.dataTransfer.effectAllowed = "move";
+                      event.dataTransfer.setData("text/plain", cluster.id);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedClusterId(null);
+                      setDropTargetId(null);
+                    }}
+                  >
+                    <GripVertical size={16} aria-hidden />
+                  </button>
+                  <div className="cluster-card-info">
+                    <strong title={cluster.displayName}>{cluster.displayName}</strong>
+                    {cluster.server ? <small title={cluster.server}>{cluster.server}</small> : null}
+                  </div>
+                  <span className="cluster-manager-label" aria-label={`${t("clusters.railLabel")}: ${label}`}>
+                    {label}
+                  </span>
+                  <span className={`cluster-manager-status${connected ? " connected" : ""}`}>
+                    <i aria-hidden />
+                    {opening ? t("clusters.opening") : t(connected ? "clusters.connected" : "clusters.disconnected")}
+                  </span>
+                  <div className="cluster-manager-actions">
+                    <button type="button" disabled={disabled || Boolean(props.editingClusterId)} onClick={() => props.editKubeconfig(cluster)}>
+                      {t("clusters.edit")}
+                    </button>
+                    <button type="button" className="danger" disabled={disabled || Boolean(props.editingClusterId)} onClick={() => props.removeCluster(cluster)}>
+                      {t("clusters.remove")}
+                    </button>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
       </div>
     </section>
   );

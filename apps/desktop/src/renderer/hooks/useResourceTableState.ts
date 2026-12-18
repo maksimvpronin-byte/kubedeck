@@ -154,8 +154,8 @@ export function useResourceTableState(rows: ResourceRow[], columns: ResourceTabl
   const tableRef = useRef<HTMLElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
   const [query, setQuery] = useState("");
-  const [sortKey, setSortKey] = useState(columns[0]?.key ?? "name");
-  const [sortDirection, setSortDirection] = useState<1 | -1>(1);
+  const [sortKey, setSortKey] = useState(stateKey === "events" ? "createdAt" : (columns[0]?.key ?? "name"));
+  const [sortDirection, setSortDirection] = useState<1 | -1>(stateKey === "events" ? -1 : 1);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pageIndex, setPageIndex] = useState(0);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);

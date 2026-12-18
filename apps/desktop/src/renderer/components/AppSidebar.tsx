@@ -1,8 +1,9 @@
-import { ChevronDown, ChevronRight } from "lucide-react";
-import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
-import { brandIcon as Database, resourceLabel, resourceTree, sections } from "../navigation";
+import { ChevronDown, ChevronRight, Star, X } from "lucide-react";
+import { type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useState } from "react";
+import { brandIcon as Database, resourceLabel, resourceTree, sectionForResource, sections } from "../navigation";
 import type { Section } from "../types";
 import type { CrdGroup } from "../utils/kubeResources";
+import { readResourceFavorites, saveResourceFavorites } from "../utils/resourceFavorites";
 
 interface Props {
   section: Section;
@@ -36,6 +37,18 @@ export function AppSidebar({
   onSelectResource,
   clusterHeader,
 }: Props) {
+  const [favorites, setFavorites] = useState(readResourceFavorites);
+  useEffect(() => saveResourceFavorites(favorites), [favorites]);
+  const customLabels = new Map(crdGroups.flatMap((group) => group.items.map((item) => [item.resource, item.kind || item.plural] as const)));
+  const getTarget = (resource: string) => {
+    const target = sectionForResource(resource);
+    return target === "crd" && resource !== "customresourcedefinitions" && !customLabels.has(resource) ? null : target;
+  };
+  const normalizeSection = section === "port-forwards" ? "network" : section;
+  const canPinCurrent = getTarget(resourceTab) === normalizeSection;
+  const currentPinned = canPinCurrent && favorites.includes(resourceTab);
+  const toggleFavorite = (resource: string) => setFavorites((current) => (current.includes(resource) ? current.filter((item) => item !== resource) : [...current, resource]));
+
   return (
     <aside className="sidebar">
       <div className="sidebar-resize-handle" onMouseDown={onResizeStart} role="separator" aria-orientation="vertical" aria-label="Resize resource navigation" />
@@ -46,6 +59,39 @@ export function AppSidebar({
         </div>
       )}
       <nav>
+        <section className="nav-favorites" aria-label={t("nav.favorites")}>
+          <div className="nav-favorites-heading">
+            <span title={t("nav.favorites.empty")}>{t("nav.favorites")}</span>
+            {canPinCurrent ? (
+              <button
+                type="button"
+                className="nav-favorite-toggle"
+                onClick={() => toggleFavorite(resourceTab)}
+                title={t("nav.favorites.pin")}
+                aria-label={t("nav.favorites.pin")}
+                aria-pressed={currentPinned}
+              >
+                <Star size={15} fill={currentPinned ? "currentColor" : "none"} />
+              </button>
+            ) : null}
+          </div>
+          {favorites.map((resource) => {
+            const target = getTarget(resource);
+            if (!target) return null;
+            const label = customLabels.get(resource) ?? resourceLabel(resource);
+            const active = canPinCurrent && resourceTab === resource;
+            return (
+              <div className="nav-favorite-row" key={resource}>
+                <button type="button" className={active ? "active" : ""} aria-current={active ? "page" : undefined} onClick={() => onSelectResource(target, resource)}>
+                  <span>{label}</span>
+                </button>
+                <button type="button" className="nav-favorite-toggle" onClick={() => toggleFavorite(resource)} title={t("nav.favorites.remove")} aria-label={`${t("nav.favorites.remove")}: ${label}`}>
+                  <X size={14} />
+                </button>
+              </div>
+            );
+          })}
+        </section>
         {sections.map((item) => {
           const Icon = item.icon;
           const children = resourceTree[item.id] ?? [];

@@ -138,7 +138,7 @@ export function YamlTab({
               <RotateCcw size={18} />
             </button>
           </span>
-          <span className="yaml-action-tooltip" data-tooltip="Reload YAML from cluster">
+          <span className="yaml-action-tooltip" data-tooltip-align="start" data-tooltip="Reload YAML from cluster">
             <AsyncActionButton className="icon-button yaml-icon-action" phase={reloadFeedback.phase} labels={labels} disabled={loading} onClick={() => void reloadFeedback.run(onReloadFromCluster)} />
           </span>
           <span className="yaml-action-tooltip" data-tooltip="Dry-run YAML">

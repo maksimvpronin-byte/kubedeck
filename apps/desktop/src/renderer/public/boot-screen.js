@@ -106,6 +106,7 @@
   #boot-screen, .boot-fill, .boot-skip { transition: none; }
 }
 :root, :root[data-theme="midnight"] { --boot-bg: #18212b; --boot-text: #e0e7ef; --boot-muted: #a3b2c4; --boot-border: #344455; --boot-accent: #4d94b7; --boot-danger: #f1b0b0; }
+:root[data-theme="deepblue"] { --boot-bg: #0a1220; --boot-text: #edf4fd; --boot-muted: #a7b9ce; --boot-border: #28374c; --boot-accent: #79b8ff; --boot-danger: #ff909a; }
 :root[data-theme="graphite"] { --boot-bg: #20252b; --boot-text: #dde3e8; --boot-muted: #aeb8c1; --boot-border: #3e4851; --boot-accent: #49a5cc; --boot-danger: #f1b0b0; }
 :root[data-theme="nord"] { --boot-bg: #242b38; --boot-text: #e5e9f0; --boot-muted: #b4bfce; --boot-border: #465264; --boot-accent: #88c0d0; --boot-danger: #f1b0b0; }
 :root[data-theme="forest"] { --boot-bg: #172623; --boot-text: #dce9e5; --boot-muted: #a6bbb5; --boot-border: #365149; --boot-accent: #5fb3a2; --boot-danger: #f1b0b0; }

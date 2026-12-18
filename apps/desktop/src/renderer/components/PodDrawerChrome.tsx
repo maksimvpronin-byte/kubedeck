@@ -94,6 +94,9 @@ export function PodDrawerTabs({ tabs, active, labels, llmLabel, onChange, t }: T
             aria-current={active === item ? "page" : undefined}
           >
             {drawerTabIcon(item)}
+            <span className="drawer-tab-label" aria-hidden="true">
+              {label}
+            </span>
           </button>
         );
       })}

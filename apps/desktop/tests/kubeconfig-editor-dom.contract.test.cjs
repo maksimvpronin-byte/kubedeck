@@ -42,7 +42,7 @@ async function openModal(content, onSaved = () => {}) {
   return { view, saves };
 }
 
-const saveButton = (view) => view.all("button").find((button) => button.textContent === "kubeconfig.save");
+const saveButton = (view) => view.all("button").find((button) => ["kubeconfig.save", "clusters.saveChanges"].includes(button.textContent));
 
 test("a CRLF kubeconfig opens unchanged and is saved back in CRLF", async (t) => {
   const saved = [];
@@ -70,6 +70,48 @@ test("an LF kubeconfig is saved in LF", async (t) => {
   editText(view, textarea, textarea.value.replace("6443", "6444"));
   await React.act(async () => saveButton(view).dispatchEvent(new domWindow.MouseEvent("click", { bubbles: true })));
   assert.equal(saves[0].content, lf.replace("6443", "6444"));
+});
+
+test("unified dialog shows identity fields below YAML and confirms only YAML changes", async (t) => {
+  const recorded = [];
+  const api = {
+    clusterKubeconfig: async () => ({ path: CLUSTER.kubeconfigPath, editable: true, content: CRLF_KUBECONFIG }),
+    saveClusterKubeconfig: async (...args) => {
+      recorded.push(args);
+      return { cluster: CLUSTER };
+    },
+  };
+  const tree = React.createElement(KubeconfigEditorModal, {
+    api,
+    cluster: CLUSTER,
+    t: (key) => key,
+    editIdentity: true,
+    onClose() {},
+    onSaved() {},
+    async onSaveIdentity(_cluster, name, label) {
+      recorded.push([name, label]);
+      return true;
+    },
+  });
+  let view;
+  await React.act(async () => {
+    view = mount(tree);
+  });
+  t.after(() => view.unmount());
+  assert.ok(view.first("section[role=dialog].kubeconfig-modal-unified"));
+  const editor = view.first(".editor-stub");
+  const [name, label] = view.all(".kubeconfig-identity input");
+  assert.ok(editor.compareDocumentPosition(name) & domWindow.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.ok(!view.first(".kubeconfig-confirm"));
+  view.type(name, "local");
+  view.type(label, "abc");
+  await React.act(async () => saveButton(view).dispatchEvent(new domWindow.MouseEvent("click", { bubbles: true })));
+  assert.deepEqual(recorded, [["local", "ABC"]]);
+  editText(view, editor, editor.value.replace("6443", "6444"));
+  assert.ok(saveButton(view).disabled, "changing YAML requires the current name");
+  view.type(view.first(".kubeconfig-confirm input"), CLUSTER.displayName);
+  await React.act(async () => saveButton(view).dispatchEvent(new domWindow.MouseEvent("click", { bubbles: true })));
+  assert.deepEqual(recorded[1], [CLUSTER.id, CRLF_KUBECONFIG.replace("6443", "6444"), CLUSTER.displayName, { displayName: "local", railLabel: "ABC" }]);
 });
 
 // The controller, with a gateway that refuses to open the cluster until its

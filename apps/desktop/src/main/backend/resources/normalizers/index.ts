@@ -7,7 +7,7 @@ import { nodeSummary } from "./node";
 import { podSummary } from "./pod";
 import { type JsonObject, isRecord, type ResourceRow, text } from "./primitives";
 import { roleBindingSummary, roleSummary, serviceAccountSummary } from "./rbac";
-import { cronJobSummary, daemonSetSummary, deploymentSummary, jobSummary } from "./workload";
+import { cronJobSummary, daemonSetSummary, deploymentSummary, jobSummary, statefulSetSummary } from "./workload";
 
 export type { JsonObject, ResourceRow } from "./primitives";
 export { meta } from "./primitives";
@@ -28,8 +28,8 @@ const NORMALIZERS: Record<string, (item: JsonObject) => ResourceRow> = {
   deployment: deploymentSummary,
   "deployments.apps": deploymentSummary,
   "deployment.apps": deploymentSummary,
-  statefulsets: deploymentSummary,
-  statefulset: deploymentSummary,
+  statefulsets: statefulSetSummary,
+  statefulset: statefulSetSummary,
   daemonsets: daemonSetSummary,
   daemonset: daemonSetSummary,
   replicasets: deploymentSummary,

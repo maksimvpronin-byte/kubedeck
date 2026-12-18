@@ -1139,3 +1139,203 @@
   overflow: auto;
   white-space: pre;
 }
+
+/* Help and About use shared spacing with natural line wrapping. */
+.deck-support-page {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  max-width: 1180px;
+  padding: 16px;
+  container-type: inline-size;
+}
+
+.deck-support-page .support-hero {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.support-hero h2,
+.support-hero p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.support-hero h2 {
+  font-size: clamp(19px, 4cqi, 29px);
+}
+
+.support-hero p,
+.support-diagnostics-copy {
+  color: var(--muted-strong);
+  line-height: 1.5;
+}
+
+.support-kicker,
+.support-hero .about-badge {
+  color: var(--focus-ring);
+  font-size: 12px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.help-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 600px;
+  padding: 2px 10px;
+  border: 1px solid var(--input-border);
+  border-radius: 7px;
+  background: var(--input-bg);
+  color: var(--muted);
+}
+
+.help-search svg {
+  flex: 0 0 auto;
+}
+
+.help-search input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding-inline: 2px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.help-search:focus-within {
+  border-color: var(--focus-ring);
+}
+.help-search input:focus-visible {
+  outline: 0;
+}
+
+.support-help-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  padding: 0;
+}
+
+.support-help-grid .help-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.help-guide-reference {
+  grid-column: 1 / -1;
+}
+.help-guide-number {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--focus-ring);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.help-text-button {
+  display: block;
+  max-width: 100%;
+  border: 0;
+  padding: 7px 0;
+  background: transparent;
+  color: var(--focus-ring);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.support-help-grid .help-card .help-guide-steps {
+  margin-top: 7px;
+}
+.support-help-faq .help-faq-item {
+  padding: 5px 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.support-help-faq h4 {
+  margin: 6px 0;
+}
+.support-help-faq > .secondary-btn {
+  margin-top: 9px;
+  max-width: 100%;
+  white-space: normal;
+}
+.about-version-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.support-version {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--focus-ring);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.support-about-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+
+.support-about-grid .about-row {
+  grid-template-columns: minmax(84px, 0.8fr) minmax(0, 1fr);
+  align-items: start;
+}
+
+.support-about-grid .about-row dt,
+.support-about-grid .about-row dd {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.support-about-grid .path-row > button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+.support-about-grid .about-card-actions button {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  height: auto;
+  min-height: 32px;
+}
+.support-detail-list {
+  margin: 0;
+}
+.support-details summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.support-details[open] summary {
+  margin-bottom: 10px;
+}
+.support-refresh {
+  margin-bottom: 10px;
+}
+
+@container (max-width: 650px) {
+  .support-about-grid,
+  .support-build-grid,
+  .support-help-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

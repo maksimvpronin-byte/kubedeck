@@ -247,3 +247,174 @@
   padding: 0 10px;
   border-radius: 8px;
 }
+
+/* Cluster manager: stable columns, with a nearby editor instead of a modal. */
+.settings-content > .cluster-manager {
+  container-type: inline-size;
+}
+
+.cluster-manager > header {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.cluster-manager > header p {
+  margin: 4px 0 0;
+}
+
+.cluster-manager-content {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  align-items: start;
+}
+
+.cluster-manager-list {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.cluster-manager-list:empty {
+  display: none;
+}
+
+.cluster-manager-grid {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) minmax(72px, 0.43fr) minmax(95px, 0.52fr) 145px;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+}
+
+.cluster-manager-head {
+  background: var(--panel-muted);
+  border-radius: 8px 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cluster-manager-row {
+  border-top: 1px solid var(--border);
+}
+
+.cluster-manager-row.is-current,
+.cluster-manager-row.is-editing {
+  background: var(--surface-active);
+}
+
+.cluster-manager-row.is-editing,
+.cluster-manager-row.is-drop-target {
+  box-shadow: inset 0 0 0 1px var(--primary-border);
+}
+
+.cluster-manager-row.is-dragging {
+  opacity: 0.55;
+}
+
+.cluster-manager-row .cluster-drag-handle {
+  grid-area: auto;
+  width: 28px;
+  min-width: 28px;
+}
+
+.cluster-manager-row .cluster-card-info {
+  grid-area: auto;
+}
+
+.cluster-manager-row .cluster-card-info small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.cluster-manager-label {
+  justify-self: start;
+  padding: 3px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--panel-muted);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.cluster-manager-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.2;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cluster-manager-status i {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.cluster-manager-status.connected {
+  color: var(--success-text);
+}
+
+.cluster-manager-status.connected i {
+  background: currentColor;
+}
+
+.cluster-manager-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 5px;
+}
+
+.cluster-manager-actions button {
+  padding-inline: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.cluster-manager-row .cluster-manager-grid[tabindex="0"] {
+  cursor: default;
+}
+
+.cluster-manager[hidden] {
+  display: none;
+}
+
+@container (max-width: 510px) {
+  .cluster-manager-head {
+    display: none;
+  }
+
+  .cluster-manager-row .cluster-manager-grid {
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    grid-template-areas: "handle info label" "handle status actions";
+  }
+
+  .cluster-manager-row .cluster-drag-handle {
+    grid-area: handle;
+  }
+  .cluster-manager-row .cluster-card-info {
+    grid-area: info;
+  }
+  .cluster-manager-row .cluster-manager-label {
+    grid-area: label;
+    justify-self: end;
+  }
+  .cluster-manager-status {
+    grid-area: status;
+  }
+  .cluster-manager-grid .cluster-manager-actions {
+    grid-area: actions;
+    width: auto;
+  }
+}

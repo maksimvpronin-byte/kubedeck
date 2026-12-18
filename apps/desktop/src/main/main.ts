@@ -164,6 +164,7 @@ function resolveWindowIcon() {
 const THEME_BACKGROUNDS: Record<string, string> = {
   midnight: "#18212b",
   graphite: "#20252b",
+  deepblue: "#0a1220",
   nord: "#242b38",
   forest: "#172623",
   plum: "#25212b",

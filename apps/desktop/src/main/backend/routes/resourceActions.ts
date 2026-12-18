@@ -1,3 +1,4 @@
+import { deleteArgs } from "../../../shared/resourceDelete";
 import { requestAbortSignal } from "../requestCancellation";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AuditStore } from "../audit/auditStore";
@@ -98,12 +99,7 @@ export interface ResourceActionPlan {
 
 type CacheInvalidator = (clusterId: string) => Promise<void>;
 
-// A pod is removed at once rather than after its grace period. Several names
-// may share one command when they share a namespace.
-export function deleteArgs(resource: string, names: string[], namespace: string): string[] {
-  const forceArgs = ["pod", "pods"].includes(resource) ? ["--force", "--grace-period=0"] : [];
-  return ["delete", resource, ...names, ...forceArgs, "--wait=false", ...(namespace !== "_cluster" ? ["-n", namespace] : [])];
-}
+export { deleteArgs };
 
 // Several nodes may share one command when they get the same changes.
 export function labelArgs(names: string[], changes: NodeLabelChanges): string[] {

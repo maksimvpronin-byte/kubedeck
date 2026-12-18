@@ -1418,3 +1418,64 @@ test("cache counters distinguish expired revisions, cache hits, evictions and re
   );
   assert.ok(stats.find((s) => s.clusterId === "two").evictions >= 2);
 });
+
+test("workload status agrees across the normalized row, list chips and details", () => {
+  const { loadComponent, React } = require("./helpers/dom.cjs");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const { ResourceSummary } = loadComponent("components/ResourceSummary.tsx");
+  const { WorkloadConditions } = loadComponent("components/resourceTable/StatusCells.tsx");
+  const tone = require("./helpers/renderer.cjs").loadTypeScript("utils/kubernetesStatusTone.ts").kubernetesStatusTone;
+  const metadata = { name: "web", generation: 5 };
+  const spec = { replicas: 2 };
+  const counts = { replicas: 2, readyReplicas: 2, availableReplicas: 2, updatedReplicas: 2, observedGeneration: 5 };
+  const available = { type: "Available", status: "True" };
+  const progressing = (reason, status = "True") => ({ type: "Progressing", status, reason });
+  const deployment = (status = {}, conditions = [available, progressing("NewReplicaSetAvailable")]) =>
+    normalizeResourceItems("deployments", [{ metadata, spec, status: { ...counts, ...status, conditions } }])[0];
+
+  const complete = deployment();
+  assert.equal(complete.status, "Available");
+  assert.equal(tone(complete), "success");
+  const chips = renderToStaticMarkup(React.createElement(WorkloadConditions, { row: complete }));
+  assert.match(chips, /is-success[^>]*NewReplicaSetAvailable[^>]*>Rollout complete/);
+  const details = renderToStaticMarkup(React.createElement(ResourceSummary, { resource: "deployments", row: complete, now: 0 }));
+  assert.match(details, /is-success[^>]*>[\s\S]{0,180}>Status<[\s\S]{0,180}>Available</);
+
+  assert.equal(tone(deployment({ observedGeneration: 4 })), "pending");
+  assert.equal(tone(deployment({ updatedReplicas: 1 })), "pending");
+  assert.equal(tone(deployment({}, [available, progressing("ReplicaSetUpdated")])), "pending");
+  assert.equal(tone(deployment({}, [available, progressing("ProgressDeadlineExceeded", "False")])), "danger");
+  assert.equal(tone(deployment({}, [available, progressing("ReplicaSetUpdated"), { type: "ReplicaFailure", status: "True", reason: "FailedCreate" }])), "danger");
+  assert.equal(tone(deployment({}, [{ type: "Available", status: "False" }])), "danger");
+
+  const row = (kind, status, overrides = {}) => normalizeResourceItems(kind, [{ metadata, spec: { ...spec, ...overrides }, status }])[0];
+  assert.equal(tone(row("replicasets", { ...counts, updatedReplicas: undefined })), "success");
+  assert.equal(tone(row("statefulsets", { ...counts, updateRevision: "v2", updatedReplicas: 1 })), "pending");
+  assert.equal(tone(row("statefulsets", { ...counts, updateRevision: "v2", updatedReplicas: 1 }, { updateStrategy: { rollingUpdate: { partition: 1 } } })), "success");
+  assert.equal(tone(row("statefulsets", { ...counts, updateRevision: "v2", updatedReplicas: 1 }, { updateStrategy: { type: "OnDelete" } })), "success");
+  assert.equal(tone(row("daemonsets", { desiredNumberScheduled: 2, numberReady: 2, numberAvailable: 2, updatedNumberScheduled: 2 })), "success");
+  assert.equal(tone(row("daemonsets", { desiredNumberScheduled: 2, numberReady: 2, numberAvailable: 2, updatedNumberScheduled: 1 })), "pending");
+  assert.equal(tone(row("daemonsets", { desiredNumberScheduled: 0 })), "neutral");
+  assert.equal(
+    tone(
+      row("nodes", {
+        conditions: [
+          { type: "Ready", status: "True" },
+          { type: "DiskPressure", status: "True" },
+        ],
+      }),
+    ),
+    "pending",
+  );
+  assert.equal(
+    tone(
+      row("nodes", {
+        conditions: [
+          { type: "Ready", status: "False" },
+          { type: "DiskPressure", status: "True" },
+        ],
+      }),
+    ),
+    "danger",
+  );
+});

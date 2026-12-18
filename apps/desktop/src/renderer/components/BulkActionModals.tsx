@@ -1,4 +1,7 @@
 import { X } from "lucide-react";
+import { deleteArgs, formatKubectlDeletePreview, isForcedPodDelete } from "../../shared/resourceDelete";
+import type { ResourceRow } from "../types";
+import { CommandPreviewBlock } from "./CommandPreviewBlock";
 import type { BulkDeleteTarget, NodeActionConfirmation } from "../hooks/useBulkResourceActions";
 import { bulkDeleteListText, bulkDeleteNamespaceSummary, nodeActionLabel, resourceIdentityLabel } from "../hooks/useBulkResourceActions";
 
@@ -11,6 +14,17 @@ interface Props {
   onConfirmBulkDelete: () => void;
   onCloseNodeAction: () => void;
   onConfirmNodeAction: () => void;
+}
+
+export function bulkDeleteCommands(resource: string, rows: ResourceRow[]): string {
+  const namesByNamespace = new Map<string, string[]>();
+  for (const row of rows) {
+    const scope = String(row.namespace || "_cluster");
+    const names = namesByNamespace.get(scope) ?? [];
+    names.push(row.name);
+    namesByNamespace.set(scope, names);
+  }
+  return [...namesByNamespace].map(([scope, names]) => formatKubectlDeletePreview([...deleteArgs(resource, names, scope), "-o", "name"])).join("\n");
 }
 
 export function BulkActionModals(props: Props) {
@@ -94,9 +108,13 @@ export function BulkActionModals(props: Props) {
             </header>
             <div className="confirm-body">
               <p>
-                {t("bulkDelete.text")} <strong>{bulkDelete.rows.length}</strong>. {bulkDelete.resource === "pods" ? t("bulkDelete.forcePodWarning") : t("bulkDelete.warning")}
+                {t("bulkDelete.text")} <strong>{bulkDelete.rows.length}</strong>. {isForcedPodDelete(bulkDelete.resource) ? t("bulkDelete.forcePodWarning") : t("bulkDelete.warning")}
               </p>
-              <div className="bulk-delete-meta" aria-label="Bulk delete scope">
+              {["namespace", "namespaces"].includes(bulkDelete.resource) ? <p>{t("bulkDelete.namespaceWarning")}</p> : null}
+              <div className="bulk-delete-meta" aria-label={t("bulkDelete.scope")}>
+                <span>
+                  {t("bulkDelete.cluster")}: <strong>{bulkDelete.clusterName ?? bulkDelete.clusterId}</strong>
+                </span>
                 <span>
                   {t("bulkDelete.resource")}: <strong>{bulkDelete.resource}</strong>
                 </span>
@@ -111,6 +129,8 @@ export function BulkActionModals(props: Props) {
                 </button>
               </div>
               <pre className="bulk-delete-list">{bulkDeleteListText(bulkDelete.resource, bulkDelete.rows)}</pre>
+              <p className="muted">{t("bulkDelete.noWait")}</p>
+              <CommandPreviewBlock command={bulkDeleteCommands(bulkDelete.resource, bulkDelete.rows)} label={t("bulkDelete.command")} copyLabel={t("bulkDelete.copyCommand")} />
             </div>
             <footer>
               <button onClick={props.onCloseBulkDelete}>{t("common.cancel")}</button>

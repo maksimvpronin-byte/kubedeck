@@ -96,7 +96,11 @@ export async function writeRenameCluster(request: IncomingMessage, response: Ser
       return;
     }
 
-    const cluster = configStore.renameCluster(clusterId, body.displayName);
+    if (body.railLabel !== undefined && typeof body.railLabel !== "string") {
+      writeError(response, 422, "INVALID_REQUEST", "railLabel must be a string");
+      return;
+    }
+    const cluster = configStore.renameCluster(clusterId, body.displayName, body.railLabel);
     auditStore.append({
       action: "cluster.rename",
       status: "success",

@@ -62,8 +62,9 @@ export function buildResourceTableColumns(t: (key: string) => string): Record<st
       { key: "type", label: t("col.type") },
       { key: "reason", label: t("col.reason") },
       { key: "object", label: t("col.object") },
-      { key: "message", label: t("col.message") },
-      { key: "createdAt", label: t("col.age") },
+      { key: "message", label: t("col.message"), keepVisibleWhenCompact: true },
+      { key: "count", label: t("diagnostics.events.count") },
+      { key: "createdAt", label: t("diagnostics.events.lastSeen") },
     ],
     customresourcedefinitions: [
       { key: "group", label: t("col.group") },
