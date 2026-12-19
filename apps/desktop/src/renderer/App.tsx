@@ -1,5 +1,5 @@
 import type { CSSProperties, Dispatch, MouseEvent as ReactMouseEvent, SetStateAction } from "react";
-import { lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AppCommandPalette } from "./components/AppCommandPalette";
 import { AppResourceWorkspace } from "./components/AppResourceWorkspace";
 import { AppSectionRouter } from "./components/AppSectionRouter";
@@ -40,7 +40,7 @@ import { isPlaceholderSection, normalizeStoredSection, resourceLabel, resourceTr
 import type { ApiKeyUpdate, Cluster, ErrorInfo, NavigationGuard, ResourceRow, Section, Settings } from "./types";
 import { loadUiState } from "./uiState";
 import { asErrorInfo } from "./utils/errors";
-import { findResourceDefinition, groupCrds } from "./utils/kubeResources";
+import { findResourceDefinition, groupCrds, resourceScopeKey } from "./utils/kubeResources";
 import { pageHidden } from "./utils/pageVisibility";
 import { getAutoRefreshIntervalSeconds, shouldPollResources } from "./utils/refresh";
 import { buildResourceTableColumns } from "./utils/resourceTableColumns";
@@ -75,6 +75,7 @@ export function App() {
   const pinNextSelectionRef = useRef(false);
   const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(initialUiState.expandedSections ?? ["namespaces", "rbac", "workloads", "network", "storage", "config", "crd"]));
   const [expandedCrdGroups, setExpandedCrdGroups] = useState<Set<string>>(new Set(initialUiState.expandedCrdGroups ?? []));
+  const cancelTabRef = useRef<() => void>(() => undefined);
   const loadResourcesRef = useRef<number | null>(null);
   const actionReloadRef = useRef<(clusterId: string, resource: string, namespaces: string[]) => Promise<void>>(async () => undefined);
   const setSelectedPod = useCallback<Dispatch<SetStateAction<ResourceRow | null>>>(
@@ -145,6 +146,7 @@ export function App() {
   // as an unhandled rejection besides.
   const openClusterFromUi = useCallback(
     (cluster: Cluster) => {
+      cancelTabRef.current();
       void openCluster(cluster).catch(() => undefined);
     },
     [openCluster],
@@ -264,7 +266,16 @@ export function App() {
     resourceLoadFailure && resourceLoadFailure.clusterId === activeCluster?.id && resourceLoadFailure.resource === resourceTab
       ? { message: resourceLoadFailure.error.message, staleSince: resourceLoadFailure.staleSince }
       : null;
+  const tableScope = resourceScopeKey(activeCluster?.id ?? "", resourceTab, selectedNamespaces);
+  const previousTable = useRef({ cluster: activeCluster?.id, scope: tableScope });
+  useLayoutEffect(() => {
+    const previous = previousTable.current;
+    previousTable.current = { cluster: activeCluster?.id, scope: tableScope };
+    if (previous.cluster !== activeCluster?.id) setRows({});
+    else if (previous.scope !== tableScope) setRows((current) => (current[resourceTab]?.length ? { ...current, [resourceTab]: [] } : current));
+  }, [tableScope, activeCluster?.id, resourceTab]);
   actionReloadRef.current = async (clusterId, resource, targetNamespaces) => {
+    if (resourceScopeKey(clusterId, resource, targetNamespaces) !== tableScope) return;
     await loadResources(clusterId, resource, targetNamespaces);
   };
 
@@ -292,7 +303,13 @@ export function App() {
     enabled: isResourceTableView && activeClusterConnected,
     refresh: loadResources,
   });
-  const { openResourceLocator, openRelatedResource, consumeKeepSelection, keepCurrentSelection, cancelResourceNavigation } = useResourceNavigation({
+  const {
+    openResourceLocator,
+    openRelatedResource,
+    consumeKeepSelection,
+    keepCurrentSelection,
+    cancelResourceNavigation: cancelLookup,
+  } = useResourceNavigation({
     api,
     activeCluster,
     resourceTab,
@@ -310,6 +327,7 @@ export function App() {
     rememberedNamespaces: activeCluster ? (selectedNamespacesByClusterId[activeCluster.id] ?? ["all"]) : ["all"],
     setError,
     canNavigate: confirmDrawerNavigation,
+    onLocatorOpen: () => cancelTabRef.current(),
   });
 
   useEffect(() => {
@@ -359,6 +377,10 @@ export function App() {
     }
   }
 
+  const cancelResourceNavigation = useCallback(() => {
+    cancelTabRef.current();
+    cancelLookup();
+  }, [cancelLookup]);
   const { selectSection, selectTreeResource, toggleSection, toggleCrdGroup } = useSectionNavigation({
     selectedNamespaces,
     resourceDefinitions,
@@ -397,6 +419,7 @@ export function App() {
     setActiveResourceTabId,
     activeResourceWorkspaceTab,
     displayedResourceWorkspaceTab,
+    cancelTabActivation,
     activateResourceTab,
     openLogsResource,
     closeResourceTab,
@@ -418,10 +441,12 @@ export function App() {
     setError,
     confirmDrawerNavigation,
     keepCurrentSelection,
+    cancelLookup,
     openCluster,
     drawerDirtyRef,
     pinNextSelectionRef,
   });
+  cancelTabRef.current = cancelTabActivation;
   const commandItems = useCommandPaletteItems({
     open: commandPaletteOpen,
     t,
@@ -722,6 +747,7 @@ export function App() {
             <AppResourceWorkspace
               api={api}
               clusterId={activeCluster?.id ?? null}
+              clusterName={headerCluster?.displayName}
               width={drawerWidth}
               tabs={resourceWorkspaceTabs}
               activeTabId={activeResourceTabId}
@@ -735,7 +761,7 @@ export function App() {
               onCloseTab={closeResourceTab}
               onResize={setDrawerWidth}
               onActionComplete={() => {
-                if (activeCluster) loadResources(activeCluster.id, selectedResource, selectedNamespaces);
+                if (activeCluster) void reloadActionResources(activeCluster.id, selectedResource, selectedNamespaces);
               }}
               onOpenRelated={openRelatedResource}
               onDeleteRelatedPods={(rows) => bulkActions.requestBulkDelete("pods", rows)}

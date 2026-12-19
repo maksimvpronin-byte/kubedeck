@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, MouseEvent as ReactMouseEvent, MutableRefObject, SetStateAction } from "react";
 import type { ApiClient } from "../api";
 import type { SelectedResourceTarget } from "./useResourceNavigation";
@@ -28,6 +28,7 @@ interface Options {
   setError: Dispatch<SetStateAction<ErrorInfo | null>>;
   confirmDrawerNavigation: NavigationGuard;
   keepCurrentSelection: () => void;
+  cancelLookup?: () => void;
   openCluster: (cluster: Cluster) => Promise<void> | void;
   drawerDirtyRef: MutableRefObject<boolean>;
   pinNextSelectionRef: MutableRefObject<boolean>;
@@ -47,14 +48,30 @@ export function useResourceWorkspaceTabs({
   setError,
   confirmDrawerNavigation,
   keepCurrentSelection,
+  cancelLookup,
   openCluster,
   drawerDirtyRef,
   pinNextSelectionRef,
 }: Options) {
-  const [resourceWorkspaceTabs, setResourceWorkspaceTabs] = useState<ResourceWorkspaceTab[]>([]);
+  const [savedTabs, setResourceWorkspaceTabs] = useState<ResourceWorkspaceTab[]>([]);
+  const resourceWorkspaceTabs = useMemo(
+    () =>
+      savedTabs.map((tab) => {
+        const label = clusters.find((cluster) => cluster.id === tab.clusterId)?.displayName;
+        return label && label !== tab.clusterName ? { ...tab, clusterName: label } : tab;
+      }),
+    [savedTabs, clusters],
+  );
   const [activeResourceTabId, setActiveResourceTabId] = useState<string | null>(null);
   const [drawerTabMemory, setDrawerTabMemory] = useState<DrawerTabMemory>({});
   const resourceActivationRef = useRef(0);
+  const pendingActivation = useRef<AbortController | null>(null);
+  const cancelTabActivation = useCallback(() => {
+    resourceActivationRef.current++;
+    pendingActivation.current?.abort();
+    pendingActivation.current = null;
+  }, []);
+  useEffect(() => cancelTabActivation, [cancelTabActivation]);
   const latestTabs = useRef(resourceWorkspaceTabs);
   latestTabs.current = resourceWorkspaceTabs;
 
@@ -78,6 +95,7 @@ export function useResourceWorkspaceTabs({
   useEffect(() => {
     if (!activeCluster || !selectedTarget || selectedTarget.clusterId !== activeCluster.id) return;
     if (!pinNextSelectionRef.current) return;
+    cancelTabActivation();
     pinNextSelectionRef.current = false;
     const id = resourceWorkspaceTabId(activeCluster.id, selectedTarget.resource, selectedTarget.row);
     const candidate: ResourceWorkspaceTab = {
@@ -103,12 +121,16 @@ export function useResourceWorkspaceTabs({
   const showResourceTab = useCallback(
     async (tab: ResourceWorkspaceTab, returningLogs?: AbortSignal) => {
       if (returningLogs?.aborted) return false;
+      cancelTabActivation();
+      cancelLookup?.();
       const cluster = clusters.find((item) => item.id === tab.clusterId);
       if (!cluster || !api) {
         if (!returningLogs) setResourceWorkspaceTabs((current) => current.map((item) => (item.id === tab.id ? { ...item, status: "unavailable" } : item)));
         return false;
       }
-      const requestId = ++resourceActivationRef.current;
+      const requestId = resourceActivationRef.current;
+      const controller = new AbortController();
+      pendingActivation.current = controller;
       if (!returningLogs) {
         drawerDirtyRef.current = false;
         setActiveResourceTabId(tab.id);
@@ -129,17 +151,19 @@ export function useResourceWorkspaceTabs({
       if (returningLogs?.aborted || resourceActivationRef.current !== requestId) return false;
       if (!returningLogs) {
         keepCurrentSelection();
-        setSelectedTarget({ clusterId: tab.clusterId, resource: tab.resource, row: tab.row });
+        setSelectedTarget(null);
         setSection(tab.section);
         setResourceTab(tab.resource);
       }
       try {
-        const response = await api.resources(tab.clusterId, tab.resource, tab.namespace, returningLogs);
+        const response = await api.resources(tab.clusterId, tab.resource, tab.namespace, returningLogs ? AbortSignal.any([controller.signal, returningLogs]) : controller.signal);
         if (returningLogs?.aborted || resourceActivationRef.current !== requestId) return false;
+        // Only locators without a Kubernetes UID may resolve by name.
+        const hasUid = Boolean(tab.row.uid && !tab.row.uid.includes(":"));
         const row = response.items.find((item) =>
           returningLogs
             ? resourceWorkspaceTabId(tab.clusterId, tab.resource, item) === tab.id
-            : item.uid === tab.row.uid || (item.name === tab.row.name && String(item.namespace || "_cluster") === tab.namespace),
+            : item.name === tab.row.name && String(item.namespace || "_cluster") === tab.namespace && (!hasUid || item.uid === tab.row.uid),
         );
         if (returningLogs) {
           if (!row) return false;
@@ -163,7 +187,7 @@ export function useResourceWorkspaceTabs({
         return false;
       }
     },
-    [api, activeCluster?.id, clusters, keepCurrentSelection, openCluster],
+    [api, activeCluster?.id, clusters, keepCurrentSelection, openCluster, cancelLookup, cancelTabActivation],
   );
 
   const activateResourceTab = useCallback((tab: ResourceWorkspaceTab) => confirmDrawerNavigation(() => showResourceTab(tab), tab.section), [confirmDrawerNavigation, showResourceTab]);
@@ -187,6 +211,7 @@ export function useResourceWorkspaceTabs({
     const result = closeResourceWorkspaceTab(resourceWorkspaceTabs, activeResourceTabId, id);
     setResourceWorkspaceTabs(result.tabs);
     if (!closingActiveTab) return;
+    cancelTabActivation();
     drawerDirtyRef.current = false;
     setActiveResourceTabId(result.activeId);
     const next = result.tabs.find((tab) => tab.id === result.activeId);
@@ -214,6 +239,7 @@ export function useResourceWorkspaceTabs({
   }
 
   function removeClusterResourceTabs(clusterId: string) {
+    if (activeResourceWorkspaceTab?.clusterId === clusterId) cancelTabActivation();
     const remaining = resourceWorkspaceTabs.filter((tab) => tab.clusterId !== clusterId);
     setResourceWorkspaceTabs(remaining);
     setActiveResourceTabId((current) => (remaining.some((tab) => tab.id === current) ? current : (remaining[0]?.id ?? null)));
@@ -224,6 +250,7 @@ export function useResourceWorkspaceTabs({
   }, []);
 
   return {
+    cancelTabActivation,
     resourceWorkspaceTabs,
     setResourceWorkspaceTabs,
     activeResourceTabId,

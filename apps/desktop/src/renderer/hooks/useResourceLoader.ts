@@ -86,6 +86,10 @@ export function useResourceLoader({
   setError,
   setLoadFailure,
 }: UseResourceLoaderOptions) {
+  const viewKey = resourceScopeKey(activeCluster?.id ?? "", resource, namespaces);
+  const view = useRef({ key: viewKey });
+  if (view.current.key !== viewKey) view.current = { key: viewKey };
+  const owner = view.current;
   const tableBasesRef = useRef<Array<TableBase<ResourceRow> | undefined>>([]);
   const abortRef = useRef<AbortController | null>(null);
   const requestSequenceRef = useRef(0);
@@ -104,7 +108,7 @@ export function useResourceLoader({
 
   const load = useCallback<ResourceLoad>(
     async (clusterId = activeCluster?.id, nextResource = resource, nextNamespaces: string | string[] = namespaces, silent = false, full = false) => {
-      if (!api || !clusterId || nextResource === "port-forwards") return false;
+      if (view.current !== owner || !api || !clusterId || clusterId !== activeCluster?.id || nextResource === "port-forwards") return false;
 
       const normalizedNamespaces = normalizeNamespaceSelection(nextNamespaces);
       const scopeKey = resourceScopeKey(clusterId, nextResource, normalizedNamespaces);
@@ -161,7 +165,7 @@ export function useResourceLoader({
           forceRefresh: true,
           ...(incremental ? { tableBases: tableBasesRef.current } : {}),
         });
-        if (requestSequenceRef.current !== requestId) return false;
+        if (view.current !== owner || requestSequenceRef.current !== requestId) return false;
         tableBasesRef.current = incremental ? responses.map((response) => response.tableBase) : [];
         const items = responses.length === 1 ? responses[0].items : responses.flatMap((response) => response.items);
         setRows((current) => {
@@ -175,7 +179,7 @@ export function useResourceLoader({
         setUnavailableCluster((current) => (current?.id === clusterId ? null : current));
         return true;
       } catch (error) {
-        if (requestSequenceRef.current !== requestId) return false;
+        if (view.current !== owner || requestSequenceRef.current !== requestId) return false;
         tableBasesRef.current = [];
         if (isAbortError(error)) {
           if (timedOut) {
@@ -235,7 +239,7 @@ export function useResourceLoader({
         if (requestSequenceRef.current === requestId) {
           if (abortRef.current === controller) abortRef.current = null;
           if (inFlightScopeRef.current === scopeKey) inFlightScopeRef.current = null;
-          if (pendingSilentRefreshRef.current) {
+          if (view.current === owner && pendingSilentRefreshRef.current) {
             const reloadFull = pendingSilentRefreshRef.current === "full";
             pendingSilentRefreshRef.current = null;
             void loadRef.current?.(clusterId, nextResource, normalizedNamespaces, true, reloadFull);
@@ -243,7 +247,7 @@ export function useResourceLoader({
         }
       }
     },
-    [api, activeCluster, resource, namespaces, setRows, setNamespaces, setActiveCluster, setUnavailableCluster, setSelectedRow, clearPendingActions, setLoading, setError, setLoadFailure],
+    [owner, api, activeCluster, resource, namespaces, setRows, setNamespaces, setActiveCluster, setUnavailableCluster, setSelectedRow, clearPendingActions, setLoading, setError, setLoadFailure],
   );
   loadRef.current = load;
   return load;

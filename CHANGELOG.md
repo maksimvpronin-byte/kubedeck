@@ -1,3 +1,9 @@
+## 3.3.3 - Cluster isolation and reliable resource tabs
+
+- Finishing a bulk operation after switching clusters or namespaces leaves the current table and selection intact.
+- If saving cluster settings fails after a kubeconfig replacement, KubeDeck restores the previous file and releases cached connections.
+- Pinned tabs check the resource UID before reopening, ignore late responses after closing, and show the current cluster name after a rename.
+
 ## 3.3.2 - Clearer action scope and consistent cluster status
 
 - Single-resource delete and Pod restart confirmations identify the cluster, namespace and resource without offering a shell command.

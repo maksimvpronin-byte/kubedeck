@@ -313,3 +313,46 @@ test("a tab whose cluster cannot be opened stops loading and says so", async (t)
   assert.equal(w.hook().resourceWorkspaceTabs[0].status, "unavailable", "not left spinning on loading");
   assert.deepEqual(w.named("resources"), [], "nothing is asked of a cluster that did not open");
 });
+
+test("a pinned Pod never adopts the UID of a replacement and reflects cluster renames", async (t) => {
+  const row = podRow("web-0");
+  const w = workspace(t, { resources: async () => ({ items: [{ ...row, uid: "replacement" }] }) });
+  w.pinNextSelectionRef.current = true;
+  await w.select(target(row));
+  w.state.clusters = [{ ...CLUSTER, displayName: "renamed" }];
+  await w.rerender();
+  assert.equal(w.hook().displayedResourceWorkspaceTab.clusterName, "renamed");
+  assert.equal(w.hook().resourceWorkspaceTabs[0].clusterName, "renamed");
+  w.events.length = 0;
+  await w.act(() => w.hook().activateResourceTab(w.hook().resourceWorkspaceTabs[0]));
+  assert.equal(w.hook().resourceWorkspaceTabs[0].status, "not-found");
+  assert.equal(
+    w.named("setSelectedTarget").some((e) => e.args[0]),
+    false,
+  );
+});
+
+test("closing the final tab ignores a late response even when the client ignores cancellation", async (t) => {
+  let resolve;
+  const w = workspace(t, {
+    resources: () =>
+      new Promise((r) => {
+        resolve = r;
+      }),
+  });
+  w.pinNextSelectionRef.current = true;
+  await w.select(target(podRow("web-0")));
+  const tab = w.hook().resourceWorkspaceTabs[0];
+  let pending;
+  await w.act(() => {
+    pending = w.hook().activateResourceTab(tab);
+  });
+  await w.act(() => w.hook().closeResourceTab(tab.id));
+  w.events.length = 0;
+  await w.act(async () => {
+    resolve({ items: [tab.row] });
+    await pending;
+  });
+  assert.equal(w.hook().resourceWorkspaceTabs.length, 0);
+  assert.deepEqual(w.named("setSelectedTarget"), []);
+});

@@ -422,15 +422,15 @@ export class ConfigStore {
     const temporaryPath = `${this.paths.config}.${process.pid}.${Date.now()}.tmp`;
     const backupPath = path.join(this.paths.root, "config.backup.json");
 
-    fs.writeFileSync(temporaryPath, serialized, "utf8");
+    fs.writeFileSync(temporaryPath, serialized, { encoding: "utf8", mode: 0o600 });
 
     try {
       if (createBackup && fs.existsSync(this.paths.config)) {
         fs.copyFileSync(this.paths.config, backupPath);
         if (process.platform !== "win32") fs.chmodSync(backupPath, 0o600);
       }
+      if (process.platform !== "win32") fs.chmodSync(temporaryPath, 0o600);
       fs.renameSync(temporaryPath, this.paths.config);
-      if (process.platform !== "win32") fs.chmodSync(this.paths.config, 0o600);
     } catch (error) {
       fs.rmSync(temporaryPath, { force: true });
       throw error;
@@ -629,7 +629,12 @@ export class ConfigStore {
     return { path: cluster.kubeconfigPath, editable, content: fs.readFileSync(cluster.kubeconfigPath, "utf8"), sizeBytes: stat.size };
   }
 
-  writeKubeconfig(clusterId: string, content: string, identity?: { displayName: string; railLabel: string }): { cluster: Cluster; path: string; sizeBytes: number; backupPath: string } {
+  writeKubeconfig(
+    clusterId: string,
+    content: string,
+    identity?: { displayName: string; railLabel: string },
+    onReplaced?: () => void,
+  ): { cluster: Cluster; path: string; sizeBytes: number; backupPath: string } {
     const { cluster, editable } = this.editableKubeconfig(clusterId);
     if (!editable) {
       throw new KubeconfigEditError("KUBECONFIG_NOT_EDITABLE", "Only kubeconfig copies managed by KubeDeck can be edited");
@@ -642,24 +647,8 @@ export class ConfigStore {
 
     const target = cluster.kubeconfigPath;
     const backupPath = `${target}.bak`;
-    const temporaryTarget = `${target}.${process.pid}.${Date.now()}.tmp`;
-
-    try {
-      fs.copyFileSync(target, backupPath);
-      fs.chmodSync(backupPath, 0o600);
-    } catch {
-      // A missing previous copy must not block writing a valid kubeconfig.
-    }
-
-    try {
-      fs.writeFileSync(temporaryTarget, content, { encoding: "utf8", mode: 0o600 });
-      fs.renameSync(temporaryTarget, target);
-      fs.chmodSync(target, 0o600);
-    } catch (error) {
-      fs.rmSync(temporaryTarget, { force: true });
-      throw error;
-    }
-
+    const temporaryTarget = target + "." + randomUUID() + ".tmp";
+    const temporaryBackup = temporaryTarget + ".bak";
     const config = this.load();
     const stored = this.getCluster(clusterId, config);
     if (identity) {
@@ -669,7 +658,36 @@ export class ConfigStore {
       else delete stored.railLabel;
     }
     stored.updatedAt = utcNow();
-    this.save(config);
+    // Never replace a readable file without a rollback copy. A missing file
+    // may be recreated, but a permissions error must stop the write.
+    let hadOriginal = true;
+    try {
+      fs.writeFileSync(temporaryTarget, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      try {
+        fs.copyFileSync(target, temporaryBackup, fs.constants.COPYFILE_EXCL);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        hadOriginal = false;
+      }
+      if (hadOriginal) {
+        fs.chmodSync(temporaryBackup, 0o600);
+        fs.renameSync(temporaryBackup, backupPath);
+      }
+      fs.renameSync(temporaryTarget, target);
+    } catch (error) {
+      fs.rmSync(temporaryTarget, { force: true });
+      fs.rmSync(temporaryBackup, { force: true });
+      throw error;
+    }
+
+    try {
+      onReplaced?.();
+      this.save(config);
+    } catch (error) {
+      if (hadOriginal) fs.renameSync(backupPath, target);
+      else fs.rmSync(target, { force: true });
+      throw error;
+    }
 
     return { cluster: stored, path: target, sizeBytes, backupPath };
   }

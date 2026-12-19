@@ -114,7 +114,7 @@ test("switching clusters drops a confirmation so it cannot be answered on the ot
   assert.equal(calls.length, 0);
 });
 
-test("a delete that already started reloads the cluster it was confirmed on", async (t) => {
+test("a late delete result cannot replace the new cluster table", async (t) => {
   let resolveAction = null;
   const calls = [];
   const h = await actions(t, {
@@ -138,11 +138,11 @@ test("a delete that already started reloads the cluster it was confirmed on", as
     resolveAction({ results: [{ namespace: "default", name: "api", ok: true }] });
     await confirming;
   });
-  assert.deepEqual(h.reloads, [["cluster-a", "pods", ["default"]]]);
+  assert.deepEqual(h.reloads, []);
   assert.deepEqual(h.errors.filter(Boolean), []);
 });
 
-test("a confirmed node action and its reload use the same cluster after a switch", async (t) => {
+test("a late node action cannot reload a previous cluster", async (t) => {
   let resolveAction;
   const calls = [];
   const h = await actions(t, {
@@ -170,7 +170,7 @@ test("a confirmed node action and its reload use the same cluster after a switch
     resolveAction({ results: [{ namespace: "_cluster", name: "node-a", ok: true }] });
     await confirming;
   });
-  assert.deepEqual(h.reloads, [["cluster-a", "nodes", ["_cluster"]]]);
+  assert.deepEqual(h.reloads, []);
   assert.deepEqual(h.errors.filter(Boolean), []);
 });
 
@@ -200,4 +200,50 @@ test("a drain preview for a cluster we left does not come back", async (t) => {
     await pending;
   });
   assert.equal(h.hook().nodeActionConfirmation, null, "the preview must not reopen against the cluster now on screen");
+});
+
+test("a late resource response cannot write into a different cluster or namespace", async (t) => {
+  const { useResourceLoader } = loadComponent("hooks/useResourceLoader.ts", { "../api": { ApiError: class extends Error {} } });
+  let load, resolve;
+  const writes = [];
+  const noop = () => {};
+  const api = {
+    resources: () =>
+      new Promise((r) => {
+        resolve = r;
+      }),
+  };
+  function Harness({ id, ns }) {
+    load = useResourceLoader({
+      api,
+      activeCluster: { id },
+      resource: "pods",
+      namespaces: [ns],
+      setRows: (f) => writes.push(f({})),
+      setLoading: noop,
+      setError: noop,
+      setSelectedRow: noop,
+      setActiveCluster: noop,
+      setUnavailableCluster: noop,
+      setNamespaces: noop,
+      clearPendingActions: noop,
+    });
+    return null;
+  }
+  const render = (id, ns) => React.createElement(Harness, { id, ns });
+  const view = mount(render("a", "dev"));
+  t.after(() => view.unmount());
+  for (const [id, ns] of [
+    ["b", "dev"],
+    ["b", "prod"],
+  ]) {
+    const stale = load;
+    const pending = load();
+    writes.length = 0;
+    view.update(render(id, ns));
+    resolve({ items: [POD] });
+    assert.equal(await pending, false);
+    assert.equal(await stale(), false);
+    assert.deepEqual(writes, []);
+  }
 });

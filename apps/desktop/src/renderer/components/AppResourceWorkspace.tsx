@@ -12,6 +12,7 @@ const PodDrawer = lazy(() => import("./PodDrawer").then((module) => ({ default: 
 interface Props {
   api: ApiClient | null;
   clusterId: string | null;
+  clusterName?: string;
   width: number;
   tabs: ResourceWorkspaceTab[];
   activeTabId: string | null;
@@ -42,7 +43,7 @@ interface Props {
 export function AppResourceWorkspace(props: Props) {
   const { api, clusterId, row, displayedTab, activeTab, resource, onLogDock } = props;
   const section = displayedTab?.section;
-  const clusterName = displayedTab?.clusterName;
+  const clusterName = props.clusterName ?? (displayedTab?.clusterId === clusterId ? displayedTab?.clusterName : undefined);
   const [logElement, setLogElement] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     onLogDock(

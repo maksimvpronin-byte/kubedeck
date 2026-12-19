@@ -162,10 +162,16 @@ async function saveKubeconfig(
     identity = { displayName: fields.displayName, railLabel: fields.railLabel };
   }
   const shape = validateKubeconfigDocument(body.content);
-  const written = configStore.writeKubeconfig(clusterId, body.content, identity);
-  // The API server or context may have changed, so cached data and live
-  // sessions of this cluster cannot be trusted any more.
-  await onKubeconfigChanged(clusterId);
+  let replaced = false;
+  let written: ReturnType<ConfigStore["writeKubeconfig"]>;
+  try {
+    written = configStore.writeKubeconfig(clusterId, body.content, identity, () => {
+      replaced = true;
+    });
+  } finally {
+    // Even a rolled-back replacement may have been observed by a live client.
+    if (replaced) await onKubeconfigChanged(clusterId);
+  }
 
   auditStore.append({
     action: "cluster.kubeconfig.update",

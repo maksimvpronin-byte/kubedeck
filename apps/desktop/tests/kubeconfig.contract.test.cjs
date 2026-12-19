@@ -253,3 +253,18 @@ test("a kubeconfig outside the KubeDeck directory stays read-only", async (t) =>
   assert.equal(rejected.body.detail.code, "KUBECONFIG_NOT_EDITABLE");
   assert.equal(fs.existsSync(`${external}.bak`), false);
 });
+
+test("a failed settings commit restores the original kubeconfig and releases live clients", async (t) => {
+  const h = createHarness(t);
+  const url = await listen(h.server);
+  h.configStore.save = () => {
+    throw new Error("simulated settings failure");
+  };
+  const result = await put(url, h.cluster.id, { content: VALID_KUBECONFIG.replace("6443", "7443"), confirmation: { typedName: "demo cluster" }, identity: { displayName: "other", railLabel: "NEW" } });
+  assert.equal(result.status, 500);
+  const reopened = new ConfigStore(h.appDataRoot);
+  assert.equal(reopened.readKubeconfig(h.cluster.id).content, VALID_KUBECONFIG);
+  assert.equal(reopened.getCluster(h.cluster.id).displayName, "demo cluster");
+  assert.equal(reopened.getCluster(h.cluster.id).railLabel, undefined);
+  assert.deepEqual(h.released, [h.cluster.id]);
+});

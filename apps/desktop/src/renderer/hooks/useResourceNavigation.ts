@@ -1,4 +1,3 @@
-import { tableKind } from "../../shared/tableRows";
 import { useCallback, useEffect, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { namespaceExclusions, namespaceRequestScope } from "../../shared/namespaceScope";
@@ -73,6 +72,7 @@ interface Options {
   setNamespaceSelection: (next: string | string[]) => void;
   setError: Dispatch<SetStateAction<ErrorInfo | null>>;
   canNavigate?: NavigationGuard;
+  onLocatorOpen?: () => void;
 }
 
 export function useResourceNavigation(options: Options) {
@@ -94,6 +94,7 @@ export function useResourceNavigation(options: Options) {
     setNamespaceSelection,
     setError,
     canNavigate,
+    onLocatorOpen,
   } = options;
   const keepSelectionRef = useRef(false);
   const navigationRequestRef = useRef(0);
@@ -105,18 +106,18 @@ export function useResourceNavigation(options: Options) {
     navigationAbortRef.current = null;
   }, []);
 
-  useEffect(() => () => cancelResourceNavigation(), [cancelResourceNavigation]);
+  useEffect(() => () => cancelResourceNavigation(), [cancelResourceNavigation, activeCluster?.id]);
   useEffect(() => {
     if (!selectedTarget || selectedTarget.clusterId !== activeCluster?.id) return;
     const latest = (rows[selectedTarget.resource] ?? []).find(
-      (row) => row.uid === selectedTarget.row.uid || (row.name === selectedTarget.row.name && String(row.namespace ?? "") === String(selectedTarget.row.namespace ?? "")),
+      (row) => (row.uid && row.uid === selectedTarget.row.uid) || (row.name === selectedTarget.row.name && String(row.namespace ?? "") === String(selectedTarget.row.namespace ?? "")),
     );
     if (latest && latest !== selectedTarget.row) {
       setSelectedTarget((current) => {
         if (!current || current.clusterId !== selectedTarget.clusterId || current.resource !== selectedTarget.resource || !sameResourceIdentity(current.row, selectedTarget.row)) return current;
         // A locator can have a synthetic ID until its first lookup completes.
         // A selected resource with a real UID must never follow a reused name.
-        if (tableKind(current.resource) && current.row.uid && !current.row.uid.includes(":") && latest.uid && latest.uid !== current.row.uid) return null;
+        if (current.row.uid && !current.row.uid.includes(":") && latest.uid && latest.uid !== current.row.uid) return null;
         return { ...current, row: latest };
       });
     }
@@ -130,6 +131,7 @@ export function useResourceNavigation(options: Options) {
       }
       const target = resolveResourceNavigationTarget(locator, selectedTarget?.resource ?? resourceTab, resourceTab, namespace, rememberedNamespaces, resourceDefinitions);
       if (!target) return;
+      onLocatorOpen?.();
       const requestId = navigationRequestRef.current + 1;
       navigationRequestRef.current = requestId;
       navigationAbortRef.current?.abort();
@@ -194,6 +196,7 @@ export function useResourceNavigation(options: Options) {
       resourceTab,
       namespace,
       rememberedNamespaces,
+      onLocatorOpen,
       resourceDefinitions,
       selectedNamespaces,
       setSection,

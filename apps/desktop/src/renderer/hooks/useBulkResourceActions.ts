@@ -149,6 +149,13 @@ interface Options {
 
 export function useBulkResourceActions(options: Options) {
   const { api, activeCluster, resourceDefinitions, selectedResource, selectedRow, selectedNamespaces, setRows, setSelectedRow, setError, reloadResources, t } = options;
+  // A request may finish after navigating away and even after returning.
+  // Give each visit its own identity so stale completions cannot affect it.
+  const scope = JSON.stringify([activeCluster?.id, selectedResource, selectedNamespaces]);
+  const visit = useRef({ scope });
+  if (visit.current.scope !== scope) visit.current = { scope };
+  const currentVisit = visit.current;
+  const isCurrent = () => visit.current === currentVisit;
   const [bulkDelete, setBulkDelete] = useState<BulkDeleteTarget | null>(null);
   const [nodeActionConfirmation, setNodeActionConfirmation] = useState<NodeActionConfirmation | null>(null);
   const [nodeLabelTarget, setNodeLabelTarget] = useState<NodeLabelTarget | null>(null);
@@ -209,13 +216,19 @@ export function useBulkResourceActions(options: Options) {
       "Delete failed",
     );
 
+    if (!isCurrent()) return;
     if (selectedResource === target.resource && selectedRow && deletingKeys.has(resourceIdentityLabel(selectedRow))) {
-      setSelectedRow(selectedRowAfterBulkDelete(target.resource, selectedResource, selectedRow, deletedRows, failures));
+      setSelectedRow((current) =>
+        current && current.uid === selectedRow.uid && resourceIdentityLabel(current) === resourceIdentityLabel(selectedRow)
+          ? selectedRowAfterBulkDelete(target.resource, selectedResource, current, deletedRows, failures)
+          : current,
+      );
     }
     let reloadError: ErrorInfo | null = null;
     await reloadResources(target.clusterId, target.resource, selectedNamespaces).catch((error) => {
       reloadError = asErrorInfo(error);
     });
+    if (!isCurrent()) return;
     if (failures.length) {
       const resultMessage = `${t("bulkDelete.partialResult")}. ${t("bulkDelete.deleted")}: ${deletedRows.length}. ${t("bulkDelete.failed")}: ${failures.length}.`;
       const error = buildPartialActionError({
@@ -229,7 +242,7 @@ export function useBulkResourceActions(options: Options) {
       return;
     }
     setError(reloadError);
-  }, [api, bulkDelete, t, setError, setRows, selectedResource, selectedRow, setSelectedRow, resourceDefinitions, reloadResources, selectedNamespaces]);
+  }, [api, currentVisit, bulkDelete, t, setError, setRows, selectedResource, selectedRow, setSelectedRow, resourceDefinitions, reloadResources, selectedNamespaces]);
 
   const requestNodeAction = useCallback(
     async (action: NodeActionKind, rows: ResourceRow[]) => {
@@ -289,14 +302,18 @@ export function useBulkResourceActions(options: Options) {
       entries,
       `${label} failed`,
     );
-    await reloadResources(target.clusterId, "nodes", ["_cluster"]).catch((error) => setError(asErrorInfo(error)));
+    if (!isCurrent()) return;
+    await reloadResources(target.clusterId, "nodes", ["_cluster"]).catch((error) => {
+      if (isCurrent()) setError(asErrorInfo(error));
+    });
+    if (!isCurrent()) return;
     if (failures.length) {
       const error = buildPartialActionError({ label, resource: "nodes", completedCount: completed.length, failures, commandPreview: target.commandPreview });
       setError(error);
       return;
     }
     setError(null);
-  }, [api, nodeActionConfirmation, reloadResources, setError]);
+  }, [api, currentVisit, nodeActionConfirmation, reloadResources, setError]);
 
   const requestNodeLabels = useCallback(
     (rows: ResourceRow[]) => {
@@ -331,7 +348,11 @@ export function useBulkResourceActions(options: Options) {
             "Label failed",
           )
         : { completed: [], failures: [] };
-      await reloadResources(target.clusterId, "nodes", ["_cluster"]).catch((error) => setError(asErrorInfo(error)));
+      if (!isCurrent()) return;
+      await reloadResources(target.clusterId, "nodes", ["_cluster"]).catch((error) => {
+        if (isCurrent()) setError(asErrorInfo(error));
+      });
+      if (!isCurrent()) return;
       if (failures.length) {
         const commandPreview = nodeLabelCommandPreview(plan.filter((entry) => failures.some((failure) => failure.row === entry.row)));
         const message = t("nodeLabels.partialResult").replace("{completed}", String(completed.length)).replace("{failed}", String(failures.length));
@@ -340,7 +361,7 @@ export function useBulkResourceActions(options: Options) {
       }
       setError(null);
     },
-    [api, nodeLabelTarget, reloadResources, setError, t],
+    [api, currentVisit, nodeLabelTarget, reloadResources, setError, t],
   );
 
   useEffect(() => {
@@ -348,7 +369,7 @@ export function useBulkResourceActions(options: Options) {
     setBulkDelete(null);
     setNodeActionConfirmation(null);
     setNodeLabelTarget(null);
-  }, [activeCluster?.id]);
+  }, [scope]);
 
   return {
     bulkDelete,
