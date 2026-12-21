@@ -67,14 +67,17 @@ export function handleClusterDisconnectRequest(
   const sessions = deps.countSessions(clusterId);
 
   if (!target.force && liveSessionTotal(sessions) > 0) {
-    response.statusCode = 409;
-    writeJson(response, {
-      error: {
-        code: "CLUSTER_HAS_LIVE_SESSIONS",
-        message: "Disconnecting this cluster would close sessions that are still open.",
+    writeJson(
+      response,
+      {
+        error: {
+          code: "CLUSTER_HAS_LIVE_SESSIONS",
+          message: "Disconnecting this cluster would close sessions that are still open.",
+        },
+        sessions,
       },
-      sessions,
-    });
+      409,
+    );
     return true;
   }
 

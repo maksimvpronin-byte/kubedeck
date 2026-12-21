@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApiClient, BulkActionResult, BulkActionTarget } from "../api";
 import type { Cluster, ErrorInfo, ResourceDefinition, ResourceRow } from "../types";
 import { asErrorInfo } from "../utils/errors";
 import { findResourceDefinition } from "../utils/kubeResources";
-import { nodeLabelCommandPreview, planNodeLabelChanges, type NodeLabelChanges } from "../utils/nodeLabels";
+import { type NodeLabelChanges, nodeLabelCommandPreview, nodeRowLabels, planNodeLabelChanges } from "../utils/nodeLabels";
 
 export type NodeActionKind = "cordon" | "uncordon" | "drain";
 export interface NodeActionConfirmation {
@@ -65,6 +65,10 @@ export function resourceIdentityLabel(row: ResourceRow) {
   return `${row.namespace || "_cluster"}/${row.name}`;
 }
 
+function deleteIdentity(row: ResourceRow) {
+  return JSON.stringify([resourceIdentityLabel(row), row.uid]);
+}
+
 export function markDeletingRow(resource: string, row: ResourceRow): ResourceRow {
   const next: ResourceRow = {
     ...row,
@@ -87,9 +91,9 @@ export function bulkDeleteNamespaceSummary(rows: ResourceRow[]) {
 
 export function selectedRowAfterBulkDelete(targetResource: string, selectedResource: string, selectedRow: ResourceRow | null, deletedRows: ResourceRow[], failures: BulkActionFailure[]) {
   if (!selectedRow || selectedResource !== targetResource) return selectedRow;
-  const selectedIdentity = resourceIdentityLabel(selectedRow);
-  if (deletedRows.some((row) => resourceIdentityLabel(row) === selectedIdentity)) return null;
-  return failures.find((failure) => resourceIdentityLabel(failure.row) === selectedIdentity)?.row ?? selectedRow;
+  const selectedIdentity = deleteIdentity(selectedRow);
+  if (deletedRows.some((row) => deleteIdentity(row) === selectedIdentity)) return null;
+  return failures.find((failure) => deleteIdentity(failure.row) === selectedIdentity)?.row ?? selectedRow;
 }
 
 // CLI equivalents in execution order. Cordon and uncordon name every selected
@@ -162,6 +166,7 @@ export function useBulkResourceActions(options: Options) {
   const nodePreviewRequestRef = useRef(0);
 
   const clearPendingActions = useCallback(() => {
+    nodePreviewRequestRef.current++;
     setBulkDelete(null);
     setNodeActionConfirmation(null);
     setNodeLabelTarget(null);
@@ -176,7 +181,10 @@ export function useBulkResourceActions(options: Options) {
   );
 
   const closeBulkDelete = useCallback(() => setBulkDelete(null), []);
-  const closeNodeAction = useCallback(() => setNodeActionConfirmation(null), []);
+  const closeNodeAction = useCallback(() => {
+    nodePreviewRequestRef.current++;
+    setNodeActionConfirmation(null);
+  }, []);
 
   const copyBulkDeleteList = useCallback(async () => {
     if (!bulkDelete || typeof navigator === "undefined" || !navigator.clipboard) return;
@@ -193,17 +201,8 @@ export function useBulkResourceActions(options: Options) {
     setBulkDelete(null);
     setError(null);
 
-    const deletingKeys = new Set(target.rows.map(resourceIdentityLabel));
-    setRows((current) => ({
-      ...current,
-      [target.resource]: (current[target.resource] ?? []).map((row) => (deletingKeys.has(resourceIdentityLabel(row)) ? markDeletingRow(target.resource, row) : row)),
-    }));
-    if (selectedResource === target.resource && selectedRow && deletingKeys.has(resourceIdentityLabel(selectedRow))) {
-      setSelectedRow(markDeletingRow(target.resource, selectedRow));
-    }
-
     const definition = findResourceDefinition(resourceDefinitions, target.resource);
-    const entries = target.rows.map((row) => ({ row, target: { namespace: definition?.namespaced === false ? "_cluster" : String(row.namespace || "_cluster"), name: row.name } }));
+    const entries = target.rows.map((row) => ({ row, target: { uid: row.uid, namespace: definition?.namespaced === false ? "_cluster" : String(row.namespace || "_cluster"), name: row.name } }));
     const { completed: deletedRows, failures } = await runBulkAction(
       () =>
         api.bulkResourceAction(
@@ -217,12 +216,12 @@ export function useBulkResourceActions(options: Options) {
     );
 
     if (!isCurrent()) return;
-    if (selectedResource === target.resource && selectedRow && deletingKeys.has(resourceIdentityLabel(selectedRow))) {
-      setSelectedRow((current) =>
-        current && current.uid === selectedRow.uid && resourceIdentityLabel(current) === resourceIdentityLabel(selectedRow)
-          ? selectedRowAfterBulkDelete(target.resource, selectedResource, current, deletedRows, failures)
-          : current,
-      );
+    const deleted = new Set(deletedRows.filter((row) => row.uid).map(deleteIdentity));
+    if (deleted.size) {
+      setRows((current) => ({ ...current, [target.resource]: (current[target.resource] ?? []).map((row) => (deleted.has(deleteIdentity(row)) ? markDeletingRow(target.resource, row) : row)) }));
+      if (selectedResource === target.resource && selectedRow && deleted.has(deleteIdentity(selectedRow))) {
+        setSelectedRow((current) => (current && deleteIdentity(current) === deleteIdentity(selectedRow) ? null : current));
+      }
     }
     let reloadError: ErrorInfo | null = null;
     await reloadResources(target.clusterId, target.resource, selectedNamespaces).catch((error) => {
@@ -241,7 +240,7 @@ export function useBulkResourceActions(options: Options) {
       setError(error);
       return;
     }
-    setError(reloadError);
+    if (reloadError) setError(reloadError);
   }, [api, currentVisit, bulkDelete, t, setError, setRows, selectedResource, selectedRow, setSelectedRow, resourceDefinitions, reloadResources, selectedNamespaces]);
 
   const requestNodeAction = useCallback(
@@ -287,10 +286,20 @@ export function useBulkResourceActions(options: Options) {
   const confirmNodeAction = useCallback(async () => {
     if (!api || !nodeActionConfirmation) return;
     const target = nodeActionConfirmation;
+    if (target.action === "drain" && (target.previewLoading || target.previewError || !target.affectedPods)) return;
+    nodePreviewRequestRef.current++;
     const label = nodeActionLabel(target.action);
     setNodeActionConfirmation(null);
     setError(null);
-    const entries = target.rows.map((row) => ({ row, target: { namespace: "_cluster", name: row.name } }));
+    const entries = target.rows.map((row) => ({
+      row,
+      target: {
+        uid: row.uid,
+        namespace: "_cluster",
+        name: row.name,
+        ...(target.action === "drain" ? { podUids: target.affectedPods?.filter((pod) => pod.node === row.name).map((pod) => pod.uid) } : {}),
+      },
+    }));
     const { completed, failures } = await runBulkAction(
       () =>
         api.bulkResourceAction(
@@ -312,7 +321,6 @@ export function useBulkResourceActions(options: Options) {
       setError(error);
       return;
     }
-    setError(null);
   }, [api, currentVisit, nodeActionConfirmation, reloadResources, setError]);
 
   const requestNodeLabels = useCallback(
@@ -334,7 +342,11 @@ export function useBulkResourceActions(options: Options) {
       setNodeLabelTarget(null);
       setError(null);
       const plan = planNodeLabelChanges(target.rows, changes).filter((entry) => entry.operations.length);
-      const entries = plan.map((entry) => ({ row: entry.row, target: { namespace: "_cluster", name: entry.row.name, labels: entry.changes } }));
+      const entries = plan.map(({ row, operations, changes }) => {
+        const labels = nodeRowLabels(row);
+        const expected = Object.fromEntries(operations.map(({ key }) => [key, Object.hasOwn(labels, key) ? labels[key] : null]));
+        return { row, target: { uid: row.uid, namespace: "_cluster", name: row.name, labels: { ...changes, expected } } };
+      });
       const { completed, failures } = entries.length
         ? await runBulkAction(
             () =>
@@ -359,7 +371,6 @@ export function useBulkResourceActions(options: Options) {
         setError(buildPartialActionError({ label: "Labels", resource: "nodes", completedCount: completed.length, failures, commandPreview, message }));
         return;
       }
-      setError(null);
     },
     [api, currentVisit, nodeLabelTarget, reloadResources, setError, t],
   );

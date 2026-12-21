@@ -7,6 +7,20 @@ import { isRecord } from "../validation";
 // cluster, and is not offered for editing.
 export const MAX_KUBECONFIG_BYTES = 1024 * 1024;
 
+// client-go constructs all three maps before choosing the current context.
+export function hasUniqueProfileNames(config: Record<string, unknown>): boolean {
+  for (const entries of [config.clusters, config.contexts, config.users]) {
+    if (entries == null) continue;
+    if (!Array.isArray(entries)) return false;
+    const names = new Set<string>();
+    for (const entry of entries) {
+      if (!isRecord(entry) || typeof entry.name !== "string" || names.has(entry.name)) return false;
+      names.add(entry.name);
+    }
+  }
+  return true;
+}
+
 function named(value: unknown): Array<Record<string, unknown>> {
   return Array.isArray(value) ? value.filter(isRecord) : [];
 }
@@ -26,11 +40,13 @@ export interface KubeconfigCluster {
 export function kubeconfigCluster(content: string): KubeconfigCluster | null {
   let parsed: unknown;
   try {
-    parsed = parseDocument(content).toJS();
+    const document = parseDocument(content, { merge: true });
+    if (document.errors.length) return null;
+    parsed = document.toJS();
   } catch {
     return null;
   }
-  if (!isRecord(parsed)) return null;
+  if (!isRecord(parsed) || !hasUniqueProfileNames(parsed)) return null;
 
   const clusters = named(parsed.clusters).filter((entry) => nameOf(entry));
   const currentContext = typeof parsed["current-context"] === "string" ? parsed["current-context"] : "";
@@ -68,9 +84,11 @@ export function kubeconfigClusterName(content: string): string {
 }
 
 // The API server a stored kubeconfig points at, for telling clusters apart in
-// the interface. Read per config request, so it is cached on the file's size
-// and modification time; a kubeconfig edited in KubeDeck or outside it is
-// read again.
+// the interface. Atomic replacements can preserve size and modification time.
+export function kubeconfigFileStamp(stat: fs.Stats): string {
+  return [stat.dev, stat.ino, stat.ctimeMs, stat.mtimeMs, stat.size].join(":");
+}
+
 const serverCache = new Map<string, { stamp: string; server: string }>();
 
 // Clusters as the interface is sent them, with their API servers. Every route
@@ -90,7 +108,7 @@ export function kubeconfigFileServer(kubeconfigPath: string): string {
   try {
     const stat = fs.statSync(kubeconfigPath);
     if (stat.size > MAX_KUBECONFIG_BYTES) return "";
-    const stamp = `${stat.size}:${stat.mtimeMs}`;
+    const stamp = kubeconfigFileStamp(stat);
     const cached = serverCache.get(kubeconfigPath);
     if (cached?.stamp === stamp) return cached.server;
     const server = kubeconfigCluster(fs.readFileSync(kubeconfigPath, "utf8"))?.server ?? "";

@@ -5,7 +5,7 @@ import { clusterCommand } from "../kubectl/clusterCommand";
 import { KubectlError } from "../kubectl/errors";
 import type { KubectlRunner } from "../kubectl/runner";
 import { formatCpu, formatMemory, parsePodMetrics } from "./metrics";
-import { UsageHistoryStore, type UsageHistoryResult, type UsageSample } from "./usageHistoryStore";
+import { type UsageHistoryResult, UsageHistoryStore, type UsageSample } from "./usageHistoryStore";
 import { formatWorkloadKey, workloadKeyForPod } from "./workloadKey";
 
 const SAMPLE_TIMEOUT_SECONDS = 20;
@@ -112,14 +112,15 @@ export function samplesFromMetricsApi(stdout: string): UsageSample[] {
 
     // Pod usage is the sum over its containers, which is what `kubectl top pod`
     // shows. A container missing one metric must not zero out the other.
-    let cpuMillicores: number | null = null;
-    let memoryBytes: number | null = null;
+    if (!containers.length) continue;
+    let cpuMillicores: number | null = 0;
+    let memoryBytes: number | null = 0;
     for (const container of containers) {
       const usage = (container as { usage?: { cpu?: unknown; memory?: unknown } })?.usage;
       const cpu = parseCpuMillicoresValue(text(usage?.cpu));
       const memory = parseMemoryBytesValue(text(usage?.memory));
-      if (cpu !== null) cpuMillicores = (cpuMillicores ?? 0) + cpu;
-      if (memory !== null) memoryBytes = (memoryBytes ?? 0) + memory;
+      cpuMillicores = cpuMillicores === null || cpu === null ? null : cpuMillicores + cpu;
+      memoryBytes = memoryBytes === null || memory === null ? null : memoryBytes + memory;
     }
     if (cpuMillicores === null && memoryBytes === null) continue;
 
@@ -199,6 +200,10 @@ export class UsageHistorySampler {
     this.store.record(clusterId, samples);
   }
 
+  private observePod(clusterId: string, row: JsonObject, namespace: string, pod: string) {
+    return this.store.observePod(clusterId, namespace, pod, text(row.uid), Date.parse(text(row.createdAt || row.creationTimestamp)) || 0);
+  }
+
   // Called with a freshly loaded pod list: `kubectl top` carries no labels or
   // ownerReferences, so this is the only place the workload behind a pod name
   // can be learned.
@@ -207,6 +212,7 @@ export class UsageHistorySampler {
     for (const row of rows) {
       const pod = text(row.name);
       if (!pod) continue;
+      if (this.observePod(clusterId, row, text(row.namespace), pod) === "stale") continue;
       const workload = formatWorkloadKey(workloadKeyForPod(row));
       if (workload) this.store.attribute(clusterId, text(row.namespace), pod, workload);
     }
@@ -229,6 +235,10 @@ export class UsageHistorySampler {
       if (!pod) continue;
       const namespace = text(row.namespace) || fallbackNamespace;
       const key = allNamespaces ? `${namespace}/${pod}` : pod;
+      if (this.observePod(clusterId, row, namespace, pod)) {
+        metrics.delete(key);
+        continue;
+      }
       if (metrics.has(key)) continue;
       const recorded = this.store.latestSample(clusterId, namespace, pod, BACKFILL_MAX_AGE_MS);
       if (!recorded) continue;
@@ -245,8 +255,9 @@ export class UsageHistorySampler {
   // Current usage for every pod in scope, served entirely from what has
   // already been sampled: the table can refresh its numbers without a second
   // `kubectl get pods`, which is the expensive half of a list reload.
-  currentUsage(clusterId: string, namespace: string): Array<{ namespace: string; pod: string; cpu: string; memory: string; cpuMillicores: number | null; memoryBytes: number | null }> {
+  currentUsage(clusterId: string, namespace: string): Array<{ uid?: string; namespace: string; pod: string; cpu: string; memory: string; cpuMillicores: number | null; memoryBytes: number | null }> {
     return this.store.recentSamples(clusterId, namespace, BACKFILL_MAX_AGE_MS).map((entry) => ({
+      ...(entry.uid ? { uid: entry.uid } : {}),
       namespace: entry.namespace,
       pod: entry.pod,
       cpu: entry.cpuMillicores === null ? "" : formatCpu(Math.round(entry.cpuMillicores)),
@@ -257,6 +268,7 @@ export class UsageHistorySampler {
   }
 
   history(clusterId: string, namespace: string, pod: string, podRow: JsonObject | null = null): UsageHistoryResult {
+    if (podRow && this.observePod(clusterId, podRow, namespace, pod) === "stale") return this.store.history(clusterId, namespace, pod);
     const key = podRow ? workloadKeyForPod(podRow) : null;
     if (key) this.store.attribute(clusterId, namespace, pod, formatWorkloadKey(key));
     return this.store.history(clusterId, namespace, pod, key ? { key: formatWorkloadKey(key), exact: key.exact } : undefined);

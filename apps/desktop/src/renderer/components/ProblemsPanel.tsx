@@ -33,7 +33,7 @@ export function ProblemsPanel({
   const [loading, setLoading] = useState(false);
   const [localError, setLocalError] = useState<ErrorInfo | null>(null);
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
-  const [namespaceFilter, setNamespaceFilter] = useState("all");
+  const [namespaceFilter, setNamespaceFilter] = useState("*");
   const [kindFilter, setKindFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [copiedProblemId, setCopiedProblemId] = useState<string | null>(null);
@@ -48,7 +48,7 @@ export function ProblemsPanel({
     setSummary(null);
     setPartialErrors([]);
     setLocalError(null);
-    setNamespaceFilter("all");
+    setNamespaceFilter("*");
     setKindFilter("all");
   }
 
@@ -61,13 +61,14 @@ export function ProblemsPanel({
     if (!silent) setLoading(true);
     try {
       const response = await api.problems(cluster.id, controller.signal);
+      if (controller.signal.aborted || requestRef.current !== controller) return false;
       setProblems(response.items);
       setSummary(response.summary);
       setPartialErrors(response.errors ?? []);
       setLocalError(null);
       return true;
     } catch (err) {
-      if (isAbortError(err)) return false;
+      if (controller.signal.aborted || requestRef.current !== controller || isAbortError(err)) return false;
       const info = asErrorInfo(err);
       setLocalError(info);
       return false;
@@ -102,7 +103,11 @@ export function ProblemsPanel({
 
   useEffect(() => {
     refreshProblems();
-    return () => requestRef.current?.abort();
+    return () => {
+      requestRef.current?.abort();
+      setProblems([]);
+      setPartialErrors([]);
+    };
   }, [api, cluster?.id]);
 
   // Unlike the resource table, this panel keeps polling even when watches are
@@ -140,8 +145,8 @@ export function ProblemsPanel({
   const categories = useMemo(() => uniqueSorted(enhancedProblems.map((item) => readString(item, "category")).filter(Boolean)), [enhancedProblems]);
 
   useEffect(() => {
-    if (namespaceFilter === "all" || namespaces.includes(namespaceFilter)) return;
-    setNamespaceFilter("all");
+    if (namespaceFilter === "*" || namespaces.includes(namespaceFilter)) return;
+    setNamespaceFilter("*");
   }, [namespaceFilter, namespaces]);
 
   useEffect(() => {
@@ -161,7 +166,7 @@ export function ProblemsPanel({
       const kind = readString(problem, "kind");
       const category = readString(problem, "category");
       if (severityFilter !== "all" && severity !== severityFilter) return false;
-      if (namespaceFilter !== "all" && namespace !== namespaceFilter) return false;
+      if (namespaceFilter !== "*" && namespace !== namespaceFilter) return false;
       if (kindFilter !== "all" && kind !== kindFilter) return false;
       if (categoryFilter !== "all" && category !== categoryFilter) return false;
       return true;
@@ -215,7 +220,7 @@ export function ProblemsPanel({
         onCategoryChange={setCategoryFilter}
         onReset={() => {
           setSeverityFilter("all");
-          setNamespaceFilter("all");
+          setNamespaceFilter("*");
           setKindFilter("all");
           setCategoryFilter("all");
         }}

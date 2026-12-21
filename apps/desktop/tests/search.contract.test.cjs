@@ -674,3 +674,30 @@ test("cancelling one discovery waiter preserves the shared result for another", 
   assert.equal(runner.discoveries.length, 1);
   clearApiResourcesCache(clusterId);
 });
+
+test("search visits every selected namespace and reports overflow from a single kind", async (t) => {
+  const visited = [];
+  const runner = {
+    run: async () => ({ stdout: apiResourcesOutput() }),
+    runJson: async ({ args }) => {
+      if (args[1] !== "pods") return { items: [] };
+      const namespace = args[args.indexOf("-n") + 1];
+      visited.push(namespace);
+      return { items: namespace === "ns21" ? Array.from({ length: 5 }, (_, i) => ({ kind: "Pod", metadata: { uid: "pod-" + i, name: "web-" + i, namespace } })) : [] };
+    },
+  };
+  const server = http.createServer((request, response) => handleSearchRequest(request, response, "/clusters/cluster-1/search", fakeConfigStore(), runner, () => {}));
+  const base = await listen(server);
+  t.after(() => close(server));
+  const namespaces = Array.from({ length: 21 }, (_, i) => "ns" + (i + 1));
+  for (const limit of [3, 5, 6]) {
+    visited.length = 0;
+    const response = await fetch(base + "/clusters/cluster-1/search?q=web&includeCrdInstances=false&namespace=" + [...namespaces, "ns21"].join(",") + "&limit=" + limit);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.deepEqual(visited, namespaces);
+    assert.equal(body.items.length, Math.min(5, limit));
+    assert.equal(body.summary.limited, limit < 5);
+    assert.equal(body.summary.errors, 0);
+  }
+});

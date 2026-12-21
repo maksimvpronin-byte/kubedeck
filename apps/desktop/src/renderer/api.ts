@@ -1,4 +1,4 @@
-import { tableKind, applyTableParts, type TableBase, type TablePart } from "../shared/tableRows";
+import { applyTableParts, type TableBase, type TablePart, tableKind } from "../shared/tableRows";
 import type {
   ApiKeyUpdate,
   AppConfig,
@@ -6,38 +6,39 @@ import type {
   BackendInfo,
   Cluster,
   ClusterKubeconfig,
+  ClusterLiveSessions,
   ClusterOverviewResponse,
   CommandResult,
-  ErrorInfo,
-  KnownSshHost,
-  PortForwardSession,
-  PortForwardStartRequest,
-  GlobalSearchResponse,
-  ProblemsResponse,
-  RelatedResourcesResponse,
-  ResourceDefinition,
-  ResourceEventsResponse,
-  ResourceRow,
-  SecretKeysResponse,
-  SecretRevealResponse,
-  ServiceEndpointsResponse,
-  PodUsageResponse,
-  UsageHistoryResponse,
-  Settings,
   DeploymentLogTargetsResponse,
-  ResourceCacheStatus,
-  WatchSession,
-  WatchStatus,
-  PodLogsStreamMessage,
-  ResourceWatchEvent,
+  DisconnectClusterResult,
+  ErrorInfo,
+  GlobalSearchResponse,
+  KnownSshHost,
   LlmAnalyzeResourceRequest,
   LlmAnalyzeResourceResponse,
   LlmPromptPreviewResponse,
   LlmStatus,
   LlmTestResponse,
-  ClusterLiveSessions,
-  DisconnectClusterResult,
+  PodLogsStreamMessage,
+  PodUsageResponse,
+  PortForwardSession,
+  PortForwardStartRequest,
+  ProblemsResponse,
+  RelatedResourcesResponse,
+  ResourceCacheStatus,
+  ResourceDefinition,
+  ResourceEventsResponse,
+  ResourceRow,
+  ResourceWatchEvent,
+  SecretKeysResponse,
+  SecretRevealResponse,
+  ServiceEndpointsResponse,
+  Settings,
+  UsageHistoryResponse,
+  WatchSession,
+  WatchStatus,
 } from "./types";
+import { hasResourceUid } from "./utils/kubeResources";
 
 export class ApiError extends Error {
   info: ErrorInfo;
@@ -71,9 +72,11 @@ function isErrorInfo(value: unknown): value is ErrorInfo {
 }
 
 export interface BulkActionTarget {
+  podUids?: string[];
+  uid?: string;
   namespace: string;
   name: string;
-  labels?: { set: Record<string, string>; remove: string[] };
+  labels?: { set: Record<string, string>; remove: string[]; expected?: Record<string, string | null> };
 }
 
 export interface BulkActionResult {
@@ -84,6 +87,8 @@ export interface BulkActionResult {
 }
 
 type OperationConfirmation = {
+  generation?: number;
+  uid?: string;
   clusterId: string;
   action: string;
   typedName: string;
@@ -236,11 +241,16 @@ export class ApiClient {
     signal?: AbortSignal,
     options: { useCache?: boolean; forceRefresh?: boolean; tableBase?: TableBase<ResourceRow> | null } = {},
   ) {
-    const params = new URLSearchParams({ namespace });
+    const params = new URLSearchParams({ namespace: namespace === "=all" ? "all" : namespace });
     if (options.useCache) params.set("useCache", "true");
     if (options.forceRefresh) params.set("forceRefresh", "true");
     type List = { items: ResourceRow[]; rawCount: number; cached?: boolean; cacheTtlSeconds?: number; tableBase?: TableBase<ResourceRow> };
     const path = `/clusters/${clusterId}/resources/${resource}?${params.toString()}`;
+    if (namespace === "=all") {
+      const result = await this.request<List>(path, { signal });
+      const items = result.items.filter((item) => item.namespace === "all");
+      return { ...result, items, rawCount: items.length };
+    }
     if (!tableKind(resource) || options.tableBase === undefined) return this.request<List>(path, { signal });
     const scope = JSON.stringify([clusterId, resource, namespace]);
     const base = options.tableBase?.scope === scope ? options.tableBase : null;
@@ -254,8 +264,8 @@ export class ApiClient {
     return { items, rawCount: data.rawCount, tableBase: { scope, revision: data.revision, items } };
   }
 
-  resourceDefinitions(clusterId: string) {
-    return this.request<{ items: ResourceDefinition[] }>(`/clusters/${clusterId}/resource-definitions`);
+  resourceDefinitions(clusterId: string, signal?: AbortSignal) {
+    return this.request<{ items: ResourceDefinition[] }>(`/clusters/${clusterId}/resource-definitions`, { signal });
   }
 
   problems(clusterId: string, signal?: AbortSignal) {
@@ -289,17 +299,24 @@ export class ApiClient {
     return this.request<GlobalSearchResponse>(`/clusters/${clusterId}/search?${params.toString()}`, { signal });
   }
 
-  resourceText(clusterId: string, resource: string, namespace: string, name: string, view: "yaml" | "describe", signal?: AbortSignal) {
-    return this.request<string>(`/clusters/${clusterId}/resources/${encodeURIComponent(resource)}/${encodeURIComponent(namespace || "_cluster")}/${encodeURIComponent(name)}/${view}`, { signal });
+  resourceText(clusterId: string, resource: string, namespace: string, name: string, view: "yaml" | "describe", signal?: AbortSignal, uid?: string) {
+    const query = view === "describe" && hasResourceUid(uid) ? "?uid=" + encodeURIComponent(uid) : "";
+    return this.request<string>(`/clusters/${clusterId}/resources/${encodeURIComponent(resource)}/${encodeURIComponent(namespace || "_cluster")}/${encodeURIComponent(name)}/${view}${query}`, {
+      signal,
+    });
   }
 
-  resourceMetrics(clusterId: string, resource: string, namespace: string, name: string, signal?: AbortSignal) {
-    return this.request<ResourceRow>(`/clusters/${clusterId}/resources/${encodeURIComponent(resource)}/${encodeURIComponent(namespace || "_cluster")}/${encodeURIComponent(name)}/metrics`, { signal });
+  resourceMetrics(clusterId: string, resource: string, namespace: string, name: string, signal?: AbortSignal, uid?: string) {
+    return this.request<ResourceRow>(
+      `/clusters/${clusterId}/resources/${encodeURIComponent(resource)}/${encodeURIComponent(namespace || "_cluster")}/${encodeURIComponent(name)}/metrics${uid ? "?uid=" + encodeURIComponent(uid) : ""}`,
+      { signal },
+    );
   }
 
-  serviceEndpoints(clusterId: string, resource: string, namespace: string, name: string, signal?: AbortSignal) {
+  serviceEndpoints(clusterId: string, resource: string, namespace: string, name: string, signal?: AbortSignal, uid?: string) {
+    const query = hasResourceUid(uid) ? "?uid=" + encodeURIComponent(uid) : "";
     return this.request<ServiceEndpointsResponse>(
-      `/clusters/${clusterId}/resources/${encodeURIComponent(resource)}/${encodeURIComponent(namespace || "_cluster")}/${encodeURIComponent(name)}/endpoints`,
+      `/clusters/${clusterId}/resources/${encodeURIComponent(resource)}/${encodeURIComponent(namespace || "_cluster")}/${encodeURIComponent(name)}/endpoints${query}`,
       { signal },
     );
   }
@@ -321,9 +338,10 @@ export class ApiClient {
     });
   }
 
-  relatedResources(clusterId: string, resource: string, namespace: string, name: string, signal?: AbortSignal) {
+  relatedResources(clusterId: string, resource: string, namespace: string, name: string, signal?: AbortSignal, uid?: string) {
+    const query = hasResourceUid(uid) ? "?uid=" + encodeURIComponent(uid) : "";
     return this.request<RelatedResourcesResponse>(
-      `/clusters/${clusterId}/resources/${encodeURIComponent(resource)}/${encodeURIComponent(namespace || "_cluster")}/${encodeURIComponent(name)}/related`,
+      `/clusters/${clusterId}/resources/${encodeURIComponent(resource)}/${encodeURIComponent(namespace || "_cluster")}/${encodeURIComponent(name)}/related${query}`,
       { signal },
     );
   }
@@ -332,8 +350,11 @@ export class ApiClient {
     return this.request<SecretKeysResponse>(`/clusters/${clusterId}/secrets/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/keys`, { signal });
   }
 
-  revealSecret(clusterId: string, namespace: string, name: string, key: string) {
-    return this.request<SecretRevealResponse>(`/clusters/${clusterId}/secrets/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/reveal`, { method: "POST", body: JSON.stringify({ key }) });
+  revealSecret(clusterId: string, namespace: string, name: string, key: string, expected: { uid: string; resourceVersion: string }) {
+    return this.request<SecretRevealResponse>(`/clusters/${clusterId}/secrets/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/reveal`, {
+      method: "POST",
+      body: JSON.stringify({ key, uid: expected.uid, resourceVersion: expected.resourceVersion }),
+    });
   }
 
   auditSecretCopy(clusterId: string, namespace: string, name: string, key: string) {
@@ -341,10 +362,10 @@ export class ApiClient {
   }
 
   // The value goes as base64, written to the Secret as it is.
-  updateSecret(clusterId: string, namespace: string, name: string, key: string, encoded: string) {
+  updateSecret(clusterId: string, namespace: string, name: string, key: string, encoded: string, expected: { uid: string; resourceVersion: string }) {
     return this.request<{ ok: boolean }>(`/clusters/${clusterId}/secrets/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/update`, {
       method: "POST",
-      body: JSON.stringify({ key, encoded }),
+      body: JSON.stringify({ key, encoded, uid: expected.uid, resourceVersion: expected.resourceVersion }),
     });
   }
 
@@ -352,21 +373,22 @@ export class ApiClient {
     return this.request<ClusterKubeconfig>(`/clusters/${clusterId}/kubeconfig`, { signal });
   }
 
-  saveClusterKubeconfig(clusterId: string, content: string, typedName: string, identity?: { displayName: string; railLabel: string }) {
-    return this.request<{ ok: boolean; cluster: Cluster; path: string }>(`/clusters/${clusterId}/kubeconfig`, {
+  saveClusterKubeconfig(clusterId: string, content: string, typedName: string, revision: string, identity?: { displayName: string; railLabel: string }) {
+    return this.request<{ ok: boolean; cluster: Cluster; path: string; cleanupFailed?: boolean }>(`/clusters/${clusterId}/kubeconfig`, {
       method: "PUT",
-      body: JSON.stringify({ content, identity, confirmation: { clusterId, action: "kubeconfig.update", typedName } }),
+      body: JSON.stringify({ content, revision, identity, confirmation: { clusterId, action: "kubeconfig.update", typedName } }),
     });
   }
 
-  dryRunYaml(clusterId: string, yaml: string) {
-    return this.request<string>(`/clusters/${clusterId}/yaml/dry-run`, { method: "POST", body: JSON.stringify({ yaml }) });
+  dryRunYaml(clusterId: string, yaml: string, signal?: AbortSignal) {
+    return this.request<string>(`/clusters/${clusterId}/yaml/dry-run`, { method: "POST", signal, body: JSON.stringify({ yaml }) });
   }
 
-  applyYaml(clusterId: string, yaml: string, namespace: string, name: string, typedName: string) {
+  applyYaml(clusterId: string, yaml: string, namespace: string, name: string, typedName: string, original: { kind: string; apiVersion: string; uid?: string }) {
     const confirmation: OperationConfirmation = {
       clusterId,
       action: "apply",
+      ...original,
       resource: "yaml",
       namespace: namespace || "_cluster",
       name,
@@ -381,12 +403,14 @@ export class ApiClient {
     namespace: string,
     name: string,
     action: string,
-    options: { replicas?: number; typedName?: string; jobName?: string; labels?: { set: Record<string, string>; remove: string[] } } = {},
+    options: { uid?: string; generation?: number; replicas?: number; typedName?: string; jobName?: string; labels?: { set: Record<string, string>; remove: string[] } } = {},
   ) {
     const { replicas, typedName = "", jobName, labels } = options;
     const confirmation: OperationConfirmation = {
       clusterId,
       action,
+      uid: options.uid,
+      generation: options.generation,
       resource: resource.toLowerCase(),
       namespace: namespace || "_cluster",
       name,
@@ -405,7 +429,7 @@ export class ApiClient {
       clusterId,
       action,
       resource: resource.toLowerCase(),
-      targets: targets.map(({ namespace, name }) => ({ namespace: namespace || "_cluster", name })),
+      targets: targets.map(({ namespace, name, uid }) => ({ uid, namespace: namespace || "_cluster", name })),
     };
     return this.request<{ results: BulkActionResult[] }>(`/clusters/${clusterId}/resources/${encodeURIComponent(resource)}/bulk-action`, {
       method: "POST",
@@ -418,29 +442,11 @@ export class ApiClient {
     return this.request<string>(`/clusters/${clusterId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/${view}${suffix}`, { signal });
   }
 
-  podLogs(clusterId: string, namespace: string, name: string, options: { tail?: number; previous?: boolean; timestamps?: boolean; container?: string; all?: boolean } = {}, signal?: AbortSignal) {
-    const params = new URLSearchParams({
-      previous: String(Boolean(options.previous)),
-      timestamps: String(Boolean(options.timestamps)),
-    });
-    if (options.all) {
-      params.set("all", "true");
-    } else {
-      params.set("tail", String(options.tail ?? 500));
-    }
-    if (options.container) params.set("container", options.container);
-    return this.request<string>(`/clusters/${clusterId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/logs?${params.toString()}`, { signal });
-  }
-
-  deploymentLogTargets(clusterId: string, namespace: string, name: string, signal?: AbortSignal) {
-    return this.request<DeploymentLogTargetsResponse>(`/clusters/${clusterId}/deployments/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/log-targets`, { signal });
-  }
-
-  deploymentLogs(
+  podLogs(
     clusterId: string,
     namespace: string,
     name: string,
-    options: { tail?: number; previous?: boolean; timestamps?: boolean; container?: string; pod?: string; all?: boolean } = {},
+    options: { uid?: string; tail?: number; previous?: boolean; timestamps?: boolean; container?: string; all?: boolean } = {},
     signal?: AbortSignal,
   ) {
     const params = new URLSearchParams({
@@ -453,14 +459,44 @@ export class ApiClient {
       params.set("tail", String(options.tail ?? 500));
     }
     if (options.container) params.set("container", options.container);
+    if (options.uid) params.set("uid", options.uid);
+    return this.request<string>(`/clusters/${clusterId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/logs?${params.toString()}`, { signal });
+  }
+
+  deploymentLogTargets(clusterId: string, namespace: string, name: string, signal?: AbortSignal, uid?: string) {
+    return this.request<DeploymentLogTargetsResponse>(
+      `/clusters/${clusterId}/deployments/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/log-targets${uid ? "?uid=" + encodeURIComponent(uid) : ""}`,
+      { signal },
+    );
+  }
+
+  deploymentLogs(
+    clusterId: string,
+    namespace: string,
+    name: string,
+    options: { tail?: number; previous?: boolean; timestamps?: boolean; container?: string; pod?: string; all?: boolean; uid?: string } = {},
+    signal?: AbortSignal,
+  ) {
+    const params = new URLSearchParams({
+      previous: String(Boolean(options.previous)),
+      timestamps: String(Boolean(options.timestamps)),
+    });
+    if (options.all) {
+      params.set("all", "true");
+    } else {
+      params.set("tail", String(options.tail ?? 500));
+    }
+    if (options.container) params.set("container", options.container);
+    if (options.uid) params.set("uid", options.uid);
     if (options.pod) params.set("pod", options.pod);
     return this.request<string>(`/clusters/${clusterId}/deployments/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/logs?${params.toString()}`, { signal });
   }
 
-  podExec(clusterId: string, namespace: string, name: string, command: string, container?: string, shell = "sh", typedName = "") {
+  podExec(clusterId: string, namespace: string, name: string, command: string, container?: string, shell = "sh", typedName = "", uid?: string) {
     const confirmation: OperationConfirmation = {
       clusterId,
       action: "exec",
+      uid,
       resource: "pods",
       namespace,
       name,
@@ -483,10 +519,11 @@ export class ApiClient {
 
   // Following a pod is a stream, not a poll: one `kubectl logs -f` behind a
   // socket instead of a full tail re-fetched every three seconds.
-  podLogsStreamUrl(clusterId: string, namespace: string, name: string, options: { container?: string; tail?: number; timestamps?: boolean; previous?: boolean } = {}) {
+  podLogsStreamUrl(clusterId: string, namespace: string, name: string, options: { uid?: string; container?: string; tail?: number; timestamps?: boolean; previous?: boolean } = {}) {
     const url = new URL(this.baseUrl);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.pathname = `/clusters/${clusterId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/logs/stream`;
+    if (options.uid) url.searchParams.set("uid", options.uid);
     if (options.container) url.searchParams.set("container", options.container);
     if (options.tail) url.searchParams.set("tail", String(options.tail));
     if (options.timestamps) url.searchParams.set("timestamps", "true");
@@ -521,12 +558,13 @@ export class ApiClient {
     return url.toString();
   }
 
-  podTerminalUrl(clusterId: string, namespace: string, name: string, container?: string, shell = "auto", size?: { cols: number; rows: number }) {
+  podTerminalUrl(clusterId: string, namespace: string, name: string, container?: string, shell = "auto", size?: { cols: number; rows: number }, uid?: string) {
     const url = new URL(this.baseUrl);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.pathname = `/clusters/${clusterId}/pods/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/terminal`;
     url.searchParams.set("token", this.token);
     if (container) url.searchParams.set("container", container);
+    if (uid) url.searchParams.set("uid", uid);
     if (shell) url.searchParams.set("shell", shell);
     if (size && Number.isFinite(size.cols) && Number.isFinite(size.rows) && size.cols > 0 && size.rows > 0) {
       url.searchParams.set("cols", String(Math.trunc(size.cols)));
@@ -535,8 +573,8 @@ export class ApiClient {
     return url.toString();
   }
 
-  portForwards() {
-    return this.request<{ items: PortForwardSession[] }>("/port-forwards");
+  portForwards(signal?: AbortSignal) {
+    return this.request<{ items: PortForwardSession[] }>("/port-forwards", { signal });
   }
 
   startPortForward(clusterId: string, request: PortForwardStartRequest) {

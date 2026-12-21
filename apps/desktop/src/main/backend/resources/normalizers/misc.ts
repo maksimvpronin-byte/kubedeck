@@ -4,7 +4,7 @@ import { type JsonObject, meta, record, records, type ResourceRow, strings, text
 export function keyValueSummary(item: JsonObject): ResourceRow {
   const data = record(item.data);
   const stringData = record(item.stringData);
-  const keys = Array.from(new Set([...Object.keys(data), ...Object.keys(stringData)])).sort();
+  const keys = Array.from(new Set([...Object.keys(data), ...Object.keys(record(item.binaryData)), ...Object.keys(stringData)])).sort();
   return {
     ...meta(item),
     kind: text(item.kind),
@@ -74,7 +74,10 @@ export function eventSummary(item: JsonObject): ResourceRow {
     object: `${text(involved.kind)}/${text(involved.name)}`,
     involvedKind: text(involved.kind),
     involvedName: text(involved.name),
-    involvedNamespace: text(involved.namespace) || text(base.namespace),
+    involvedUid: text(involved.uid),
+    involvedNamespace: ["Node", "Namespace", "ClusterRole", "ClusterRoleBinding", "PersistentVolume", "StorageClass"].includes(text(involved.kind))
+      ? "_cluster"
+      : text(involved.namespace) || text(base.namespace),
     involvedApiVersion: text(involved.apiVersion),
     count: item.count ?? series.count ?? 1,
     source: text(source.component) || text(item.reportingController),

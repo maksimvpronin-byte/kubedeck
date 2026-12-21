@@ -219,11 +219,25 @@ export class WatchManager {
   // was disconnected does not register its watch behind the teardown.
   private readonly clusterGenerations = new Map<string, number>();
 
+  private readonly directByCluster = new Map<string, boolean>();
+  private selectTransport(command: KubectlCommand) {
+    const { clusterId } = command;
+    const mode = Boolean(command.directApi);
+    const previous = this.directByCluster.get(clusterId);
+    if (previous !== undefined && previous !== mode) {
+      // stopCluster synchronously invalidates pending starts and marks running sessions as stopping.
+      void this.stopCluster(clusterId);
+    }
+    this.directByCluster.set(clusterId, mode);
+  }
+  private sequence = 0;
+  private globalGeneration = 0;
   private clusterGeneration(clusterId: string): number {
-    return this.clusterGenerations.get(clusterId) ?? 0;
+    return this.clusterGenerations.get(clusterId) ?? this.globalGeneration;
   }
 
   async start(command: KubectlCommand, resource: string, namespace = "all"): Promise<WatchStartResult> {
+    this.selectTransport(command);
     if (this.apiWatch && !this.closed) {
       const keyText = normalizedKey({ clusterId: command.clusterId, resource: resource.trim().toLowerCase(), namespace: normalizeNamespace(namespace) });
       const running = this.sessions.get(this.runningByKey.get(keyText) ?? "");
@@ -338,6 +352,7 @@ export class WatchManager {
         info?.commandPreview ?? "",
       );
     }
+    if (!informer && generation !== this.clusterGeneration(key.clusterId)) throw new WatchStartError("WATCH_START_FAILED", "Watch canceled", "", "");
     if (!informer) return null;
     if (this.closed) {
       informer.stop();
@@ -417,8 +432,11 @@ export class WatchManager {
   // read the list once, not twice side by side. Null when the scope cannot
   // be watched over the API, so the load reads the server itself.
   async listFromApiWatch(command: KubectlCommand, resource: string, namespace: string, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+    this.selectTransport(command);
+    const before = this.clusterGeneration(command.clusterId);
     const ready = await this.listWatchSnapshot(command.clusterId, resource, namespace, signal);
     signal?.throwIfAborted();
+    if (before !== this.clusterGeneration(command.clusterId)) return null;
     if (ready || !this.apiWatch || this.closed) return ready;
     const key: WatchKey = { clusterId: command.clusterId, resource: resource.trim().toLowerCase(), namespace: normalizeNamespace(namespace) };
     const keyText = normalizedKey(key);
@@ -696,7 +714,8 @@ export class WatchManager {
   }
 
   async stopCluster(clusterId: string): Promise<number> {
-    this.clusterGenerations.set(clusterId, this.clusterGeneration(clusterId) + 1);
+    this.directByCluster.delete(clusterId);
+    this.clusterGenerations.set(clusterId, ++this.sequence);
     for (const key of this.apiWatchFailedAt.keys()) if (key.startsWith(clusterId + "\u0000")) this.apiWatchFailedAt.delete(key);
     const sessions = [...this.sessions.values()].filter((session) => session.key.clusterId === clusterId && (session.status === "running" || session.status === "stopping"));
     await Promise.all(sessions.map((session) => this.stopSession(session, false)));
@@ -708,6 +727,10 @@ export class WatchManager {
     stopped: number;
     watches: WatchView[];
   }> {
+    this.directByCluster.clear();
+    this.globalGeneration = ++this.sequence;
+    this.clusterGenerations.clear();
+    this.apiWatchFailedAt.clear();
     const sessions = [...this.sessions.values()].filter((session) => session.status === "running" || session.status === "stopping");
     await Promise.all(sessions.map((session) => this.stopSession(session, stoppedByUser)));
     return {

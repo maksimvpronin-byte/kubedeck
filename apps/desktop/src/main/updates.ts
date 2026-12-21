@@ -24,6 +24,7 @@ export interface UpdateControllerOptions {
   /** Called whenever the state changes, so the window can follow along. */
   publish: (state: UpdateState) => void;
   /** Shuts the gateway down before the installer starts replacing files. */
+  onInstallFailure?: () => void;
   prepareForRestart: () => Promise<void>;
 }
 
@@ -64,7 +65,7 @@ function describeInstallability(log: (message: string) => void): { canCheck: boo
   return { canCheck: true, canInstall: true, message: "" };
 }
 
-export function createUpdateController({ log, publish, prepareForRestart }: UpdateControllerOptions): UpdateController {
+export function createUpdateController({ log, publish, prepareForRestart, onInstallFailure }: UpdateControllerOptions): UpdateController {
   const installability = describeInstallability(log);
   let state: UpdateState = {
     status: "idle",
@@ -120,6 +121,10 @@ export function createUpdateController({ log, publish, prepareForRestart }: Upda
   });
   autoUpdater.on("error", (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
+    if (installing) {
+      installing = undefined;
+      onInstallFailure?.();
+    }
     log(`update failed: ${message}`);
     set({ status: "error", message });
   });
@@ -152,17 +157,36 @@ export function createUpdateController({ log, publish, prepareForRestart }: Upda
     return state;
   }
 
-  async function install() {
+  let installing: Promise<UpdateState> | undefined;
+  function install() {
+    if (installing) return installing;
+    if (state.status !== "downloaded") return Promise.resolve(state);
+    installing = Promise.resolve()
+      .then(runInstall)
+      .catch((error) => {
+        installing = undefined;
+        throw error;
+      });
+    return installing;
+  }
+  async function runInstall() {
     if (state.status !== "downloaded") return state;
     // The gateway holds ports, a kubectl child process and open watches. On
     // Windows it also holds files the installer is about to replace, so it goes
     // down before the installer starts rather than racing it.
     await prepareForRestart();
-    // Silent, and started again once done. The installer is not one-click, so
-    // run visibly it walked through its whole wizard - folder, options, Finish -
-    // for what is an update, not an install. Silently it reuses the folder it
-    // was installed to, and the second flag starts KubeDeck again afterwards.
-    autoUpdater.quitAndInstall(true, true);
+    if (!installing) {
+      onInstallFailure?.();
+      throw new Error("Update interrupted");
+    }
+    // Install silently and relaunch when the installer finishes.
+    try {
+      autoUpdater.quitAndInstall(true, true);
+    } catch (err) {
+      onInstallFailure?.();
+      throw err;
+    }
+    if (!installing) throw new Error(state.message || "Update installation failed");
     return state;
   }
 

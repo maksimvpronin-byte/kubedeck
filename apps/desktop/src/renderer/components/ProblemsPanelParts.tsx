@@ -65,7 +65,7 @@ export function ProblemsControls({
       <label>
         <span>{t("problems.filterNamespace")}</span>
         <select value={namespaceFilter} onChange={(event) => onNamespaceChange(event.target.value)}>
-          <option value="all">{t("problems.allNamespaces")}</option>
+          <option value="*">{t("problems.allNamespaces")}</option>
           {namespaces.map((namespace) => (
             <option key={namespace} value={namespace}>
               {namespace}

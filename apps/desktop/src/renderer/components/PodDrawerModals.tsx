@@ -12,8 +12,8 @@ interface ResourceActionConfirmModalProps {
   clusterName: string;
   resource: string;
   row: ResourceRow;
-  replicas: number;
-  onReplicasChange: (value: number) => void;
+  replicas: string;
+  onReplicasChange: (value: string) => void;
   // Fixed when the button was pressed, so the name in the preview is the name
   // the Job is created under.
   jobName: string;
@@ -21,6 +21,10 @@ interface ResourceActionConfirmModalProps {
   onCancel: () => void;
   onConfirm: () => void;
   t: (key: string) => string;
+}
+
+export function validReplicas(value: string) {
+  return /^[0-9]+$/.test(value) && Number(value) <= 2147483647;
 }
 
 export function ResourceActionConfirmModal({ action, clusterId, clusterName, resource, row, replicas, onReplicasChange, jobName, loading, onCancel, onConfirm, t }: ResourceActionConfirmModalProps) {
@@ -31,7 +35,7 @@ export function ResourceActionConfirmModal({ action, clusterId, clusterName, res
       <section className="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
         <header>
           <h2 id="confirm-title">{actionLabel(action, resource, t)}</h2>
-          <button className="icon-button" onClick={onCancel} title={t("common.close")}>
+          <button className="icon-button" onClick={onCancel} disabled={loading} title={t("common.close")}>
             <X size={16} />
           </button>
         </header>
@@ -40,7 +44,7 @@ export function ResourceActionConfirmModal({ action, clusterId, clusterName, res
           {action === "scale" ? (
             <label className="confirm-field">
               {t("drawer.modal.replicas")}
-              <input type="number" min="0" value={replicas} onChange={(event) => onReplicasChange(Number(event.target.value))} />
+              <input type="number" min="0" value={replicas} onChange={(event) => onReplicasChange(event.target.value)} />
             </label>
           ) : null}
           <code>
@@ -48,18 +52,15 @@ export function ResourceActionConfirmModal({ action, clusterId, clusterName, res
           </code>
           {isDeletion ? (
             <>
-              <div className="bulk-delete-meta" aria-label={t("drawer.modal.actionScope")}>
-                <span title={clusterId}>
-                  {t("bulkDelete.cluster")}: {clusterName && clusterName !== clusterId ? `${clusterName} (${clusterId})` : clusterId}
-                </span>
-                <span>{namespace === "_cluster" ? t("drawer.modal.clusterScoped") : `${t("drawer.modal.namespace")}: ${namespace}`}</span>
-              </div>
+              <ActionScope clusterId={clusterId} clusterName={clusterName} namespace={namespace} t={t} />
               <DeleteOptions flags={action === "delete" ? deleteFlags(resource) : ["--wait=false"]} t={t} />
             </>
           ) : (
             <>
               <p className="muted">{t("drawer.modal.reviewPreview")}</p>
-              <CommandPreviewBlock command={commandPreview(action, resource, namespace, row.name, replicas, jobName)} />
+              {action !== "scale" || validReplicas(replicas) ? (
+                <CommandPreviewBlock label={t("nodeLabels.command")} command={commandPreview(action, resource, namespace, row.name, replicas, jobName)} />
+              ) : null}
             </>
           )}
         </div>
@@ -67,7 +68,7 @@ export function ResourceActionConfirmModal({ action, clusterId, clusterName, res
           <button onClick={onCancel} disabled={loading}>
             {t("common.cancel")}
           </button>
-          <button className={action === "delete" ? "danger" : "primary"} onClick={onConfirm} disabled={loading}>
+          <button className={action === "delete" ? "danger" : "primary"} onClick={onConfirm} disabled={loading || (action === "scale" && !validReplicas(replicas))}>
             {t("drawer.modal.confirm")}
           </button>
         </footer>
@@ -76,7 +77,20 @@ export function ResourceActionConfirmModal({ action, clusterId, clusterName, res
   );
 }
 
+function ActionScope({ clusterId, clusterName, namespace, t }: { clusterId: string; clusterName: string; namespace: string; t: (key: string) => string }) {
+  return (
+    <div className="bulk-delete-meta" aria-label={t("drawer.modal.actionScope")}>
+      <span title={clusterId}>
+        {t("bulkDelete.cluster")}: {clusterName && clusterName !== clusterId ? `${clusterName} (${clusterId})` : clusterId}
+      </span>
+      <span>{namespace === "_cluster" ? t("drawer.modal.clusterScoped") : `${t("drawer.modal.namespace")}: ${namespace}`}</span>
+    </div>
+  );
+}
+
 interface YamlApplyConfirmModalProps {
+  clusterId: string;
+  clusterName: string;
   resource: string;
   row: ResourceRow;
   loading: boolean;
@@ -85,13 +99,13 @@ interface YamlApplyConfirmModalProps {
   t: (key: string) => string;
 }
 
-export function YamlApplyConfirmModal({ resource, row, loading, onCancel, onApply, t }: YamlApplyConfirmModalProps) {
+export function YamlApplyConfirmModal({ clusterId, clusterName, resource, row, loading, onCancel, onApply, t }: YamlApplyConfirmModalProps) {
   return (
     <div className="modal-backdrop" role="presentation">
       <section className="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="yaml-apply-confirm-title">
         <header>
           <h2 id="yaml-apply-confirm-title">{t("drawer.modal.applyYaml")}</h2>
-          <button className="icon-button" onClick={onCancel} title={t("common.close")}>
+          <button className="icon-button" onClick={onCancel} disabled={loading} title={t("common.close")}>
             <X size={16} />
           </button>
         </header>
@@ -101,7 +115,7 @@ export function YamlApplyConfirmModal({ resource, row, loading, onCancel, onAppl
             {resource}/{row.name}
           </code>
           <p className="muted">{t("drawer.modal.applyOneDocument")}</p>
-          <CommandPreviewBlock command="kubectl apply -f -" />
+          <ActionScope clusterId={clusterId} clusterName={clusterName} namespace={String(row.namespace || "_cluster")} t={t} />
         </div>
         <footer>
           <button onClick={onCancel} disabled={loading}>
@@ -109,43 +123,6 @@ export function YamlApplyConfirmModal({ resource, row, loading, onCancel, onAppl
           </button>
           <button className="danger" onClick={onApply} disabled={loading}>
             {t("drawer.modal.applyYaml")}
-          </button>
-        </footer>
-      </section>
-    </div>
-  );
-}
-
-interface UnsavedYamlConfirmModalProps {
-  resource: string;
-  row: ResourceRow;
-  onDiscard: () => void;
-  onContinueEditing: () => void;
-  t: (key: string) => string;
-}
-
-export function UnsavedYamlConfirmModal({ resource, row, onDiscard, onContinueEditing, t }: UnsavedYamlConfirmModalProps) {
-  return (
-    <div className="modal-backdrop" role="presentation">
-      <section className="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="yaml-close-confirm-title">
-        <header>
-          <h2 id="yaml-close-confirm-title">{t("drawer.modal.unsavedTitle")}</h2>
-          <button className="icon-button" onClick={onContinueEditing} title={t("common.close")}>
-            <X size={16} />
-          </button>
-        </header>
-        <div className="confirm-body">
-          <p>{t("drawer.modal.unsavedText")}</p>
-          <code>
-            {resource}/{row.name}
-          </code>
-        </div>
-        <footer>
-          <button className="danger" onClick={onDiscard}>
-            {t("drawer.modal.discard")}
-          </button>
-          <button className="primary" onClick={onContinueEditing}>
-            {t("drawer.modal.continueEditing")}
           </button>
         </footer>
       </section>
@@ -238,7 +215,7 @@ function actionDescription(action: ResourceAction, resource: string, name: strin
   return t(`drawer.modal.describe.${key}`).replace("{name}", name);
 }
 
-function commandPreview(action: ResourceAction, resource: string, namespace: string, name: string, replicas: number, jobName: string) {
+function commandPreview(action: ResourceAction, resource: string, namespace: string, name: string, replicas: string, jobName: string) {
   const ns = namespace && namespace !== "_cluster" ? ` -n ${quoteKubectlArg(namespace)}` : "";
   const target = `${resource}/${name}`;
   if (action === "trigger") return `kubectl create job ${quoteKubectlArg(jobName)} --from=cronjob/${quoteKubectlArg(name)}${ns}`;

@@ -40,7 +40,7 @@ export function reconcileClusterNamespaceSelection(selection: string[], availabl
   // An empty response can be transient while a cluster reconnects. Keep the
   // remembered scope until an authoritative non-empty list is available.
   if (!availableNamespaces.length) return normalized;
-  const existing = normalized.filter((item) => availableNamespaces.includes(item));
+  const existing = normalized.filter((item) => availableNamespaces.includes(item === "=all" ? "all" : item));
   return existing.length ? existing : ["all"];
 }
 
@@ -154,7 +154,7 @@ export function useNamespaceRefresh({ api, activeClusterId, settings, initialSel
         // Namespace refresh must never widen an explicit user selection to "all".
         // During pod restart/delete flows the namespace list can be temporarily stale or empty,
         // and falling back to all namespaces makes the resource table suddenly show every pod.
-        if (!nextNamespaces.length) return;
+        if (background || !nextNamespaces.length) return;
 
         const reconciled = reconcileClusterNamespaceSelection(current, nextNamespaces);
         rememberClusterSelection(clusterId, reconciled);

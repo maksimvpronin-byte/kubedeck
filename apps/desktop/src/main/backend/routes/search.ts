@@ -73,7 +73,7 @@ function normalizeSearchNamespaces(value: string): string[] {
   if (exclusions) return exclusions;
   if (raw.length === 0 || raw.includes("all")) return ["all"];
   if (raw.includes("_cluster")) return ["_cluster"];
-  return raw.slice(0, 20).map((item) => validateIdentifier(item, "namespace"));
+  return [...new Set(raw.map((item) => (item === "=all" ? item : validateIdentifier(item, "namespace"))))];
 }
 
 function parseLimit(value: string | null): number {
@@ -141,7 +141,8 @@ async function searchSource(
   helper?: ClusterHelper,
 ): Promise<SearchSourceResult> {
   const excluded = new Set(spec.scope === "namespaced" ? namespaceExclusions(namespaces) : []);
-  const namespaceModes = spec.scope === "cluster" ? ["_cluster"] : excluded.size ? ["all"] : namespaces;
+  const literal = spec.scope === "namespaced" && namespaces.includes("=all");
+  const namespaceModes = spec.scope === "cluster" ? ["_cluster"] : excluded.size || literal ? ["all"] : namespaces;
   const collected: SearchResultRow[] = [];
   let rawCount = 0;
   try {
@@ -151,14 +152,21 @@ async function searchSource(
         ? { items: await searchItems(runner, helper, clusterId, spec.resource, namespaceMode, signal) }
         : await runner.runJson(clusterCommand(configStore, clusterId, resourceArgs(spec, namespaceMode), SEARCH_KUBECTL_TIMEOUT_SECONDS, SEARCH_MAX_OUTPUT_BYTES), signal);
       const rawItems = asItems(data);
-      const items = excluded.size
-        ? rawItems.filter((item) => {
-            const metadata = isRecord(item) && isRecord(item.metadata) ? item.metadata : null;
-            return !excluded.has(String(metadata?.namespace ?? ""));
-          })
-        : rawItems;
+      const items =
+        excluded.size || literal
+          ? rawItems.filter((item) => {
+              const metadata = isRecord(item) && isRecord(item.metadata) ? item.metadata : null;
+              return literal ? namespaces.includes(metadata?.namespace === "all" ? "=all" : String(metadata?.namespace)) : !excluded.has(String(metadata?.namespace ?? ""));
+            })
+          : rawItems;
       rawCount += items.length;
       collected.push(...rankRawItems(spec, items, query, limitPerResource));
+      // Keep the best matches across namespaces without retaining a full
+      // page for every namespace in a wide selection.
+      if (collected.length > limitPerResource) {
+        collected.sort(compareSearchResults);
+        collected.length = limitPerResource;
+      }
     }
     return {
       spec,
@@ -277,7 +285,8 @@ export async function buildSearchResponse(
   const specs = buildSearchResourceSpecs(options.query, options.includeCrdInstances, definitions, SEARCH_MAX_CRD_INSTANCE_RESOURCES);
   const results: SearchResultRow[] = [];
   const sources: Record<string, number> = {};
-  const limitPerResource = options.limit;
+  // One extra candidate detects overflow even if all matches share a kind.
+  const limitPerResource = options.limit + 1;
   let stopCollecting = false;
   const controller = new AbortController();
   // The renderer aborts the previous search on every keystroke. Folding that
@@ -320,7 +329,8 @@ export async function buildSearchResponse(
     });
   }
 
-  const ranked = deduplicateSearchResults(results).sort(compareSearchResults).slice(0, options.limit);
+  const unique = deduplicateSearchResults(results);
+  const ranked = unique.sort(compareSearchResults).slice(0, options.limit);
   return {
     items: ranked,
     summary: {
@@ -328,7 +338,7 @@ export async function buildSearchResponse(
       total: ranked.length,
       sources: { ...sources },
       errors: errors.length,
-      limited: results.length > ranked.length,
+      limited: unique.length > ranked.length,
       generatedAt: now().toISOString(),
     },
     errors,

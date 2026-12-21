@@ -1,13 +1,15 @@
-import { deleteArgs } from "../../../shared/resourceDelete";
-import { requestAbortSignal } from "../requestCancellation";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { deleteArgs } from "../../../shared/resourceDelete";
 import type { AuditStore } from "../audit/auditStore";
 import { type ConfigStore } from "../config/configStore";
 import { readJsonBody } from "../http";
 import { clusterCommand } from "../kubectl/clusterCommand";
 import { KubectlError } from "../kubectl/errors";
 import type { KubectlRunner } from "../kubectl/runner";
+import { requestAbortSignal } from "../requestCancellation";
 import { confirmationString, decodePathPart, isRecord, RequestValidationError, validateIdentifier } from "../validation";
+import { confirmedUid, guardedDelete } from "./guardedDelete";
+import { guardedDrain, preflightDrain } from "./guardedDrain";
 import { RouteInfoError, writeRouteError } from "./routeErrors";
 
 const ACTION_REQUEST_MAX_BYTES = 64 * 1024;
@@ -50,11 +52,14 @@ const PROTECTED_NODE_LABELS = new Set([
 ]);
 
 export interface NodeLabelChanges {
+  expected?: Record<string, string | null>;
   set: Record<string, string>;
   remove: string[];
 }
 
 interface OperationConfirmation {
+  generation?: number;
+  uid?: unknown;
   clusterId?: unknown;
   action?: unknown;
   typedName?: unknown;
@@ -72,6 +77,9 @@ interface ResourceActionRequestPayload {
 }
 
 export interface ResourceActionRouteTarget {
+  drainPods?: ReadonlySet<string>;
+  generation?: number;
+  uid?: string;
   clusterId: string;
   resource: string;
   namespace: string;
@@ -101,7 +109,7 @@ type CacheInvalidator = (clusterId: string) => Promise<void>;
 
 export { deleteArgs };
 
-// Several nodes may share one command when they get the same changes.
+// CLI equivalent for the action plan. Writes use a versioned patch per node.
 export function labelArgs(names: string[], changes: NodeLabelChanges): string[] {
   const setArgs = Object.entries(changes.set).map(([key, value]) => `${key}=${value}`);
   // --overwrite only when a value is set: it is what lets a label the node
@@ -169,7 +177,7 @@ function normalizeJobName(value: unknown): string {
 
 function normalizeReplicas(value: unknown): number | undefined {
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 2147483647) {
     throw new RequestValidationError(400, "INVALID_REPLICAS", "replicas must be a non-negative integer");
   }
   return value;
@@ -218,6 +226,12 @@ export function normalizeNodeLabelChanges(value: unknown): NodeLabelChanges {
   }
   if (count > MAX_LABEL_CHANGES) {
     throw new RequestValidationError(400, "INVALID_LABELS", `At most ${MAX_LABEL_CHANGES} label changes per request`);
+  }
+  if (value.expected !== undefined) {
+    const before = value.expected;
+    if (!isRecord(before)) throw new RequestValidationError(400, "INVALID_LABELS", "Missing original label values");
+    const expected = Object.fromEntries([...Object.keys(set), ...remove].map((key) => [key, before[key] === null ? null : labelValue(key, before[key])]));
+    return { set, remove, expected };
   }
   return { set, remove };
 }
@@ -302,7 +316,7 @@ export function buildResourceActionPlan(target: ResourceActionRouteTarget, actio
   }
 
   if (action === "scale") {
-    if (replicas === undefined || !Number.isInteger(replicas) || replicas < 0) {
+    if (replicas === undefined || !Number.isInteger(replicas) || replicas < 0 || replicas > 2147483647) {
       throw new RequestValidationError(400, "INVALID_REPLICAS", "replicas must be a non-negative integer");
     }
 
@@ -427,11 +441,73 @@ export function requireResourceActionConfirmation(confirmation: OperationConfirm
     }
   }
 
+  confirmedUid(confirmation.uid);
   if (["restart", "redeploy", "scale", "trigger"].includes(plan.action)) {
     if (confirmationString(confirmation.typedName) !== target.name) {
       throw new RequestValidationError(400, "CONFIRMATION_TYPED_NAME_MISMATCH", "Typed confirmation value is invalid");
     }
   }
+}
+
+// Keep the checked identity on the write itself. A successful read alone
+// does not exclude a same-name replacement before kubectl sends the change.
+export async function runConfirmedAction(store: ConfigStore, runner: KubectlRunner, target: ResourceActionRouteTarget, plan: ResourceActionPlan, signal?: AbortSignal) {
+  const uid = confirmedUid(target.uid);
+  const { clusterId, resource, name } = target;
+  const cmd = (args: string[]) => clusterCommand(store, clusterId, args, args[0] === "get" ? ACTION_TIMEOUT_SECONDS : plan.timeoutSeconds, plan.maxOutputBytes);
+  const action = plan.action;
+  if (plan.args[0] === "delete") return guardedDelete(store, runner, target, uid, plan.args.includes("--force"), signal);
+  const ns = plan.namespace === "_cluster" ? [] : ["-n", plan.namespace];
+  if (runner.helper && cmd(plan.args).directApi && (action === "cordon" || action === "uncordon")) return runner.helper.setNodeScheduling(clusterId, name, action, uid, signal);
+  const mismatch = () => new KubectlError({ code: "CONFLICT", message: "Resource identity changed. Reload before retrying.", rawStderr: "", commandPreview: "" });
+  if (action === "trigger") {
+    // Freeze the confirmed CronJob template instead of asking kubectl to
+    // resolve its name again when creating the Job.
+    const { stdout } = await runner.run(cmd(["get", resource, name, ...ns, "-o", "json"]), signal);
+    const cron = JSON.parse(stdout);
+    if (target.generation !== undefined && cron.metadata?.generation !== target.generation) throw mismatch();
+    const template = cron.spec?.jobTemplate;
+    if (cron.metadata?.uid !== uid || cron.metadata.name !== name || cron.metadata.namespace !== plan.namespace || !template?.spec) throw mismatch();
+    const create = cmd(["create", "-f", "-"]);
+    create.stdinText = JSON.stringify({
+      apiVersion: "batch/v1",
+      kind: "Job",
+      metadata: {
+        name: plan.jobName,
+        namespace: plan.namespace,
+        labels: template.metadata?.labels,
+        annotations: { ...template.metadata?.annotations, "cronjob.kubernetes.io/instantiate": "manual" },
+        ownerReferences: [{ apiVersion: cron.apiVersion, kind: "CronJob", name, uid, controller: true }],
+      },
+      spec: template.spec,
+    });
+    signal?.throwIfAborted();
+    return runner.run(create);
+  }
+  const fields = "jsonpath={.metadata.uid}|{.metadata.resourceVersion}|{.spec.paused}" + (target.generation !== undefined ? "|{.metadata.generation}" : "");
+  const expected = plan.labels?.expected;
+  const { stdout } = await runner.run(cmd(["get", resource, name, ...ns, "-o", expected ? "json" : fields]), signal);
+  const node = expected ? JSON.parse(stdout).metadata : undefined;
+  if (expected && Object.entries(expected).some(([key, value]) => (node?.labels?.[key] ?? null) !== value)) {
+    throw new KubectlError({ code: "CONFLICT", message: "Node labels changed. Review the changes again.", rawStderr: "", commandPreview: "" });
+  }
+  const [actual, resourceVersion, paused, generation] = expected ? [node?.uid, node?.resourceVersion] : stdout.trim().split("|");
+  if (target.generation !== undefined && generation !== String(target.generation)) throw mismatch();
+  if (actual !== uid || !resourceVersion) throw mismatch();
+  signal?.throwIfAborted();
+  if (action === "scale") return runner.run(cmd([...plan.args, "--resource-version=" + resourceVersion]));
+  if (action === "drain") return guardedDrain(store, runner, target, signal);
+  const metadata = { uid, resourceVersion };
+  let patch;
+  if (plan.labels) {
+    patch = { metadata: { ...metadata, labels: { ...plan.labels.set, ...Object.fromEntries(plan.labels.remove.map((key) => [key, null])) } } };
+  } else if (action === "cordon" || action === "uncordon") {
+    patch = { metadata, spec: { unschedulable: action === "cordon" } };
+  } else {
+    if (paused === "true") throw new KubectlError({ code: "CONFLICT", message: "Resume the paused deployment before restarting.", rawStderr: "", commandPreview: "" });
+    patch = { metadata, spec: { template: { metadata: { annotations: { "kubectl.kubernetes.io/restartedAt": new Date().toISOString() } } } } };
+  }
+  return runner.run(cmd(["patch", resource, name, "--type=merge", "-p", JSON.stringify(patch), ...ns]));
 }
 
 export async function verifyAuthorization(configStore: ConfigStore, runner: KubectlRunner, clusterId: string, check: AuthorizationCheck): Promise<void> {
@@ -507,13 +583,13 @@ async function executeResourceAction(
     await verifyAuthorization(configStore, runner, target.clusterId, check);
   }
 
-  const command = clusterCommand(configStore, target.clusterId, plan.args, plan.timeoutSeconds, plan.maxOutputBytes);
-
   try {
-    const result =
-      runner.helper && command.directApi && (plan.action === "cordon" || plan.action === "uncordon")
-        ? await runner.helper.setNodeScheduling(target.clusterId, target.name, plan.action, signal)
-        : await runner.run(command);
+    const confirmed = { ...target, uid: confirmedUid(payload.confirmation?.uid), generation: payload.confirmation?.generation };
+    if (plan.action === "drain") {
+      await preflightDrain(configStore, runner, confirmed, signal);
+      await runConfirmedAction(configStore, runner, confirmed, buildResourceActionPlan(confirmed, "cordon"), signal);
+    }
+    const result = await runConfirmedAction(configStore, runner, confirmed, plan, signal);
     appendActionAudit(auditStore, target, plan, { status: "success", commandPreview: result.commandPreview });
 
     try {
@@ -524,6 +600,16 @@ async function executeResourceAction(
 
     writePlainText(response, result.stdout);
   } catch (error) {
+    if (plan.action === "drain" && !(error instanceof KubectlError)) {
+      await Promise.resolve()
+        .then(() => invalidateResourceCache(target.clusterId))
+        .catch(() => {});
+      appendActionAudit(auditStore, target, plan, {
+        status: "unknown",
+        commandPreview: "Drain node/" + target.name,
+        message: signal.aborted ? "Drain interrupted. Check scheduling and remaining Pods." : "Drain failed. Verify node state.",
+      });
+    }
     if (error instanceof KubectlError) {
       const unknown = error.info.code === "WRITE_OUTCOME_UNKNOWN";
       if (unknown && plan.action === "trigger" && plan.jobName && runner.helper) {
@@ -531,10 +617,13 @@ async function executeResourceAction(
         const names = await runner.helper.checkNames(clusterCommand(configStore, target.clusterId, args, 10, 65536)).catch(() => null);
         if (names) error.info.message += names.has(plan.jobName) ? " A Job with that name exists. Verify its owner." : " No Job with that name was found on refresh.";
       }
-      if (unknown || plan.action === "drain") await Promise.resolve(invalidateResourceCache(target.clusterId)).catch(() => {});
+      if (unknown || plan.action === "drain")
+        await Promise.resolve()
+          .then(() => invalidateResourceCache(target.clusterId))
+          .catch(() => {});
       appendActionAudit(auditStore, target, plan, { status: unknown ? "unknown" : "failed", commandPreview: error.info.commandPreview, message: error.info.message });
     }
-    if (error instanceof KubectlError && error.info.code === "CONFLICT" && command.directApi && (plan.action === "cordon" || plan.action === "uncordon")) throw new RouteInfoError(409, error.info);
+    if (error instanceof KubectlError && error.info.code === "CONFLICT") throw new RouteInfoError(409, error.info);
     throw error;
   }
 }

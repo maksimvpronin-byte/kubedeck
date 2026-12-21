@@ -31,6 +31,7 @@ function target(resource = "deployments", namespace = "default", name = "demo") 
 
 function confirmation(routeTarget, action, typedName = "") {
   return {
+    uid: "demo-uid",
     clusterId: routeTarget.clusterId,
     action,
     resource: routeTarget.resource,
@@ -173,6 +174,8 @@ test("resource action HTTP handler contract", async (t) => {
           returnCode: 0,
         };
       }
+      if (command.args[1] === "pods" && command.args[0] === "get") return { stdout: JSON.stringify({ items: [] }) };
+      if (command.args[0] === "get") return { stdout: command.args.at(-1).includes("unschedulable") ? "demo-uid|true" : "demo-uid|17|" };
       if (failNextAction) {
         failNextAction = false;
         throw new KubectlError({
@@ -226,7 +229,11 @@ test("resource action HTTP handler contract", async (t) => {
   assert.equal(restartResponse.status, 200);
   assert.equal(await restartResponse.text(), "action completed\n");
   assert.deepEqual(commands[0].args, ["auth", "can-i", "patch", "deployments", "-n", "default"]);
-  assert.deepEqual(commands[1].args, ["rollout", "restart", "deployments/demo", "-n", "default"]);
+  assert.equal(commands[1].args[0], "get");
+  assert.equal(commands[2].args[0], "patch");
+  const patch = JSON.parse(commands[2].args[5]);
+  assert.deepEqual(patch.metadata, { uid: "demo-uid", resourceVersion: "17" });
+  assert.ok(patch.spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]);
   assert.equal(auditEvents.at(-1).action, "resource.restart");
   assert.equal(auditEvents.at(-1).status, "success");
   assert.deepEqual(invalidated, ["cluster-1"]);
@@ -241,7 +248,15 @@ test("resource action HTTP handler contract", async (t) => {
     }),
   });
   assert.equal(deleteResponse.status, 200);
-  assert.equal(auditEvents.at(-1).action, "resource.delete");
+  assert.equal(JSON.parse(commands.at(-1).stdinText).preconditions.uid, "demo-uid");
+  const restartPod = await fetch(baseUrl + "/clusters/cluster-1/resources/pods/default/demo/action", {
+    method: "POST",
+    body: JSON.stringify({ action: "restart", confirmation: confirmation(podsTarget, "restart", "demo") }),
+  });
+  assert.equal(restartPod.status, 200);
+  assert.equal(JSON.parse(commands.at(-1).stdinText).gracePeriodSeconds, undefined);
+  assert.equal(JSON.parse(commands.at(-1).stdinText).preconditions.uid, "demo-uid");
+  assert.equal(auditEvents.at(-2).action, "resource.delete");
 
   const badScaleResponse = await fetch(`${baseUrl}/clusters/cluster-1/resources/deployments/default/demo/action`, {
     method: "POST",
@@ -294,14 +309,18 @@ test("resource action HTTP handler contract", async (t) => {
   assert.equal(drainResponse.status, 200);
   const drainCommands = commands.slice(commandCountBeforeDrain);
   assert.deepEqual(
-    drainCommands.map((command) => command.args),
+    drainCommands.map((c) => c.args[0]),
+    ["auth", "auth", "get", "get", "patch", "get", "get", "get", "get"],
+  );
+  assert.deepEqual(
+    drainCommands.filter((command) => command.args[0] !== "get").map((command) => command.args),
     [
       ["auth", "can-i", "patch", "nodes"],
       ["auth", "can-i", "create", "pods", "--subresource=eviction", "--all-namespaces"],
-      ["drain", "worker-1", "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=300s"],
+      ["patch", "nodes", "worker-1", "--type=merge", "-p", JSON.stringify({ metadata: { uid: "demo-uid", resourceVersion: "17" }, spec: { unschedulable: true } })],
     ],
   );
-  assert.equal(drainCommands.at(-1).timeoutSeconds, 330);
+  assert.ok(drainCommands.some((c) => c.args.includes("--field-selector=spec.nodeName=worker-1")));
 
   const commandCountBeforeLabel = commands.length;
   const labelResponse = await fetch(`${baseUrl}/clusters/cluster-1/resources/nodes/_cluster/worker-1/action`, {
@@ -315,10 +334,13 @@ test("resource action HTTP handler contract", async (t) => {
   });
   assert.equal(labelResponse.status, 200);
   assert.deepEqual(
-    commands.slice(commandCountBeforeLabel).map((command) => command.args),
+    commands
+      .slice(commandCountBeforeLabel)
+      .filter((command) => command.args[0] !== "get")
+      .map((command) => command.args),
     [
       ["auth", "can-i", "patch", "nodes"],
-      ["label", "nodes", "worker-1", "disktype=ssd", "gpu-", "--overwrite"],
+      ["patch", "nodes", "worker-1", "--type=merge", "-p", JSON.stringify({ metadata: { uid: "demo-uid", resourceVersion: "17", labels: { disktype: "ssd", gpu: null } } })],
     ],
   );
   assert.equal(auditEvents.at(-1).action, "resource.label");
@@ -338,6 +360,20 @@ test("resource action HTTP handler contract", async (t) => {
   assert.equal(protectedResponse.status, 400);
   assert.equal((await protectedResponse.json()).detail.code, "PROTECTED_LABEL");
   assert.equal(commands.length, commandCountBeforeProtected);
+  const originalRun = runner.run.bind(runner);
+  const before = invalidated.length;
+  runner.run = async (cmd) => {
+    if (cmd.args.at(-1).includes("unschedulable") && cmd.args[0] === "get") throw new DOMException("interrupted", "AbortError");
+    return originalRun(cmd);
+  };
+  const interrupted = await fetch(baseUrl + "/clusters/cluster-1/resources/nodes/_cluster/worker-1/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "drain", confirmation: confirmation(nodeTarget, "drain") }),
+  });
+  assert.equal(interrupted.ok, false);
+  assert.equal(invalidated.length, before + 1);
+  assert.equal(auditEvents.at(-1).status, "unknown");
 });
 
 test("node label changes are validated before they become kubectl arguments", () => {
@@ -399,18 +435,30 @@ function bulkHarness({ deny = () => false, fail = () => null } = {}) {
       // Let other workers start before this one finishes, as a real process would.
       await new Promise((resolve) => setImmediate(resolve));
       const failure = fail(command.args);
-      if (failure) throw new KubectlError({ code: "KUBECTL_COMMAND_FAILED", message: "kubectl command failed", rawStderr: failure.stderr, commandPreview }, failure.stdout ?? "");
-      return { ok: true, stdout: "", stderr: "", commandPreview, returnCode: 0 };
+      if (failure)
+        throw new KubectlError(
+          { code: failure.code ?? "KUBECTL_COMMAND_FAILED", message: failure.code ? failure.stderr : "kubectl command failed", rawStderr: failure.stderr, commandPreview },
+          failure.stdout ?? "",
+        );
+      return {
+        ok: true,
+        stdout:
+          command.args[0] === "get" ? (command.args[1] === "pods" ? JSON.stringify({ items: [] }) : "uid-" + command.args[2] + (command.args.at(-1).includes("unschedulable") ? "|true" : "|17|")) : "",
+        stderr: "",
+        commandPreview,
+        returnCode: 0,
+      };
     },
   };
   return { commands, auditEvents, configStore, auditStore, runner };
 }
 
 function bulkBody(resource, action, targets) {
+  targets = targets.map((x) => ({ uid: "uid-" + x.name, ...x }));
   return {
     action,
     targets,
-    confirmation: { clusterId: "cluster-1", action, resource, targets: targets.map(({ namespace, name }) => ({ namespace, name })) },
+    confirmation: { clusterId: "cluster-1", action, resource, targets: targets.map(({ namespace, name, uid }) => ({ namespace, name, uid })) },
   };
 }
 
@@ -419,7 +467,7 @@ async function runBulk(harness, resource, action, targets) {
   return executeBulkResourceAction(route, parseBulkPayload(bulkBody(resource, action, targets), route), harness.configStore, harness.auditStore, harness.runner);
 }
 
-test("bulk delete asks once per namespace and names every object of a namespace in one command", async () => {
+test("bulk delete asks once per namespace and binds each write to its own UID", async () => {
   const harness = bulkHarness();
   const results = await runBulk(harness, "pods", "delete", [
     { namespace: "default", name: "a" },
@@ -431,10 +479,17 @@ test("bulk delete asks once per namespace and names every object of a namespace 
     [
       ["auth", "can-i", "delete", "pods", "-n", "default"],
       ["auth", "can-i", "delete", "pods", "-n", "tools"],
-      ["delete", "pods", "a", "b", "--force", "--grace-period=0", "--wait=false", "-n", "default", "-o", "name"],
-      ["delete", "pods", "c", "--force", "--grace-period=0", "--wait=false", "-n", "tools", "-o", "name"],
+      ...["default/a", "tools/c", "default/b"].map((pair) => {
+        const [ns, name] = pair.split("/");
+        return ["delete", "--raw", "/api/v1/namespaces/" + ns + "/pods/" + name, "-f", "-"];
+      }),
     ],
   );
+  for (const cmd of harness.commands.slice(2)) {
+    const body = JSON.parse(cmd.stdinText);
+    assert.equal(body.preconditions.uid, "uid-" + cmd.args[2].split("/").at(-1));
+    assert.equal(body.gracePeriodSeconds, 0);
+  }
   assert.deepEqual(
     results.map((result) => [result.namespace, result.name, result.ok]),
     [
@@ -447,8 +502,8 @@ test("bulk delete asks once per namespace and names every object of a namespace 
     harness.auditEvents.map((event) => [event.action, event.status, event.namespace, event.name]),
     [
       ["resource.delete", "success", "default", "a"],
-      ["resource.delete", "success", "default", "b"],
       ["resource.delete", "success", "tools", "c"],
+      ["resource.delete", "success", "default", "b"],
     ],
   );
 
@@ -458,12 +513,12 @@ test("bulk delete asks once per namespace and names every object of a namespace 
     { namespace: "_cluster", name: "one" },
     { namespace: "_cluster", name: "two" },
   ]);
-  assert.deepEqual(scoped.commands.at(-1).args, ["delete", "namespaces", "one", "two", "--wait=false", "-o", "name"]);
+  assert.deepEqual(scoped.commands.at(-1).args, ["delete", "--raw", "/api/v1/namespaces/two", "-f", "-"]);
 });
 
-test("a bulk delete that fails for some objects reports each one by what kubectl printed", async () => {
+test("a bulk delete reports each UID guarded result independently", async () => {
   const harness = bulkHarness({
-    fail: (args) => (args[0] === "delete" ? { stdout: "pod/a\npod/c\n", stderr: 'Error from server (NotFound): pods "b" not found' } : null),
+    fail: (args) => (args[0] === "delete" && args[2].endsWith("/b") ? { code: "NOT_FOUND", stderr: 'Error from server (NotFound): pods "b" not found' } : null),
   });
   const results = await runBulk(harness, "pods", "delete", [
     { namespace: "default", name: "a" },
@@ -531,129 +586,112 @@ function trackConcurrency(harness) {
   return state;
 }
 
-// What kubectl does with a name it cannot find: it looks every node up before
-// it changes any, so the whole command stops and nothing is printed.
-const missingNode = (name) => (args) => (args[0] === "cordon" && args.includes(name) ? { stderr: `Error from server (NotFound): nodes "${name}" not found` } : null);
-
-test("bulk drain cordons every node in one command, then drains five at a time", async () => {
-  const harness = bulkHarness({ fail: missingNode("node-2") });
-  const concurrency = trackConcurrency(harness);
-  const names = Array.from({ length: 8 }, (_, index) => `node-${index}`);
-  const results = await runBulk(
-    harness,
-    "nodes",
-    "drain",
-    names.map((name) => ({ namespace: "_cluster", name })),
-  );
-  const args = harness.commands.map((command) => command.args);
-  assert.deepEqual(args.slice(0, 4), [
-    ["auth", "can-i", "patch", "nodes"],
-    ["auth", "can-i", "create", "pods", "--subresource=eviction", "--all-namespaces"],
-    ["cordon", ...names],
-    // node-2 stopped the first cordon; the rest are cordoned without it.
-    ["cordon", ...names.filter((name) => name !== "node-2")],
-  ]);
-  // node-2 could not be cordoned, so it is not drained either.
+const missingNode = (name) => (args) => (args[0] === "get" && args[2] === name ? { code: "NOT_FOUND", stderr: "missing node" } : null);
+test("all guarded cordons settle before drain, bounded to five workers", async () => {
+  const h = bulkHarness({ fail: missingNode("node-2") });
+  const tracker = trackConcurrency(h);
+  const nodes = Array.from({ length: 8 }, (_, i) => ({ name: "node-" + i, namespace: "_cluster" }));
+  const results = await runBulk(h, "nodes", "drain", nodes);
+  assert.equal(tracker.peak, 5);
   assert.deepEqual(
-    args
-      .slice(4)
-      .map((entry) => entry[1])
-      .sort(),
-    names.filter((name) => name !== "node-2"),
-  );
-  assert.ok(args.slice(4).every((entry) => entry[0] === "drain"));
-  assert.equal(concurrency.peak, 5);
-  assert.deepEqual(
-    results.filter((result) => !result.ok).map((result) => [result.name, result.error.code]),
+    results.filter((r) => !r.ok).map((r) => [r.name, r.error.code]),
     [["node-2", "NOT_FOUND"]],
   );
-  assert.equal(harness.auditEvents.filter((event) => event.action === "resource.cordon").length, 8);
-  assert.equal(harness.auditEvents.filter((event) => event.action === "resource.drain").length, 7);
+  const writes = h.commands.map((c) => c.args).filter((a) => a[0] === "patch" || a[1] === "pods");
+  assert.deepEqual(
+    writes.map((a) => a[0]),
+    [...Array(8).fill("get"), ...Array(7).fill("patch"), ...Array(7).fill("get")],
+  );
+  assert.ok(writes.every((a) => !a.includes("node-2")));
+  assert.equal(h.auditEvents.filter((e) => e.action === "resource.cordon").length, 8);
+  assert.equal(h.auditEvents.filter((e) => e.action === "resource.drain").length, 7);
 });
-
-test("bulk cordon names every node in one command and reads back each one", async () => {
-  const harness = bulkHarness();
-  const nodes = ["node-1", "node-2", "node-3"].map((name) => ({ namespace: "_cluster", name }));
-  const results = await runBulk(harness, "nodes", "uncordon", nodes);
-  assert.deepEqual(
-    harness.commands.map((command) => command.args),
-    [
-      ["auth", "can-i", "patch", "nodes"],
-      ["uncordon", "node-1", "node-2", "node-3"],
-    ],
-  );
-  assert.ok(results.every((result) => result.ok));
-
-  // A command that got through some nodes is not repeated for the rest.
-  const partial = bulkHarness({
-    fail: (args) => (args[0] === "cordon" ? { stdout: "node/node-1 cordoned\nnode/node-2 already cordoned\n", stderr: 'Error from server (Forbidden): nodes "node-3" is forbidden' } : null),
-  });
-  const partialResults = await runBulk(partial, "nodes", "cordon", nodes);
-  assert.equal(partial.commands.filter((command) => command.args[0] === "cordon").length, 1);
-  assert.deepEqual(
-    partialResults.map((result) => [result.name, result.ok, result.error?.code]),
-    [
-      ["node-1", true, undefined],
-      ["node-2", true, undefined],
-      ["node-3", false, "FORBIDDEN"],
-    ],
-  );
-
-  // A failure that names no node fails them all, with no second attempt.
-  const down = bulkHarness({ fail: (args) => (args[0] === "cordon" ? { stderr: "connection refused" } : null) });
-  const downResults = await runBulk(down, "nodes", "cordon", nodes);
-  assert.equal(down.commands.filter((command) => command.args[0] === "cordon").length, 1);
-  assert.ok(downResults.every((result) => !result.ok));
-});
-
-test("bulk labels ask once and give nodes with the same changes one command", async () => {
-  const labels = bulkHarness();
-  const same = { set: { disktype: "ssd" }, remove: [] };
-  await runBulk(labels, "nodes", "label", [
-    { namespace: "_cluster", name: "node-1", labels: same },
-    { namespace: "_cluster", name: "node-2", labels: { set: {}, remove: ["gpu"] } },
-    { namespace: "_cluster", name: "node-3", labels: same },
-  ]);
-  assert.deepEqual(
-    labels.commands.map((command) => command.args),
-    [
-      ["auth", "can-i", "patch", "nodes"],
-      ["label", "nodes", "node-1", "node-3", "disktype=ssd", "--overwrite"],
-      ["label", "nodes", "node-2", "gpu-"],
-    ],
-  );
-  // Each node keeps its own audit entry with its own changes.
-  assert.deepEqual(
-    labels.auditEvents.map((event) => [event.name, event.status, event.extra.labels]),
-    [
-      ["node-1", "success", same],
-      ["node-3", "success", same],
-      ["node-2", "success", { set: {}, remove: ["gpu"] }],
-    ],
-  );
-
-  // kubectl label goes on past a node it cannot find: the others keep their
-  // change and nothing is run twice.
-  const missing = bulkHarness({
-    fail: (args) => (args[0] === "label" ? { stdout: "node/node-1 labeled\nnode/node-3 labeled\n", stderr: 'Error from server (NotFound): nodes "node-2" not found' } : null),
-  });
+test("bulk labels cannot undo concurrent changes to scheduling labels", async () => {
+  const h = bulkHarness();
+  const run = h.runner.run;
+  h.runner.run = async (cmd) => {
+    const result = await run(cmd);
+    if (cmd.args[0] === "get" && cmd.args.at(-1) === "json") {
+      const name = cmd.args[2];
+      result.stdout = JSON.stringify({ metadata: { uid: "uid-" + name, resourceVersion: "31", labels: { pool: name, unrelated: "new" } } });
+    }
+    return result;
+  };
+  const labels = { set: { pool: "general" }, remove: [], expected: { pool: "idle" } };
   const results = await runBulk(
-    missing,
+    h,
     "nodes",
     "label",
-    ["node-1", "node-2", "node-3"].map((name) => ({ namespace: "_cluster", name, labels: same })),
+    ["reserved", "idle"].map((name) => ({ namespace: "_cluster", name, labels })),
   );
-  assert.equal(missing.commands.filter((command) => command.args[0] === "label").length, 1);
+  assert.equal(results[0].error?.code, "CONFLICT");
+  assert.equal(results[1].ok, true);
   assert.deepEqual(
-    results.map((result) => [result.name, result.ok, result.error?.code]),
-    [
-      ["node-1", true, undefined],
-      ["node-2", false, "NOT_FOUND"],
-      ["node-3", true, undefined],
-    ],
+    h.commands.filter((c) => c.args[0] === "patch").map((c) => c.args[2]),
+    ["idle"],
   );
 });
 
+test("bulk node actions share authorization but each patch has its own UID and version", async () => {
+  for (const action of ["cordon", "uncordon", "label"]) {
+    const h = bulkHarness({ fail: (a) => (a[0] === "patch" && a[2] === "bad" ? { code: "CONFLICT", stderr: "replaced" } : null) });
+    const results = await runBulk(
+      h,
+      "nodes",
+      action,
+      ["ok", "bad", "old"].map((name) => ({ namespace: "_cluster", name, uid: name === "old" ? "gone" : "uid-" + name, labels: { set: { disk: "ssd" }, remove: ["gpu"] } })),
+    );
+    assert.deepEqual(
+      results.map((r) => r.error?.code),
+      [undefined, "CONFLICT", "CONFLICT"],
+    );
+    assert.equal(h.commands.filter((c) => c.args[0] === "auth").length, 1);
+    const writes = h.commands.filter((c) => c.args[0] === "patch");
+    assert.equal(writes.length, 2);
+    for (const { args } of writes) {
+      const patch = JSON.parse(args[5]);
+      assert.equal(patch.metadata.uid, "uid-" + args[2]);
+      assert.equal(patch.metadata.resourceVersion, "17");
+      if (action === "label") assert.deepEqual(patch.metadata.labels, { disk: "ssd", gpu: null });
+      else assert.equal(patch.spec.unschedulable, action === "cordon");
+    }
+    assert.equal(h.auditEvents.length, 3);
+  }
+});
+test("drain excludes unreviewed Pods both before and after cordon", async () => {
+  for (const arrival of [1, 2]) {
+    const h = bulkHarness();
+    const run = h.runner.run;
+    let lists = 0;
+    h.runner.run = async (command) => {
+      const result = await run(command);
+      if (command.args[1] === "pods" && ++lists === arrival) {
+        const metadata = { uid: "replacement", resourceVersion: "8", namespace: "ns", name: "web", ownerReferences: [{ controller: true, kind: "ReplicaSet" }] };
+        result.stdout = JSON.stringify({ items: [{ metadata, spec: { nodeName: "worker" } }] });
+      }
+      if (command.args[0] === "create") throw Error("unexpected eviction");
+      return result;
+    };
+    const [result] = await runBulk(h, "nodes", "drain", [{ namespace: "_cluster", name: "worker", podUids: ["original"] }]);
+    assert.equal(result.error?.code, "CONFLICT");
+    assert.ok(!h.commands.some((c) => c.args[0] === "create"));
+    if (arrival === 1) assert.ok(!h.commands.some((c) => c.args[0] === "patch"));
+  }
+});
+
+test("a replacement after cordon is never drained", async () => {
+  const h = bulkHarness();
+  const run = h.runner.run;
+  let reads = 0;
+  h.runner.run = async (command) => {
+    const result = await run(command);
+    if (command.args[0] === "get" && command.args[1] === "nodes" && ++reads === 2) result.stdout = "other|18|";
+    return result;
+  };
+  const [result] = await runBulk(h, "nodes", "drain", [{ namespace: "_cluster", name: "node" }]);
+  assert.equal(result.error.code, "CONFLICT");
+  assert.ok(!h.commands.some((c) => c.args[0] === "drain"));
+});
 test("a bulk request runs only what its confirmation lists", () => {
   const route = { clusterId: "cluster-1", resource: "pods" };
   const targets = [
@@ -669,6 +707,10 @@ test("a bulk request runs only what its confirmation lists", () => {
     }
   };
   assert.equal(code(bulkBody("pods", "delete", targets)), "ok");
+  const stale = bulkBody("pods", "delete", targets);
+  stale.confirmation.targets[0].uid = "another";
+  assert.equal(code(stale), "CONFIRMATION_TARGETS_MISMATCH");
+  assert.equal(code(bulkBody("pods", "delete", [{ ...targets[0], uid: undefined }])), "UID_REQUIRED");
   assert.equal(code({ ...bulkBody("pods", "delete", targets), confirmation: bulkBody("pods", "delete", targets.slice(0, 1)).confirmation }), "CONFIRMATION_TARGETS_MISMATCH");
   assert.equal(code({ ...bulkBody("pods", "delete", targets), confirmation: bulkBody("pods", "delete", [...targets].reverse()).confirmation }), "CONFIRMATION_TARGETS_MISMATCH");
   assert.equal(code({ ...bulkBody("pods", "delete", targets), confirmation: undefined }), "CONFIRMATION_CLUSTER_MISMATCH");
@@ -746,4 +788,179 @@ test("bulk action HTTP handler answers with a result per object", async (t) => {
   assert.equal(refused.status, 400);
   assert.equal((await refused.json()).detail.code, "UNSUPPORTED_ACTION");
   assert.equal(harness.commands.length, before);
+});
+
+test("guarded deletes use built-in paths or discovery without object get permission", async () => {
+  const { guardedDelete } = require("../dist/main/backend/routes/guardedDelete.js");
+  const { configStore } = bulkHarness();
+  const writes = [];
+  const runner = {
+    run: async (cmd) => {
+      if (cmd.args[0] === "api-resources") return { stdout: "NAME SHORTNAMES APIVERSION NAMESPACED KIND VERBS\nwidgets example.io/v2 true Widget [list delete]\n" };
+      assert.equal(cmd.args[0], "delete");
+      assert.equal(JSON.parse(cmd.stdinText).preconditions.uid, "uid-1");
+      writes.push(cmd.args[2]);
+      return { commandPreview: "fixture" };
+    },
+  };
+  const run = (resource, namespace = "dev") => guardedDelete(configStore, runner, { clusterId: "discovery-test", resource, namespace, name: "web" }, "uid-1", false);
+  for (const resource of ["deployments", "deployment.apps", "widgets.example.io"]) await run(resource);
+  await run("clusterroles", "_cluster");
+  await assert.rejects(run("deployments", "_cluster"));
+  await assert.rejects(run("widgets.other.io"));
+  assert.deepEqual(writes, [
+    "/apis/apps/v1/namespaces/dev/deployments/web",
+    "/apis/apps/v1/namespaces/dev/deployments/web",
+    "/apis/example.io/v2/namespaces/dev/widgets/web",
+    "/apis/rbac.authorization.k8s.io/v1/clusterroles/web",
+  ]);
+});
+
+test("all non-delete actions reject a replacement and a missing UID before writing", async () => {
+  const { runConfirmedAction } = require("../dist/main/backend/routes/resourceActions.js");
+  for (const [resource, action] of [
+    ["nodes", "cordon"],
+    ["nodes", "uncordon"],
+    ["nodes", "drain"],
+    ["nodes", "label"],
+    ["deployments", "scale"],
+    ["deployments", "restart"],
+    ["cronjobs", "trigger"],
+  ]) {
+    const h = bulkHarness();
+    const route = { ...target(resource, resource === "nodes" ? "_cluster" : "default"), uid: "before" };
+    const plan = buildResourceActionPlan(route, action, 1, "manual", { set: { x: "y" }, remove: [] });
+    assert.throws(() => requireResourceActionConfirmation({ ...confirmation(route, action, route.name), uid: undefined }, route, plan), { code: "UID_REQUIRED" });
+    const calls = [];
+    h.runner.run = async (c) => {
+      calls.push(c.args[0]);
+      return { stdout: action === "trigger" ? JSON.stringify({ metadata: { uid: "after" } }) : "after|5|" };
+    };
+    await assert.rejects(runConfirmedAction(h.configStore, h.runner, route, plan), (e) => e.info?.code === "CONFLICT");
+    assert.deepEqual(calls, ["get"]);
+  }
+});
+
+test("a changed workload generation blocks stale scale, restart and manual Job confirmations", async () => {
+  const { runConfirmedAction } = require("../dist/main/backend/routes/resourceActions.js");
+  for (const action of ["trigger", "scale", "redeploy"]) {
+    const h = bulkHarness();
+    const route = { ...target(action === "trigger" ? "cronjobs" : "deployments", "default", "daily"), uid: "same", generation: 3 };
+    const plan = buildResourceActionPlan(route, action, 0, "manual");
+    h.runner.run = async (command) => {
+      h.commands.push(command);
+      const cron = { metadata: { uid: "same", namespace: "default", name: "daily", generation: 4 }, spec: { jobTemplate: { spec: { parallelism: 100 } } } };
+      return { stdout: action === "trigger" ? JSON.stringify(cron) : "same|10|false|4" };
+    };
+    await assert.rejects(runConfirmedAction(h.configStore, h.runner, route, plan), (e) => e.info?.code === "CONFLICT");
+    assert.deepEqual(
+      h.commands.map((c) => c.args[0]),
+      ["get"],
+    );
+  }
+});
+
+test("manual Job creation uses the checked template without resolving the CronJob twice", async () => {
+  const { runConfirmedAction } = require("../dist/main/backend/routes/resourceActions.js");
+  const h = bulkHarness(),
+    route = { ...target("cronjobs", "default", "daily"), uid: "before" };
+  const plan = buildResourceActionPlan(route, "trigger", undefined, "manual");
+  const commands = [];
+  h.runner.run = async (command) => {
+    commands.push(command);
+    return {
+      stdout: JSON.stringify({
+        apiVersion: "batch/v1",
+        metadata: { uid: "before", name: "daily", namespace: "default" },
+        spec: { jobTemplate: { metadata: { labels: { job: "daily" } }, spec: { parallelism: 3 } } },
+      }),
+    };
+  };
+  await runConfirmedAction(h.configStore, h.runner, route, plan);
+  assert.deepEqual(commands[1].args, ["create", "-f", "-"]);
+  const job = JSON.parse(commands[1].stdinText);
+  assert.equal(job.metadata.ownerReferences[0].uid, "before");
+  assert.equal(job.metadata.labels.job, "daily");
+  assert.equal(job.spec.parallelism, 3);
+});
+
+test("drain protects a Pod orphaned between the inventory and eviction", async () => {
+  const h = bulkHarness();
+  const run = h.runner.run;
+  let wouldEvict = false;
+  h.runner.run = async (cmd) => {
+    const result = await run(cmd);
+    if (cmd.args[1] === "pods") {
+      const metadata = { uid: "p", name: "pod", namespace: "ns", resourceVersion: "17", ownerReferences: [{ kind: "ReplicaSet", controller: true }] };
+      result.stdout = JSON.stringify({ items: [{ metadata, spec: { nodeName: "node" } }] });
+    }
+    if (cmd.args[0] === "create") {
+      // The controller reference was removed at version 18, without changing UID.
+      const { preconditions } = JSON.parse(cmd.stdinText).deleteOptions;
+      wouldEvict = !preconditions.resourceVersion || preconditions.resourceVersion === "18";
+      throw new KubectlError({ code: "CONFLICT", message: "version changed", rawStderr: "", commandPreview: "" });
+    }
+    return result;
+  };
+  const [result] = await runBulk(h, "nodes", "drain", [{ namespace: "_cluster", name: "node", podUids: ["p"] }]);
+  assert.equal(result.error.code, "CONFLICT");
+  assert.equal(wouldEvict, false);
+  assert.equal(h.commands.filter((c) => c.args[0] === "create").length, 1);
+});
+
+test("drain checks the node between evictions, binds Pod UID and stops on replacement", async () => {
+  const { guardedDrain } = require("../dist/main/backend/routes/guardedDrain.js");
+  const h = bulkHarness(),
+    evictions = [];
+  let checks = 0;
+  const pod = (name, kind) => ({ metadata: { name, namespace: "shop", uid: "pod-" + name, resourceVersion: "17", ownerReferences: [{ controller: true, kind }] }, spec: { nodeName: "worker" } });
+  const runner = {
+    run: async (cmd) => {
+      if (cmd.args[1] === "nodes") return { stdout: ++checks === 4 ? "another|true" : "original|true" };
+      if (cmd.args[1] === "pods") return { stdout: JSON.stringify({ items: [pod("ds", "DaemonSet"), pod("app", "ReplicaSet"), pod("another", "ReplicaSet")] }) };
+      assert.deepEqual(cmd.args, ["create", "--raw", "/api/v1/namespaces/shop/pods/app/eviction", "-f", "-"]);
+      evictions.push(JSON.parse(cmd.stdinText));
+      return { stdout: "" };
+    },
+  };
+  await assert.rejects(guardedDrain(h.configStore, runner, { clusterId: "cluster-1", name: "worker", uid: "original" }), (err) => err.info.code === "CONFLICT");
+  assert.deepEqual(evictions, [
+    { kind: "Eviction", apiVersion: "policy/v1", metadata: { namespace: "shop", name: "app" }, deleteOptions: { preconditions: { uid: "pod-app", resourceVersion: "17" } } },
+  ]);
+});
+test("the guard refuses a changed Pod before a CLI session", async () => {
+  const { verifyLiveUid } = require("../dist/main/backend/routes/guardedDelete.js");
+  const h = bulkHarness();
+  await assert.rejects(verifyLiveUid(h.configStore, h.runner, { clusterId: "cluster-1", resource: "pods", name: "demo", namespace: "default", uid: "gone" }, new AbortController().signal), {
+    code: "UID_MISMATCH",
+  });
+  assert.deepEqual(
+    h.commands.map((c) => c.args[0]),
+    ["get"],
+  );
+});
+
+test("inventory failure prevents cordon and eviction", async () => {
+  const h = bulkHarness({ fail: (a) => (a[1] === "pods" ? { code: "FORBIDDEN", stderr: "list denied" } : null) });
+  const [result] = await runBulk(h, "nodes", "drain", [{ namespace: "_cluster", name: "worker" }]);
+  assert.equal(result.error.code, "FORBIDDEN");
+  assert.ok(h.commands.every((c) => ["get", "auth"].includes(c.args[0])));
+});
+
+test("bulk cancellation stops queued deletes without cancelling dispatched writes", async () => {
+  const h = bulkHarness();
+  const controller = new AbortController();
+  const run = h.runner.run;
+  h.runner.run = async (command) => {
+    const result = await run(command);
+    if (command.args[0] === "delete") controller.abort();
+    return result;
+  };
+  const route = { clusterId: "cluster-1", resource: "pods" };
+  const targets = Array.from({ length: 12 }, (_, i) => ({ name: "pod-" + i, namespace: "default" }));
+  const payload = parseBulkPayload(bulkBody("pods", "delete", targets), route);
+  const results = await executeBulkResourceAction(route, payload, h.configStore, h.auditStore, h.runner, controller.signal);
+  assert.equal(h.commands.filter((c) => c.args[0] === "delete").length, 5);
+  assert.equal(results.filter((item) => item.ok).length, 5);
+  assert.ok(results.slice(5).every((item) => item.error.code === "KUBECTL_CANCELLED"));
 });

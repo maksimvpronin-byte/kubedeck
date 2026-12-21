@@ -215,3 +215,36 @@ test("a node list refresh keeps the disk reading on screen instead of blanking i
   assert.equal(model.carryNodeDisk(undefined, next), next);
   assert.equal(model.carryNodeDisk([], next), next);
 });
+test("a delayed usage response cannot patch a replacement pod", () => {
+  const { applyPodUsage } = loadTypeScript("utils/podUsagePatch.ts");
+  const rows = [{ name: "api", namespace: "dev", uid: "new" }];
+  assert.equal(applyPodUsage(rows, [{ namespace: "dev", pod: "api", uid: "old", cpu: "40m", memory: "0Mi" }]), rows);
+});
+
+test("a replacement UID expires the old Pod's recorded usage even while the name stays active", () => {
+  const { applyPodUsage } = loadTypeScript("utils/podUsagePatch.ts");
+  const sample = { namespace: "dev", pod: "api", uid: "old", cpu: "800m", memory: "1Mi", cpuMillicores: 800, memoryBytes: 1048576 };
+  const rows = applyPodUsage([{ uid: "old", name: "api", namespace: "dev" }], [sample]);
+  const [row] = applyPodUsage(rows, [{ ...sample, uid: "new" }]);
+  assert.equal(row.cpuUsage, "");
+  assert.equal(row.podMemoryUsageValue, undefined);
+  assert.equal(row.recordedUsage, false);
+});
+
+test("usage expiration respects list readings and updates equal rounded strings", () => {
+  const { applyPodUsage } = loadTypeScript("utils/podUsagePatch.ts");
+  const rows = [{ uid: "u", name: "p", namespace: "n", cpuUsage: "90m" }],
+    sample = { namespace: "n", pod: "p", uid: "u", cpu: "1m", memory: "1Mi", cpuMillicores: 1, memoryBytes: 1048576 };
+  const first = applyPodUsage(rows, [sample]);
+  const second = applyPodUsage(first, [{ ...sample, memoryBytes: 1050000 }]);
+  assert.equal(second[0].podMemoryUsageValue, 1050000);
+  assert.equal(applyPodUsage(second, [])[0].cpuUsage, "");
+  assert.equal(applyPodUsage(rows, [])[0].cpuUsage, "90m");
+});
+
+test("a matching first sampler reading still expires", () => {
+  const { applyPodUsage } = loadTypeScript("utils/podUsagePatch.ts");
+  const rows = [{ uid: "u", namespace: "ns", name: "p", cpuUsage: "1m", memoryUsage: "2Mi", podCpuUsageValue: 1, podMemoryUsageValue: 2097152 }];
+  const sampled = applyPodUsage(rows, [{ uid: "u", namespace: "ns", pod: "p", cpu: "1m", memory: "2Mi", cpuMillicores: 1, memoryBytes: 2097152 }]);
+  assert.equal(applyPodUsage(sampled, [])[0].cpuUsage, "");
+});

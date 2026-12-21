@@ -63,23 +63,24 @@ export function AuditPanel({ api, t, onError }: { api: ApiClient | null; t: (key
 
   const loadAudit = useCallback(
     async (silent = false, requestedLimit = limit) => {
-      if (!api) return false;
+      if (!api || (silent && requestRef.current)) return false;
       requestRef.current?.abort();
       const controller = new AbortController();
       requestRef.current = controller;
       if (!silent) setLoading(true);
       try {
         const response = await api.audit(requestedLimit, controller.signal);
+        if (controller.signal.aborted) return false;
         setEvents(response.items);
         ownedError.clear();
         return true;
       } catch (err) {
-        if (isAbortError(err)) return false;
+        if (controller.signal.aborted || isAbortError(err)) return false;
         ownedError.report(asErrorInfo(err));
         return false;
       } finally {
         if (requestRef.current === controller) requestRef.current = null;
-        if (!silent) setLoading(false);
+        if (!controller.signal.aborted && !silent) setLoading(false);
       }
     },
     [api, limit, ownedError],

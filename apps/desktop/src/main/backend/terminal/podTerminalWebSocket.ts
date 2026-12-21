@@ -25,7 +25,9 @@ const EXTRA_PTY_PATH_DIRS = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", 
 
 type TerminalShell = "auto" | "sh" | "bash" | "ash";
 
+import { confirmedUid, verifyLiveUid } from "../routes/guardedDelete";
 export interface PodTerminalTarget {
+  uid: string;
   clusterId: string;
   namespace: string;
   name: string;
@@ -97,6 +99,7 @@ export function matchPodTerminalWebSocket(request: IncomingMessage): PodTerminal
   if (!match) return null;
   const containerText = url.searchParams.get("container")?.trim() ?? "";
   return {
+    uid: confirmedUid(url.searchParams.get("uid")),
     clusterId: validateIdentifier(decodePathPart(match[1], "cluster_id"), "cluster_id", 128),
     namespace: validateIdentifier(decodePathPart(match[2], "namespace"), "namespace"),
     name: validateIdentifier(decodePathPart(match[3], "name"), "name"),
@@ -220,9 +223,9 @@ function terminalErrorText(error: unknown): string {
   return String(error);
 }
 
-async function verifyTerminalAuthorization(configStore: ConfigStore, runner: KubectlRunner, target: PodTerminalTarget): Promise<string> {
+async function verifyTerminalAuthorization(configStore: ConfigStore, runner: KubectlRunner, target: PodTerminalTarget, signal: AbortSignal): Promise<string> {
   const command = clusterCommand(configStore, target.clusterId, ["auth", "can-i", "create", "pods", "--subresource=exec", "-n", target.namespace], AUTH_TIMEOUT_SECONDS, AUTH_MAX_OUTPUT_BYTES);
-  const result = runner.helper ? await runner.helper.canI(target.clusterId, { verb: "create", resource: "pods", subresource: "exec", namespace: target.namespace }) : await runner.run(command);
+  const result = runner.helper ? await runner.helper.canI(target.clusterId, { verb: "create", resource: "pods", subresource: "exec", namespace: target.namespace }) : await runner.run(command, signal);
   const output = result.stdout.trim().toLowerCase();
   if (!new Set(["yes", "y"]).has(output)) {
     throw new RequestValidationError(403, "KUBECTL_AUTH_DENIED", `kubectl auth can-i create pods/exec returned ${output || "no"}`);
@@ -236,6 +239,7 @@ export class PodTerminalWebSocketServer {
     clientTracking: true,
     maxPayload: MAX_CLIENT_MESSAGE_BYTES,
   });
+  private readonly pending = new Map<WebSocket, { clusterId: string; controller: AbortController }>();
   private readonly sessions = new Map<string, TerminalSession>();
   private readonly ptyFactory: TerminalPtyFactory | null;
   private closed = false;
@@ -280,7 +284,16 @@ export class PodTerminalWebSocketServer {
     return [...this.sessions.values()].filter((session) => session.target.clusterId === clusterId).length;
   }
 
+  private cancelPending(clusterId?: string) {
+    for (const [socket, pending] of this.pending) {
+      if (clusterId !== undefined && pending.clusterId !== clusterId) continue;
+      pending.controller.abort();
+      this.pending.delete(socket);
+      socket.close(1001, "Cluster disconnected");
+    }
+  }
   async stopCluster(clusterId: string): Promise<number> {
+    this.cancelPending(clusterId);
     const sessions = [...this.sessions.values()].filter((session) => session.target.clusterId === clusterId);
     await Promise.all(sessions.map((session) => session.stop("Cluster was removed")));
     return sessions.length;
@@ -289,6 +302,7 @@ export class PodTerminalWebSocketServer {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.cancelPending();
     const sessions = [...this.sessions.values()];
     await Promise.all(sessions.map((session) => session.stop("KubeDeck is shutting down")));
     this.sessions.clear();
@@ -313,13 +327,29 @@ export class PodTerminalWebSocketServer {
     // listener (an oversized frame while authorization is pending) is thrown in
     // the main process.
     socket.on("error", (error) => this.log(`node terminal websocket error: ${error.message}`));
+    const controller = new AbortController();
+    this.pending.set(socket, { clusterId: target.clusterId, controller });
+    const cancel = () => controller.abort();
+    socket.once("close", cancel);
+    try {
+      await this.authorizeAndOpen(socket, target, controller.signal);
+    } finally {
+      socket.off("close", cancel);
+      this.pending.delete(socket);
+    }
+  }
+
+  private async authorizeAndOpen(socket: WebSocket, target: PodTerminalTarget, signal: AbortSignal) {
     const helper = this.options.helper;
     const generation = helper?.clusterSignal(target.clusterId);
     safeSend(socket, { type: "status", data: "authorizing" });
     try {
-      await verifyTerminalAuthorization(this.configStore, this.runner, target);
+      await verifyTerminalAuthorization(this.configStore, this.runner, target, signal);
+      if (!helper && !signal.aborted) await verifyLiveUid(this.configStore, this.runner, { ...target, resource: "pods" }, signal);
+      if (signal.aborted || this.closed) return;
       generation?.throwIfAborted();
     } catch (error) {
+      if (signal.aborted) return;
       safeSend(socket, {
         type: "error",
         data: error instanceof RequestValidationError ? error.message : terminalErrorText(error),
@@ -345,11 +375,9 @@ export class PodTerminalWebSocketServer {
     try {
       let remote: PtyProcessLike | undefined;
       if (helper) {
-        const controller = new AbortController();
-        socket.once("close", () => controller.abort());
-        const link = await helper.session(target.clusterId, "terminal", { ...target, command: terminalShellCommand(target.shell) }, controller.signal);
+        const link = await helper.session(target.clusterId, "terminal", { ...target, command: terminalShellCommand(target.shell) }, signal);
         const ws = link.socket;
-        if (link.ready !== "ready" || ws.readyState !== WebSocket.OPEN || controller.signal.aborted) {
+        if (link.ready !== "ready" || ws.readyState !== WebSocket.OPEN || signal.aborted || this.closed) {
           ws.terminate();
           throw new Error("Remote TTY unavailable");
         }

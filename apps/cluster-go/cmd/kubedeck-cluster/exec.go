@@ -10,6 +10,7 @@ import (
 
 	auth "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"kubedeck/cluster-go/internal/cluster"
 	"kubedeck/cluster-go/internal/podexec"
 )
 
@@ -63,6 +64,10 @@ func (registry *clusterRegistry) accessOrExec(w http.ResponseWriter, r *http.Req
 	execution, finish := context.WithTimeout(ctx, 60*time.Second)
 	defer finish()
 	result, err := entry.client.Exec(execution, in)
+	if errors.Is(err, cluster.ErrReplacedPod) {
+		http.Error(w, "Pod identity changed", 409)
+		return
+	}
 	if err != nil {
 		if execution.Err() != nil && !errors.Is(err, podexec.ErrLimit) {
 			err = execution.Err()

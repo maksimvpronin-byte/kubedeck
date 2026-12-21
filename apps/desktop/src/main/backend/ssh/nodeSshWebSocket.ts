@@ -1,7 +1,24 @@
 // The payload checks and the ssh preview live next door; they are re-exported
 // here because the gateway has always reached for them through this module.
-export { buildSshCommandPreview, matchNodeSshWebSocket, normalizeSshConnectPayload } from "./sshPayload";
+
 export type { NodeSshTarget } from "./sshPayload";
+export { buildSshCommandPreview, matchNodeSshWebSocket, normalizeSshConnectPayload } from "./sshPayload";
+
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
+import { homedir } from "node:os";
+import path from "node:path";
+import type { Duplex } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
+import { Client, type ConnectConfig, type HostVerifier } from "ssh2";
+import { type RawData, WebSocket, WebSocketServer } from "ws";
+import type { AuditStore } from "../audit/auditStore";
+import { writePolicyViolation } from "../auth";
+import { DEFAULT_COLS, DEFAULT_ROWS, MAX_CLIENT_MESSAGE_BYTES, MAX_COLS, MAX_ROWS, MIN_COLS, MIN_ROWS } from "../terminal/ptyGeometry";
+import { RequestValidationError } from "../validation";
+import { clampInteger, rawDataByteLength, rawDataText, safeSend } from "../webSocketMessages";
+import { type SshHostKeyStore, sshKeyAlgorithm, sshSha256Fingerprint } from "./sshHostKeyStore";
 import {
   buildSshCommandPreview,
   MAX_PRIVATE_KEY_BYTES,
@@ -11,22 +28,6 @@ import {
   type NormalizedConnectPayload,
   normalizeSshConnectPayload,
 } from "./sshPayload";
-import { DEFAULT_COLS, DEFAULT_ROWS, MAX_CLIENT_MESSAGE_BYTES, MAX_COLS, MAX_ROWS, MIN_COLS, MIN_ROWS } from "../terminal/ptyGeometry";
-import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import type { IncomingMessage } from "node:http";
-import { homedir } from "node:os";
-import path from "node:path";
-import { StringDecoder } from "node:string_decoder";
-import type { Duplex } from "node:stream";
-import { Client, type ConnectConfig, type HostVerifier } from "ssh2";
-import { WebSocket, WebSocketServer, type RawData } from "ws";
-
-import type { AuditStore } from "../audit/auditStore";
-import { writePolicyViolation } from "../auth";
-import { RequestValidationError } from "../validation";
-import { clampInteger, rawDataByteLength, rawDataText, safeSend } from "../webSocketMessages";
-import { sshKeyAlgorithm, sshSha256Fingerprint, type SshHostKeyStore } from "./sshHostKeyStore";
 
 const FIRST_MESSAGE_TIMEOUT_MS = 90_000;
 const CONNECT_TIMEOUT_MS = 20_000;
@@ -468,18 +469,17 @@ export class NodeSshWebSocketServer {
   private async decideHostKey(session: SshSession, connection: NormalizedConnection, role: SshHostKeyRole, key: Buffer, onWaiting: (waiting: boolean) => void = () => {}): Promise<void> {
     const fingerprint = sshSha256Fingerprint(key);
     const algorithm = sshKeyAlgorithm(key);
-    const known = this.hostKeys.lookup(connection.host, connection.port);
-
-    if (known && known.fingerprint === fingerprint) return;
-
-    if (known) {
+    const checkRemembered = (known: { fingerprint: string }) => {
+      if (known.fingerprint === fingerprint) return;
       this.auditHostKey(session, "host-key-mismatch", connection, role, algorithm, fingerprint);
       this.log(`node ssh host key mismatch host=${connection.host}:${connection.port} role=${role}`);
       throw new SshHostKeyError(
         "SSH_HOST_KEY_MISMATCH",
         `Host key for ${connection.host}:${connection.port} has changed. Remembered ${known.fingerprint}, received ${fingerprint}. Remove the remembered key in Settings if this change is expected.`,
       );
-    }
+    };
+    const known = this.hostKeys.lookup(connection.host, connection.port);
+    if (known) return checkRemembered(known);
 
     safeSend(session.socket, { type: "host-key-request", data: { role, host: connection.host, port: connection.port, algorithm, fingerprint } });
 
@@ -494,7 +494,8 @@ export class NodeSshWebSocketServer {
       throw new SshHostKeyError("SSH_HOST_KEY_REJECTED", `Host key for ${connection.host}:${connection.port} was not accepted`);
     }
 
-    this.hostKeys.remember(connection.host, connection.port, fingerprint, algorithm);
+    const existing = this.hostKeys.remember(connection.host, connection.port, fingerprint, algorithm);
+    if (existing) return checkRemembered(existing);
     this.auditHostKey(session, "host-key-trusted", connection, role, algorithm, fingerprint);
     this.log(`node ssh host key trusted host=${connection.host}:${connection.port} role=${role}`);
   }

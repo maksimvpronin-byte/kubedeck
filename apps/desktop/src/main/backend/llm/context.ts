@@ -1,7 +1,7 @@
 import { parseAllDocuments, stringify as stringifyYaml } from "yaml";
 import { formatBytes, formatCpuMillicores } from "../../../shared/formatQuantity";
-import type { LlmAnalyzeResourceRequest } from "./types";
 import { isRecord } from "../validation";
+import type { LlmAnalyzeResourceRequest } from "./types";
 
 export const REDACTED = "[REDACTED]";
 export const TRUNCATED_MARKER = "[TRUNCATED]";
@@ -29,14 +29,21 @@ function lineHasSensitiveAssignment(line: string): boolean {
 export function sanitizeText(text: string): string {
   if (!text) return "";
   let sanitized = String(text)
+    .replace(/(^[ \t]*--?(?:password|passwd|token|api[-_]key|client[-_]secret)[ \t]*\r?\n)[^\n]*/gim, "$1[REDACTED]")
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]+@/gi, "$1[REDACTED]@")
+    .replace(/kubectl\.kubernetes\.io\/last-applied-configuration:[^\n]*(?:\r?\n[ \t]+[{\[][^\n]*)?/gi, REDACTED)
     .replace(PRIVATE_KEY_RE, REDACTED)
     .replace(CERTIFICATE_RE, REDACTED)
+    .replace(/\bAuthorization[ \t]*:[ \t]*Basic[ \t]+[A-Za-z0-9+/]+=*/gi, REDACTED)
     .replace(BEARER_TOKEN_RE, REDACTED)
     .replace(SECRET_ASSIGNMENT_RE, (_match, key: string) => `${key}: ${REDACTED}`);
 
   sanitized = sanitized
     .split(/\r?\n/)
     .map((line) => {
+      // Embedded JSON (including application configuration inside a ConfigMap)
+      // can contain several fields on one line, with escaped quotes in values.
+      if (/"[^"\n]*(?:password|passwd|token|secret|api[_-]?key|authorization)[^"\n]*"\s*:/i.test(line)) return REDACTED;
       if (!lineHasSensitiveAssignment(line)) return line;
       const separatorIndex = (() => {
         const colon = line.indexOf(":");
@@ -61,7 +68,11 @@ const LAST_APPLIED_ANNOTATION = "kubectl.kubernetes.io/last-applied-configuratio
 
 export function sanitizeValue(value: unknown, parentKey = ""): unknown {
   if (Array.isArray(value)) {
-    return value.map((item) => sanitizeValue(item, parentKey));
+    return value.map((item, index) => {
+      const previous = value[index - 1];
+      if ((parentKey === "args" || parentKey === "command") && typeof previous === "string" && previous.startsWith("-") && sensitiveKey(previous) && !previous.includes("=")) return REDACTED;
+      return sanitizeValue(item, parentKey);
+    });
   }
   if (isRecord(value)) {
     const kind = String(value.kind ?? "").toLocaleLowerCase();
@@ -332,19 +343,18 @@ function eventsFromDescribe(describe: string): string {
 
 // Line-by-line redaction cannot see structure: the value of an env entry sits
 // on a different line from its name, and a Secret's data keys are arbitrary.
-// The YAML is therefore parsed and redacted as an object; only text that does
-// not parse falls back to the line-based pass.
+// Omit the document if structural redaction fails.
 export function sanitizeYaml(text: string): string {
   if (!text) return "";
   try {
     const documents = parseAllDocuments(text, { uniqueKeys: false });
-    if (documents.some((document) => document.errors.length > 0)) return sanitizeText(text);
+    if (documents.some((document) => document.errors.length > 0)) return REDACTED;
     return documents
       .filter((document) => document.contents !== null)
       .map((document) => stringifyYaml(sanitizeValue(document.toJS({ maxAliasCount: 100 })), { lineWidth: 0 }).trimEnd())
       .join("\n---\n");
   } catch {
-    return sanitizeText(text);
+    return REDACTED;
   }
 }
 
@@ -447,7 +457,10 @@ export interface ResourceContextResult {
 }
 
 export function buildResourceContext(request: LlmAnalyzeResourceRequest, maxChars: number): ResourceContextResult {
-  const describe = request.describe ?? "";
+  // Sanitize before extracting individual lines so multiline secrets cannot
+  // reappear in diagnostic or container snippets without their field names.
+  const describe = sanitizeText(request.describe ?? "");
+  request = { ...request, describe };
   const related = relatedPayload(request);
   const sections: Array<[string, string]> = [
     ["RESOURCE IDENTITY", resourceIdentity(request)],

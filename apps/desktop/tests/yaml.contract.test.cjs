@@ -47,6 +47,7 @@ test("YAML parsing and confirmation contract", () => {
   const target = parseYamlApplyTarget(["apiVersion: apps/v1", "kind: Deployment", "metadata:", "  name: demo-app", "  namespace: default", "spec:", "  replicas: 1", ""].join("\n"));
 
   assert.deepEqual(target, {
+    apiVersion: "apps/v1",
     kind: "Deployment",
     namespace: "default",
     name: "demo-app",
@@ -81,6 +82,8 @@ test("YAML parsing and confirmation contract", () => {
         resource: "yaml",
         namespace: "default",
         name: "demo-app",
+        kind: "Deployment",
+        apiVersion: "apps/v1",
         typedName: "demo-app",
       },
       "demo",
@@ -97,6 +100,8 @@ test("YAML parsing and confirmation contract", () => {
           resource: "yaml",
           namespace: "default",
           name: "demo-app",
+          kind: "Deployment",
+          apiVersion: "apps/v1",
           typedName: "wrong",
         },
         "demo",
@@ -149,14 +154,14 @@ test("kubectl runner sends YAML only through stdin", async () => {
     clusterId: "demo",
     kubeconfigPath: "C:\\demo.yaml",
     kubectlPath: "kubectl",
-    args: ["apply", "-f", "-"],
+    args: ["replace", "-f", "-"],
     timeoutSeconds: 5,
     maxOutputBytes: 1024,
     stdinText: secretYaml,
   });
 
   const preview = buildKubectlCommand(command).preview;
-  assert.match(preview, /apply -f -/);
+  assert.match(preview, /replace -f -/);
   assert.equal(preview.includes("never-log-this"), false);
 
   const runner = new KubectlRunner((message) => logs.push(message), spawn);
@@ -193,15 +198,17 @@ test("YAML dry-run and apply HTTP contract", async (t) => {
     },
   };
 
+  let liveUid = "config-uid";
   const runner = {
     async run(command) {
+      if (command.args[0] === "get") return { stdout: liveUid };
       commands.push(command);
       if (command.stdinText.includes("force-kubectl-error")) {
         throw new KubectlError({
           code: "KUBECTL_COMMAND_FAILED",
           message: "kubectl command failed",
           rawStderr: "invalid object",
-          commandPreview: "kubectl apply --dry-run=server -f - -o yaml",
+          commandPreview: "kubectl replace --dry-run=server -f - -o yaml",
         });
       }
 
@@ -210,7 +217,7 @@ test("YAML dry-run and apply HTTP contract", async (t) => {
         ok: true,
         stdout: dryRun ? "kind: ConfigMap\nmetadata:\n  name: demo\n" : "configmap/demo configured\n",
         stderr: "",
-        commandPreview: dryRun ? "kubectl apply --dry-run=server -f - -o yaml" : "kubectl apply -f -",
+        commandPreview: dryRun ? "kubectl replace --dry-run=server -f - -o yaml" : "kubectl replace -f -",
         returnCode: 0,
       };
     },
@@ -247,12 +254,14 @@ test("YAML dry-run and apply HTTP contract", async (t) => {
   });
   assert.equal(dryRunResponse.status, 200);
   assert.match(await dryRunResponse.text(), /kind: ConfigMap/);
-  assert.deepEqual(commands[0].args, ["apply", "--dry-run=server", "-f", "-", "-o", "yaml"]);
+  assert.deepEqual(commands[0].args, ["replace", "--dry-run=server", "-f", "-", "-o", "yaml"]);
   assert.equal(commands[0].stdinText, secretYaml);
   assert.equal(JSON.stringify(auditEvents).includes("never-write-this-to-audit"), false);
   assert.equal(auditEvents[0].action, "yaml.dry-run");
 
-  const applyYaml = ["apiVersion: v1", "kind: ConfigMap", "metadata:", "  name: demo-config", "  namespace: default", "data:", "  key: value", ""].join("\n");
+  const applyYaml = ["apiVersion: v1", "kind: ConfigMap", "metadata:", "  name: demo-config", "  uid: config-uid", '  resourceVersion: "17"', "  namespace: default", "data:", "  key: value", ""].join(
+    "\n",
+  );
 
   const applyResponse = await fetch(`${baseUrl}/clusters/demo/yaml/apply`, {
     method: "PUT",
@@ -265,18 +274,43 @@ test("YAML dry-run and apply HTTP contract", async (t) => {
         resource: "yaml",
         namespace: "default",
         name: "demo-config",
+        uid: "config-uid",
+        kind: "ConfigMap",
+        apiVersion: "v1",
         typedName: "demo-config",
       },
     }),
   });
   assert.equal(applyResponse.status, 200);
   assert.equal(await applyResponse.text(), "configmap/demo configured\n");
-  assert.deepEqual(commands[1].args, ["apply", "-f", "-"]);
+  assert.deepEqual(commands[1].args, ["replace", "-f", "-"]);
   assert.equal(commands[1].stdinText, applyYaml);
   assert.deepEqual(invalidated, ["demo"]);
   assert.equal(auditEvents[1].action, "yaml.apply");
   assert.equal(auditEvents[1].extra.kind, "ConfigMap");
 
+  liveUid = "replacement";
+  for (const yaml of [applyYaml, applyYaml.replace("  uid: config-uid", ""), applyYaml.replace("config-uid", "replacement")]) {
+    const res = await fetch(baseUrl + "/clusters/demo/yaml/apply", {
+      method: "PUT",
+      body: JSON.stringify({
+        yaml,
+        confirmation: {
+          clusterId: "demo",
+          action: "apply",
+          resource: "yaml",
+          namespace: "default",
+          name: "demo-config",
+          typedName: "demo-config",
+          kind: "ConfigMap",
+          apiVersion: "v1",
+          uid: "config-uid",
+        },
+      }),
+    });
+    assert.equal(res.status, 409);
+  }
+  assert.equal(commands.length, 2);
   const missingConfirmation = await fetch(`${baseUrl}/clusters/demo/yaml/apply`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -305,4 +339,34 @@ test("YAML dry-run and apply HTTP contract", async (t) => {
   assert.equal((await failedDryRun.json()).detail.code, "KUBECTL_COMMAND_FAILED");
   assert.equal(auditEvents.at(-1).action, "yaml.dry-run");
   assert.equal(auditEvents.at(-1).status, "failed");
+});
+
+test("YAML apply requires the original kind, group and scope", () => {
+  const target = parseYamlApplyTarget("apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: dev}");
+  const confirmation = { clusterId: "c", action: "apply", resource: "yaml", kind: "Deployment", apiVersion: "apps/v1", namespace: "dev", name: "web", typedName: "web" };
+  for (const changes of [{ kind: "StatefulSet" }, { apiVersion: "other/v1" }, { apiVersion: "v1" }, { kind: undefined }, { apiVersion: undefined }, { namespace: undefined }, { name: undefined }]) {
+    assert.throws(
+      () => requireYamlApplyConfirmation({ ...confirmation, ...changes }, "c", target),
+      (err) => err.code.startsWith("CONFIRMATION_"),
+    );
+  }
+  assert.doesNotThrow(() => requireYamlApplyConfirmation({ ...confirmation, apiVersion: "apps/v1beta1" }, "c", target));
+});
+
+test("YAML apply rejects items inherited through a YAML merge before confirmation", () => {
+  const manifest = [
+    "apiVersion: v1",
+    "kind: ConfigMap",
+    "metadata: { name: settings, namespace: default, uid: uid-1, resourceVersion: '42' }",
+    "<<:",
+    "  items:",
+    "    - apiVersion: v1",
+    "      kind: ConfigMap",
+    "      metadata: { name: other, namespace: default, uid: uid-2, resourceVersion: '43' }",
+    "      data: { mode: changed }",
+  ].join("\n");
+  assert.throws(
+    () => parseYamlApplyTarget(manifest),
+    (error) => error.code === "MULTI_DOCUMENT_APPLY_BLOCKED",
+  );
 });

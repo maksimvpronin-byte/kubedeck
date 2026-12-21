@@ -245,4 +245,10 @@ test("deployment log targets and combined logs HTTP contract", async (t) => {
   const missingPodResponse = await fetch(`${baseUrl}/clusters/demo/deployments/default/web/logs?pod=missing`);
   assert.equal(missingPodResponse.status, 200);
   assert.equal(await missingPodResponse.text(), "No pods matched deployment/web in namespace default.");
+  for (const op of ["logs", "log-targets"]) {
+    const stale = await fetch(baseUrl + "/clusters/demo/deployments/default/web/" + op + "?uid=old");
+    assert.equal(stale.status, 409);
+    assert.equal((await stale.json()).detail.code, "UID_MISMATCH");
+  }
+  assert.equal(commands.filter((c) => c.args.includes("logs")).length, 6);
 });

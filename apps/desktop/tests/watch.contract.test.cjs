@@ -570,3 +570,48 @@ test("disconnecting a cluster stops its watch processes and refuses to start new
   assert.equal(await activeWatches(), 0, "the kubectl watch process is gone");
   assert.equal((await startWatch()).status, 409, "and it stays gone");
 });
+
+test("Stop All rejects a pending start even if the informer finishes later", async (t) => {
+  const gate = Promise.withResolvers();
+  let stopped = 0;
+  const manager = new WatchManager(
+    () => {},
+    new ResourceSnapshotCache(),
+    new ResourceWatchEventHub(),
+    () => assert.fail("unexpected spawn"),
+    undefined,
+    undefined,
+    { informerFor: () => gate.promise },
+  );
+  t.after(() => manager.close());
+  const start = manager.start({ clusterId: "a" }, "pods");
+  await manager.stopAll();
+  gate.resolve({ preview: "fixture", stop: () => stopped++ });
+  await assert.rejects(start, /disconnected|canceled/);
+  assert.equal(stopped, 1);
+});
+
+test("a live transport change cannot serve the previous watch snapshot", async (t) => {
+  const modes = [];
+  const manager = new WatchManager(
+    () => {},
+    new ResourceSnapshotCache(),
+    new ResourceWatchEventHub(),
+    () => assert.fail("unexpected spawn"),
+    undefined,
+    undefined,
+    {
+      informerFor: async (command) => {
+        const mode = !!command.directApi;
+        modes.push(mode);
+        return { preview: "fixture", synced: true, snapshot: () => ({ items: [mode] }), stop: () => {} };
+      },
+    },
+  );
+  t.after(() => manager.close());
+  for (const directApi of [true, false, true]) {
+    const current = await manager.listFromApiWatch({ clusterId: "a", directApi }, "pods", "all");
+    assert.deepEqual(current.items, [directApi]);
+  }
+  assert.deepEqual(modes, [true, false, true]);
+});

@@ -14,6 +14,7 @@ import { downloadTextFile, initContainerNames, logContainerNames } from "./podDr
 
 interface Props {
   budget?: LogBudget;
+  connected?: boolean;
   api: ApiClient;
   target: ResourceWorkspaceTab;
   dock?: HTMLDivElement;
@@ -29,7 +30,7 @@ interface Props {
   onPreferencesChange: (value: LogPreferences) => void;
 }
 
-export function LogSession({ budget, api, target, dock, popup, t, title, detachFailed, returnFailed, onDetach, onReturn, onClose, preferences, onPreferencesChange }: Props) {
+export function LogSession({ connected, budget, api, target, dock, popup, t, title, detachFailed, returnFailed, onDetach, onReturn, onClose, preferences, onPreferencesChange }: Props) {
   const [host] = useState(() => {
     const element = document.createElement("div");
     element.className = "log-session";
@@ -41,7 +42,11 @@ export function LogSession({ budget, api, target, dock, popup, t, title, detachF
   const [copied, setCopied] = useState(false);
   const { clusterId, resource, row } = target;
   const deployment = resource.split(".")[0] === "deployments";
+  useLayoutEffect(() => {
+    if (popup) popup.document.title = title;
+  }, [popup, title]);
   const logs = usePodDrawerLogs({
+    connected,
     api,
     clusterId,
     pod: row,
@@ -131,13 +136,20 @@ export function LogSession({ budget, api, target, dock, popup, t, title, detachF
           {t(popup ? "logs.returnFailed" : "logs.detachFailed")}
         </p>
       ) : null}
+      {logs.paused ? (
+        <p className="muted" role="status">
+          {t(connected === false ? "logs.disconnected" : "logs.pausedAfterDisconnect")}
+        </p>
+      ) : null}
       {copied ? (
         <span className="muted" role="status">
           {t("common.copied")}
         </span>
       ) : null}
       <ErrorPanel error={error} copyLabel={t("error.copy")} t={t} />
+      <ErrorPanel error={logs.downloadError} title={t(deployment ? "logs.fullDeployment" : "logs.fullPod")} copyLabel={t("error.copy")} t={t} />
       <LogsTab
+        connected={connected}
         content={content}
         loading={logs.logsLoading}
         query={logs.logsQuery}
@@ -151,6 +163,7 @@ export function LogSession({ budget, api, target, dock, popup, t, title, detachF
         timestamps={logs.logsTimestamps}
         onTimestampsChange={logs.setLogsTimestamps}
         follow={logs.logsFollow}
+        reconnecting={logs.reconnecting}
         onFollowChange={logs.setLogsFollow}
         containers={deployment ? logs.deploymentLogContainers : logContainerNames(row)}
         initContainers={deployment ? [] : initContainerNames(row)}

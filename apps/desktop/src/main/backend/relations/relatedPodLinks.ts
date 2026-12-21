@@ -64,9 +64,9 @@ export async function ownerReferenceLinksForPod(pod: UnknownRecord, namespace: s
     const parentKind = kind === "ReplicaSet" ? "Deployment" : "CronJob";
     const parentResource = kind === "ReplicaSet" ? "deployments" : "cronjobs";
     if (!source || !ownerName) continue;
-    const item = (await safeLoad(source, namespace)).find((candidate) => metadataName(candidate) === ownerName);
+    const item = (await safeLoad(source, namespace)).find((candidate) => metadataName(candidate) === ownerName && (!owner.uid || owner.uid === metadata(candidate).uid));
     const parent = item && records(metadata(item).ownerReferences).find((candidate) => text(candidate.kind) === parentKind && text(candidate.name));
-    if (parent) links.push(relatedLink(parentResource, namespace, text(parent.name), parentKind, `controls pod via ${kind}`, ownerName));
+    if (parent) links.push({ ...relatedLink(parentResource, namespace, text(parent.name), parentKind, `controls pod via ${kind}`, ownerName), uid: text(parent.uid) });
   }
   return links;
 }

@@ -52,7 +52,13 @@ function createChild(state, mode) {
   };
   process.nextTick(() => {
     child.emit("spawn");
-    if (mode === "list") {
+    if (mode === "uid") {
+      child.stdout.end("test-uid");
+      child.stderr.end();
+      child.exitCode = 0;
+      child.emit("close", 0, null);
+      return;
+    } else if (mode === "list") {
       child.stdout.end(JSON.stringify({ items: [] }));
       child.stderr.end();
       child.stdin.end();
@@ -88,7 +94,7 @@ function createTerminalSpawn(state, authorize = true) {
     const auth = args.includes("auth") && args.includes("can-i");
     if (!auth && !args.includes("exec")) {
       (state.otherCommands ??= []).push({ executable, args: [...args] });
-      return createChild(state, "list");
+      return createChild(state, args.includes("jsonpath={.metadata.uid}") ? "uid" : "list");
     }
     state.commands.push({ executable, args: [...args] });
     return createChild(state, auth ? (authorize ? "auth-yes" : "auth-no") : "terminal");
@@ -177,6 +183,7 @@ function terminalUrl(baseUrl, clusterId, shell = "auto", token = TOKEN, size = {
   const url = new URL(baseUrl);
   url.protocol = "ws:";
   url.pathname = `/clusters/${clusterId}/pods/default/demo/terminal`;
+  url.searchParams.set("uid", "test-uid");
   url.searchParams.set("token", token);
   url.searchParams.set("container", "app");
   url.searchParams.set("shell", shell);
@@ -187,17 +194,9 @@ function terminalUrl(baseUrl, clusterId, shell = "auto", token = TOKEN, size = {
 
 test("Pod Terminal route validation and auto-shell command remain compatible", () => {
   const request = {
-    url: "/clusters/cluster-a/pods/default/demo/terminal?container=app&shell=auto",
+    url: "/clusters/cluster-a/pods/default/demo/terminal?uid=test-uid&container=app&shell=auto",
   };
-  assert.deepEqual(matchPodTerminalWebSocket(request), {
-    clusterId: "cluster-a",
-    namespace: "default",
-    name: "demo",
-    container: "app",
-    shell: "auto",
-    cols: 100,
-    rows: 24,
-  });
+  assert.deepEqual(matchPodTerminalWebSocket(request), { uid: "test-uid", clusterId: "cluster-a", namespace: "default", name: "demo", container: "app", shell: "auto", cols: 100, rows: 24 });
   const command = terminalShellCommand("auto");
   assert.match(command, /command -v bash/);
   assert.match(command, /command -v sh/);
@@ -205,7 +204,7 @@ test("Pod Terminal route validation and auto-shell command remain compatible", (
   assert.throws(
     () =>
       matchPodTerminalWebSocket({
-        url: "/clusters/cluster-a/pods/default/demo/terminal?shell=zsh",
+        url: "/clusters/cluster-a/pods/default/demo/terminal?uid=test-uid&shell=zsh",
       }),
     (error) => error.code === "INVALID_SHELL",
   );
@@ -411,4 +410,39 @@ test("Pod Terminal rejects denied kubectl auth and invalid shell", async (t) => 
     invalid.once("close", (code, reason) => resolve({ code, reason: reason.toString() }));
   });
   assert.equal(closeEvent.code, 1008);
+});
+test("disconnect during pending Node authorization never launches a late PTY", async () => {
+  const { PodTerminalWebSocketServer } = require("../dist/main/backend/terminal/podTerminalWebSocket");
+  const gate = Promise.withResolvers();
+  let started = 0,
+    signal;
+  const server = new PodTerminalWebSocketServer(
+    { load: () => ({ settings: { kubectlPath: "fixture" } }), getCluster: () => ({ kubeconfigPath: "fixture" }) },
+    { append() {} },
+    {
+      run: (_cmd, s) => {
+        signal = s;
+        return gate.promise;
+      },
+    },
+    () => {},
+    {
+      ptyFactory: () => {
+        started++;
+        throw Error("late PTY");
+      },
+    },
+  );
+  const socket = Object.assign(new EventEmitter(), { readyState: 1, send() {}, close() {} });
+  try {
+    const pending = server.open(socket, { clusterId: "a", name: "web", namespace: "dev", shell: "auto", cols: 80, rows: 20 });
+    await server.stopCluster("a");
+    assert.equal(signal.aborted, true);
+    gate.resolve({ stdout: "yes" });
+    await pending;
+    assert.equal(started, 0);
+    assert.equal(server.activeCount(), 0);
+  } finally {
+    await server.close();
+  }
 });

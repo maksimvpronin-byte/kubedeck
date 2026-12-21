@@ -14,9 +14,9 @@ import { isRequestCancelled, requestAbortSignal } from "../requestCancellation";
 import { panelRows } from "../resources/watchRows";
 import { RequestValidationError, parseNamespaceExclusions, validateIdentifier } from "../validation";
 
-const SOURCES = ["pods", "deployments", "statefulsets", "daemonsets", "jobs", "events", "nodes", "persistentvolumeclaims", "resourcequotas"] as const;
-const CLUSTER_SCOPED = new Set(["nodes"]);
-// Nine cluster-wide lists at once, on top of the per-node kubelet requests the
+const SOURCES = ["pods", "deployments", "statefulsets", "daemonsets", "jobs", "events", "nodes", "namespaces", "persistentvolumeclaims", "resourcequotas"] as const;
+const CLUSTER_SCOPED = new Set(["nodes", "namespaces"]);
+// Ten cluster-wide lists at once, on top of the per-node kubelet requests the
 // node source starts, was a burst of kubectl processes every ten seconds. The
 // answer is not faster for being started all at once - it is bounded by the API
 // server either way.
@@ -37,7 +37,7 @@ function namespacesFromUrl(url: string | undefined): string[] {
   const exclusions = parseNamespaceExclusions(values);
   if (exclusions) return exclusions;
   if (!values.length || values.includes("all")) return ["all"];
-  return [...new Set(values.map((value) => validateIdentifier(value, "namespace", 253)))];
+  return [...new Set(values.map((value) => (value === "=all" ? value : validateIdentifier(value, "namespace", 253))))];
 }
 
 async function loadSource(
@@ -82,7 +82,7 @@ async function loadSource(
   signal?.throwIfAborted();
   const rows = panelRows(resource, items);
   if (nodeMetrics) {
-    const [snapshot] = await Promise.all([nodeMetrics, applyNodeDiskMetrics(configStore, runner, clusterId, rows)]);
+    const [snapshot] = await Promise.all([nodeMetrics, applyNodeDiskMetrics(configStore, runner, clusterId, rows, Date.now, signal)]);
     applyNodeMetricsSnapshot(snapshot, rows);
   }
   return rows;
@@ -109,11 +109,23 @@ export async function buildOverviewResponse(configStore: ConfigStore, runner: Ku
   if (!config.settings.directApi) helper = undefined;
   signal = panelSignal(helper, clusterId, signal);
   const excluded = new Set(namespaceExclusions(namespaces));
-  const sourceNamespaces = excluded.size ? ["all"] : namespaces;
+  const literal = namespaces.includes("=all");
+  const sourceNamespaces = excluded.size || literal ? ["all"] : namespaces;
   const results = await collectSources(SOURCES, async (resource) => {
     try {
       const rows = await loadSource(configStore, runner, clusterId, resource, sourceNamespaces, signal, helper);
-      return { resource, rows: excluded.size && !CLUSTER_SCOPED.has(resource) ? rows.filter((row) => !excluded.has(String(row.namespace ?? ""))) : rows, error: null };
+      return {
+        resource,
+        rows:
+          resource === "namespaces"
+            ? rows.filter((row) => !excluded.has(String(row.name)) && (excluded.size || namespaces.includes("all") || namespaces.includes(row.name === "all" ? "=all" : String(row.name))))
+            : literal && !CLUSTER_SCOPED.has(resource)
+              ? rows.filter((row) => namespaces.includes(row.namespace === "all" ? "=all" : String(row.namespace)))
+              : excluded.size && !CLUSTER_SCOPED.has(resource)
+                ? rows.filter((row) => !excluded.has(String(row.namespace ?? "")))
+                : rows,
+        error: null,
+      };
     } catch (error) {
       if (!(error instanceof KubectlError)) throw error;
       return { resource, rows: [] as Array<Record<string, unknown>>, error: { ...error.info, resource } as Record<string, unknown> };
@@ -122,7 +134,7 @@ export async function buildOverviewResponse(configStore: ConfigStore, runner: Ku
   const sources: Record<string, Array<Record<string, unknown>>> = {};
   const errors: Array<Record<string, unknown>> = [];
   for (const result of results) {
-    sources[result.resource] = result.rows;
+    if (!result.error || result.resource !== "namespaces") sources[result.resource] = result.rows;
     if (result.error) errors.push(result.error);
   }
   const threshold = Math.max(1, Number(config.settings.restartProblemThreshold ?? 3));
@@ -142,7 +154,7 @@ export function handleOverviewRequest(
     const clusterId = match(request.method, pathname);
     if (!clusterId) return false;
     const namespaces = namespacesFromUrl(request.url);
-    // Nine cluster-wide lists per refresh - the heaviest recurring request the
+    // Ten cluster-wide lists per refresh - the heaviest recurring request the
     // app makes, and the one worth stopping the moment nobody is reading it.
     const signal = requestAbortSignal(request, response);
     void buildOverviewResponse(configStore, runner, clusterId, namespaces, signal, helper)

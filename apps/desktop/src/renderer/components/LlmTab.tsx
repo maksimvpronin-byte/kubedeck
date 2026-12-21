@@ -1,7 +1,9 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ApiClient } from "../api";
-import { toErrorInfo } from "../utils/errors";
 import type { ErrorInfo, LlmAnalyzeResourceRequest, RelatedLink, ResourceRow, Settings, UsageHistoryResponse } from "../types";
+import { toErrorInfo } from "../utils/errors";
+import { hasResourceUid } from "../utils/kubeResources";
+import { verifyManifestUid } from "../utils/manifestIdentity";
 import { ErrorPanel } from "./ErrorPanel";
 
 interface Props {
@@ -65,8 +67,17 @@ export function LlmTab({
   // dropped.
   // The UID too: an object deleted and recreated under the same name is another object.
   const objectKey = `${clusterId}\u0000${resource}\u0000${String(row.namespace ?? "")}\u0000${row.name}\u0000${String(row.uid ?? "")}`;
-  const objectKeyRef = useRef(objectKey);
-  objectKeyRef.current = objectKey;
+  const visit = useMemo(() => ({ objectKey }), [objectKey]);
+  const objectKeyRef = useRef(visit);
+  objectKeyRef.current = visit;
+  const collection = useRef<AbortController | null>(null);
+  useLayoutEffect(
+    () => () => {
+      collection.current?.abort();
+      collection.current = null;
+    },
+    [visit],
+  );
   const [previewKey, setPreviewKey] = useState(objectKey);
   if (previewKey !== objectKey) {
     setPreviewKey(objectKey);
@@ -79,16 +90,20 @@ export function LlmTab({
   const configured = Boolean(llm?.enabled && llm.baseUrl && llm.model);
   const busy = loading || promptPreviewLoading;
 
-  async function buildFreshRequest(): Promise<LlmAnalyzeResourceRequest> {
+  async function buildFreshRequest(signal: AbortSignal): Promise<LlmAnalyzeResourceRequest> {
     const namespace = typeof row.namespace === "string" && row.namespace ? row.namespace : "_cluster";
     const name = row.name;
-    const [freshYaml, freshDescribe, freshEvents, freshRelated] = await Promise.all([
-      safeText(api.resourceText(clusterId, resource, namespace, name, "yaml"), yaml),
-      safeText(api.resourceText(clusterId, resource, namespace, name, "describe"), describe),
-      safeItems(api.resourceEvents(clusterId, resource, namespace, name), events),
-      safeRelated(api.relatedResources(clusterId, resource, namespace, name), relatedLinks),
+    const [freshDescribe, freshEvents, freshRelated] = await Promise.all([
+      safeText(api.resourceText(clusterId, resource, namespace, name, "describe", signal), describe),
+      safeItems(api.resourceEvents(clusterId, resource, namespace, name, signal), events),
+      safeItems(api.relatedResources(clusterId, resource, namespace, name, signal, row.uid), relatedLinks),
     ]);
 
+    // Verify the live identity after collecting the name-based context.
+    signal.throwIfAborted();
+    const read = api.resourceText(clusterId, resource, namespace, name, "yaml", signal);
+    const freshYaml = hasResourceUid(row.uid) ? await read : await safeText(read, yaml);
+    verifyManifestUid(row.uid, freshYaml);
     return {
       clusterId,
       resource,
@@ -107,7 +122,8 @@ export function LlmTab({
   async function safeText(promise: Promise<string>, fallback = "") {
     try {
       return await promise;
-    } catch {
+    } catch (error) {
+      if (["FORBIDDEN", "UNAUTHORIZED", "KUBECTL_AUTH_DENIED"].includes(toErrorInfo(error).code)) throw error;
       return fallback;
     }
   }
@@ -116,31 +132,28 @@ export function LlmTab({
     try {
       const response = await promise;
       return response.items || fallback;
-    } catch {
-      return fallback;
-    }
-  }
-
-  async function safeRelated(promise: Promise<{ items: RelatedLink[] }>, fallback: RelatedLink[]) {
-    try {
-      const response = await promise;
-      return response.items || fallback;
-    } catch {
+    } catch (error) {
+      if (["FORBIDDEN", "UNAUTHORIZED", "KUBECTL_AUTH_DENIED"].includes(toErrorInfo(error).code)) throw error;
       return fallback;
     }
   }
 
   async function analyze() {
-    const startedFor = objectKey;
+    const startedFor = visit;
+    const controller = new AbortController();
+    collection.current = controller;
     const current = () => objectKeyRef.current === startedFor;
     onLoadingChange(true);
     onError(null);
     try {
-      const request = await buildFreshRequest();
+      const request = await buildFreshRequest(controller.signal);
+      if (controller.signal.aborted) return;
+      collection.current = null;
+      if (objectKeyRef.current !== startedFor) return;
       const result = await api.analyzeResourceWithLlm(request);
       if (current()) onAnswer(result);
     } catch (err) {
-      if (current()) onError(toErrorInfo(err));
+      if (!controller.signal.aborted && current()) onError(toErrorInfo(err));
     } finally {
       if (current()) onLoadingChange(false);
     }
@@ -151,18 +164,23 @@ export function LlmTab({
       setPromptPreviewOpen(false);
       return;
     }
-    const startedFor = objectKey;
+    const startedFor = visit;
+    const controller = new AbortController();
+    collection.current = controller;
     setPromptPreviewLoading(true);
     onError(null);
     try {
-      const request = await buildFreshRequest();
+      const request = await buildFreshRequest(controller.signal);
+      if (controller.signal.aborted) return;
+      collection.current = null;
+      if (objectKeyRef.current !== startedFor) return;
       const result = await api.previewLlmResourcePrompt(request);
       if (objectKeyRef.current !== startedFor) return;
       const text = result.messages.map((message) => `ROLE: ${message.role}\n${message.content}`).join("\n\n---\n\n");
       setPromptPreview(text);
       setPromptPreviewOpen(true);
     } catch (err) {
-      if (objectKeyRef.current === startedFor) onError(toErrorInfo(err));
+      if (!controller.signal.aborted && objectKeyRef.current === startedFor) onError(toErrorInfo(err));
     } finally {
       if (objectKeyRef.current === startedFor) setPromptPreviewLoading(false);
     }

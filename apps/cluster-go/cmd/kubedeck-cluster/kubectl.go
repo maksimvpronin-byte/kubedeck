@@ -18,7 +18,7 @@ func (registry *clusterRegistry) kubectlDetail(w http.ResponseWriter, r *http.Re
 	registry.mu.Lock()
 	entry, exists := registry.clients[r.URL.Query().Get("generation")]
 	registry.mu.Unlock()
-	if !exists || entry.lifetime.Err() != nil {
+	if !exists || entry.lifetime.Err() != nil || !entry.current() {
 		http.Error(w, "Cluster generation is disconnected", http.StatusGone)
 		return
 	}

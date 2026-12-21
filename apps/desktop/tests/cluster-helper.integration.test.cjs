@@ -373,7 +373,8 @@ test("Gateway releases Go requests on disconnect and on a successful kubeconfig 
         const invalid = await call("PUT", "kubeconfig", { content: config("new"), confirmation: { typedName: "wrong-name" } });
         assert.equal(invalid.status, 422);
         assert.equal(upstreamResponse.destroyed, false, "refusing an edit must preserve the active Go request");
-        const saved = await call("PUT", "kubeconfig", { content: config("new"), confirmation: { typedName: "fixture" } });
+        const { revision } = await (await call("GET", "kubeconfig")).json();
+        const saved = await call("PUT", "kubeconfig", { revision, content: config("new"), confirmation: { typedName: "fixture" } });
         assert.equal(saved.status, 200);
       } else {
         assert.equal((await call("POST", "disconnect")).status, 200);
@@ -1125,6 +1126,33 @@ test("Go serves table metrics, quotas, disk and sampled history on the selected 
 });
 
 test("Go panels share warning lists, retain partial results and cancel upstream reads", { timeout: 120000 }, async (t) => {
+  // Keep the outer deadline. Identify which simulated upstream stopped
+  // responding, and distinguish a suspended test process from a slow HTTP call.
+  let phase = "build helper";
+  let lastTick = Date.now();
+  const heartbeat = setInterval(() => {
+    const elapsed = Date.now() - lastTick;
+    if (elapsed > 5000) t.diagnostic("Timer gap " + elapsed + "ms during " + phase);
+    lastTick = Date.now();
+  }, 1000);
+  heartbeat.unref();
+  t.after(() => clearInterval(heartbeat));
+  async function waitFor(label, pending) {
+    phase = label;
+    let timer;
+    const started = Date.now();
+    try {
+      return await Promise.race([
+        pending,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(label + " did not finish in 10s")), 10000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      t.diagnostic(label + " " + (Date.now() - started) + "ms");
+    }
+  }
   const { executable, temp } = await buildHelper(t);
   const { Agent } = require("node:http");
   const { clearAggregateSourceCache } = require("../dist/main/backend/cache/aggregateSourceCache");
@@ -1234,6 +1262,7 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
   const base = gateway.baseUrl + "/clusters/" + main.id;
   const routes = ["/overview?namespace=!hidden", "/problems", "/search?q=widget", "/resources/pods/shop/widget/related"];
   async function measure(route) {
+    phase = "measure " + route;
     calls.length = 0;
     const before = totalBytes();
     const start = performance.now();
@@ -1282,23 +1311,24 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
       const controller = new AbortController();
       hold = { started: Promise.withResolvers(), closed: [] };
       const rejected = assert.rejects(fetch(base + route, { headers, signal: controller.signal }), { name: "AbortError" });
-      await hold.started.promise;
+      await waitFor("upstream start " + route, hold.started.promise);
       controller.abort();
-      await rejected;
+      await waitFor("client cancellation " + route, rejected);
       await delay(50);
-      await Promise.all(hold.closed);
+      await waitFor("upstream close " + route, Promise.all(hold.closed));
       assert.ok(hold.closed.length <= (route === routes[1] ? 5 : 3));
       hold = null;
     }
     clearAggregateSourceCache(main.id);
     const read = async (route) => {
+      phase = "read " + route;
       const response = await fetch(base + route, { headers, signal: AbortSignal.timeout(6000) });
       assert.equal(response.status, 200);
       return response.json();
     };
     const table = await read("/resources/pods?namespace=all");
     assert.equal(table.rawCount, 1);
-    const stream = await watchReady.promise;
+    const stream = await waitFor("initial watch", watchReady.promise);
     const ws = new WebSocket(base.replace("http:", "ws:") + "/resources/pods/watch-events?namespace=all&token=test", { origin: "http://127.0.0.1:5173" });
     try {
       await once(ws, "open", { signal: AbortSignal.timeout(6000) });
@@ -1330,7 +1360,7 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
       pod.metadata.uid = "replacement";
       stream.end(JSON.stringify({ type: "ERROR", object: { kind: "Status", apiVersion: "v1", status: "Failure", reason: "Expired", code: 410 } }) + "\n");
       await resync;
-      const resumed = await watchReady.promise;
+      const resumed = await waitFor("watch after 410", watchReady.promise);
       assert.deepEqual(
         (await read(podTable)).items.map((row) => row.name),
         ["widget"],
@@ -1357,6 +1387,7 @@ test("Go panels share warning lists, retain partial results and cancel upstream 
     const fallback = await measure(routes[3]);
     assert.ok(fallback.items.some((i) => i.name === "web"));
   } finally {
+    phase = "close gateway";
     await gateway.close();
   }
 });
@@ -1390,7 +1421,7 @@ test("Go bounded Pod downloads and Deployment logs preserve text, selection, par
       return send({
         kind: "Deployment",
         apiVersion: "apps/v1",
-        metadata: { name: "web" },
+        metadata: { name: "web", uid: "web-live" },
         spec: {
           selector: missing
             ? {}
@@ -1484,7 +1515,12 @@ test("Go bounded Pod downloads and Deployment logs preserve text, selection, par
     missing = true;
     assert.equal((await call(group + "log-targets")).status, 400);
     missing = false;
-    const targets = await (await call(group + "log-targets")).json();
+    for (const op of ["log-targets", "logs"]) {
+      const stale = await call(group + op + "?uid=old");
+      assert.equal(stale.status, 409);
+      assert.equal((await stale.json()).detail.code, "UID_MISMATCH");
+    }
+    const targets = await (await call(group + "log-targets?uid=web-live")).json();
     assert.deepEqual(targets.containers, ["app", "side"]);
     assert.deepEqual(
       targets.pods.map((p) => p.name),
@@ -1535,6 +1571,7 @@ test("Go exec validates confirmation, separates RBAC and execution failures, and
   let mode = "deny";
   const api = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/v1/namespaces/shop/pods/demo") return res.end(JSON.stringify({ kind: "Pod", apiVersion: "v1", metadata: { name: "demo", uid: "demo-uid" } }));
     if (req.url === "/api/v1/namespaces") return res.end(JSON.stringify({ kind: "NamespaceList", apiVersion: "v1", items: [] }));
     if (req.url !== "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews") {
       res.statusCode = 404;
@@ -1621,7 +1658,7 @@ test("Go exec validates confirmation, separates RBAC and execution failures, and
   });
   const headers = { "X-KubeDeck-Token": "test", "Content-Type": "application/json" };
   const call = (route, payload, signal) => fetch(gateway.baseUrl + "/clusters/" + cluster.id + route, { headers, method: "POST", body: JSON.stringify(payload), signal });
-  const confirmation = { clusterId: cluster.id, action: "exec", resource: "pods", namespace: "shop", name: "demo", typedName: "demo" };
+  const confirmation = { uid: "demo-uid", clusterId: cluster.id, action: "exec", resource: "pods", namespace: "shop", name: "demo", typedName: "demo" };
   const command = "printf 'private-value & $HOME'";
   const run = (signal) => call("/pods/shop/demo/exec", { command, container: "side", shell: "ash", confirmation }, signal);
   try {
@@ -1635,6 +1672,10 @@ test("Go exec validates confirmation, separates RBAC and execution failures, and
     const scale = await call("/resources/deployments/shop/demo/action", { action: "scale", replicas: 2, confirmation: { ...confirmation, resource: "deployments", action: "scale" } });
     assert.equal(scale.status, 403, await scale.text());
     assert.deepEqual(reviews.at(-1), { verb: "update", group: "apps", namespace: "shop", resource: "deployments", subresource: "scale" });
+    mode = "success";
+    const staleExec = await call("/pods/shop/demo/exec", { command, container: "side", shell: "ash", confirmation: { ...confirmation, uid: "old" } });
+    assert.equal(staleExec.status, 409, await staleExec.text());
+    assert.equal(attempts.length, 0);
     for (const [scenario, code] of [
       ["forbidden", "FORBIDDEN"],
       ["drop", "POD_EXEC_OUTCOME_UNKNOWN"],
@@ -1674,7 +1715,7 @@ test("Go exec validates confirmation, separates RBAC and execution failures, and
     await waiting.promise;
     mode = "tty";
     async function terminal() {
-      const socket = new WebSocket(gateway.baseUrl.replace("http:", "ws:") + "/clusters/" + cluster.id + "/pods/shop/demo/terminal?token=test&container=side&cols=132&rows=31", {
+      const socket = new WebSocket(gateway.baseUrl.replace("http:", "ws:") + "/clusters/" + cluster.id + "/pods/shop/demo/terminal?uid=demo-uid&token=test&container=side&cols=132&rows=31", {
         origin: "http://127.0.0.1:5173",
       });
       const msgs = [];
@@ -1710,7 +1751,7 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
   const writes = [];
   let conflict = false,
     drop = false;
-  const secret = { kind: "Secret", apiVersion: "v1", metadata: { name: "demo", namespace: "shop", resourceVersion: "5", labels: { test: "kept" } }, data: { a: "YWJj", b: "AP8=" } };
+  const secret = { kind: "Secret", apiVersion: "v1", metadata: { name: "demo", namespace: "shop", uid: "secret-1", resourceVersion: "5", labels: { test: "kept" } }, data: { a: "YWJj", b: "AP8=" } };
   const node = { apiVersion: "v1", kind: "Node", metadata: { name: "worker", uid: "worker-1", resourceVersion: "opaque.1" }, spec: { unschedulable: false } };
   let behavior = "ok",
     nodeReads = 0;
@@ -1722,6 +1763,7 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
     const send = (value) => res.end(JSON.stringify(value));
     if (req.url === "/api/v1/namespaces") return send({ kind: "NamespaceList", apiVersion: "v1", items: [] });
     if (req.url.includes("selfsubjectaccessreviews")) return send({ kind: "SelfSubjectAccessReview", apiVersion: "authorization.k8s.io/v1", status: { allowed: behavior !== "rbac" } });
+    if (req.url === "/api/v1/nodes/good") return send({ ...node, metadata: { ...node.metadata, name: "good", uid: "uid-good" }, spec: { unschedulable: req.method === "PATCH" } });
     if (req.url === "/api/v1/nodes/worker") {
       if (req.method === "GET") {
         nodeReads++;
@@ -1797,17 +1839,26 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
  args:=os.Args[4:]
  file,_:=os.OpenFile(os.Args[0]+".calls",os.O_APPEND|os.O_CREATE|os.O_WRONLY,0600)
  fmt.Fprintln(file,strings.Join(args," "));file.Close()
- if args[0]=="apply"{
+ if args[0]=="replace"{
  data,_:=io.ReadAll(os.Stdin)
  if slices.Contains(args,"--dry-run=server"){os.Stdout.Write(data);return}
  if !strings.Contains(string(data),"name: demo"){os.Exit(1)}
  fmt.Print("configmap/demo configured");return
  }
- if args[0]=="get"{fmt.Print("pods/lost");return}
- if args[0]=="delete"{
- fmt.Println("pod/demo");fmt.Fprintln(os.Stderr,"unexpected EOF");os.Exit(1)
+ if args[0]=="get" && strings.Contains(args[len(args)-1],"unschedulable"){fmt.Print("uid-"+args[2]+"|true");return}
+ if args[0]=="get" && args[1]=="pods" && slices.Contains(args,"-A"){fmt.Print("{\"items\":[]}");return}
+ if args[0]=="get" && strings.Contains(args[len(args)-1],"resourceVersion"){
+ uid:="uid-"+args[2];if args[2]=="worker"{uid="worker-1"};if args[2]=="demo"{uid="config-uid"}
+ fmt.Print(uid+"|17|");return
  }
- if args[0]=="cordon"&&slices.Contains(args,"bad"){
+ if args[0]=="get"{if args[1]=="pods"{fmt.Print("pods/lost");return};fmt.Print("config-uid");return}
+ if args[0]=="delete"{
+ data,_:=io.ReadAll(os.Stdin)
+ if args[1]!="--raw"||!strings.Contains(string(data),"uid-"+args[2][strings.LastIndex(args[2],"/")+1:]){os.Exit(2)}
+ if strings.HasSuffix(args[2],"/demo"){fmt.Print("ok");return}
+ fmt.Fprintln(os.Stderr,"unexpected EOF");os.Exit(1)
+ }
+ if args[0]=="patch"&&slices.Contains(args,"bad"){
  fmt.Println("node/good cordoned");fmt.Fprintln(os.Stderr,"node \"bad\" not found");os.Exit(1)
  }
  fmt.Print("ok")
@@ -1837,7 +1888,7 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
         method: "POST",
         headers,
         signal,
-        body: JSON.stringify({ action, confirmation: { clusterId: cluster.id, resource: "nodes", namespace: "_cluster", name: "worker", action } }),
+        body: JSON.stringify({ action, confirmation: { clusterId: cluster.id, resource: "nodes", namespace: "_cluster", name: "worker", uid: "worker-1", action } }),
       });
     assert.equal((await call("/resources/nodes/_cluster/worker/action", { action: "cordon" })).status, 400);
     behavior = "rbac";
@@ -1845,7 +1896,7 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
     behavior = "ok";
     assert.equal(nodeReads, 0);
     assert.equal(await (await schedule("cordon")).text(), "node/worker cordoned\n");
-    assert.deepEqual(patches, [{ metadata: { resourceVersion: "opaque.1" }, spec: { unschedulable: true } }]);
+    assert.deepEqual(patches, [{ metadata: { uid: "worker-1", resourceVersion: "opaque.1" }, spec: { unschedulable: true } }]);
     config.settings.kubectlPath = path.join(temp, "absent");
     store.save(config, false);
     assert.equal(await (await schedule("cordon")).text(), "node/worker already cordoned\n");
@@ -1872,8 +1923,8 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
     assert.equal(await (await schedule("cordon")).text(), "node/worker cordoned\n");
     assert.equal(await (await schedule("uncordon")).text(), "node/worker uncordoned\n");
     const targets = [
-      { name: "absent", namespace: "_cluster" },
-      { name: "worker", namespace: "_cluster" },
+      { name: "absent", uid: "absent-1", namespace: "_cluster" },
+      { name: "worker", uid: "worker-1", namespace: "_cluster" },
     ];
     const bulk = await call("/resources/nodes/bulk-action", { action: "cordon", targets, confirmation: { clusterId: cluster.id, resource: "nodes", action: "cordon", targets } });
     assert.deepEqual(
@@ -1896,8 +1947,15 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
     const keys = await (await call(base + "keys", undefined, "GET")).json();
     assert.equal(keys.keys.length, 2);
     assert.equal(keys.keys[1].binary, true);
-    assert.equal((await (await call(base + "reveal", { key: "a" })).json()).value, "abc");
-    const update = (body = { key: "a", value: "private-marker" }) => call(base + "update", body);
+    assert.equal((await (await call(base + "reveal", { key: "a", uid: keys.uid, resourceVersion: keys.resourceVersion })).json()).value, "abc");
+    const update = (body = { key: "a", value: "private-marker" }) => call(base + "update", { uid: keys.uid, resourceVersion: keys.resourceVersion, ...body });
+    assert.equal(keys.uid, "secret-1");
+    assert.equal(keys.resourceVersion, "5");
+    for (const changed of [{ uid: "old" }, { resourceVersion: "4" }]) {
+      assert.equal((await call(base + "reveal", { key: "a", uid: keys.uid, resourceVersion: keys.resourceVersion, ...changed })).status, 409);
+      assert.equal((await update({ key: "a", encoded: "AQI=", ...changed })).status, 409);
+    }
+    assert.equal(writes.length, 0);
     assert.equal((await update({ key: "a", encoded: "AQI=" })).status, 200);
     assert.deepEqual(writes[0], { ...secret, data: { a: "AQI=", b: "AP8=" } });
     secret.immutable = true;
@@ -1907,6 +1965,8 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
     secret.metadata.resourceVersion = "";
     assert.equal((await update()).status, 409);
     secret.metadata.resourceVersion = "6";
+    assert.equal((await update()).status, 409);
+    keys.resourceVersion = "6";
     conflict = true;
     const denied = await update();
     assert.equal(denied.status, 409);
@@ -1915,9 +1975,9 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
     drop = true;
     assert.equal((await update()).status, 502);
     assert.equal(writes.length, 3);
-    const yaml = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\n  namespace: shop\n";
+    const yaml = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\n  uid: config-uid\n  resourceVersion: "17"\n  namespace: shop\n';
     assert.equal(await (await call("/yaml/dry-run", { yaml })).text(), yaml);
-    const confirmation = { clusterId: cluster.id, resource: "yaml", name: "demo", typedName: "demo", namespace: "shop", action: "apply" };
+    const confirmation = { uid: "config-uid", clusterId: cluster.id, resource: "yaml", kind: "ConfigMap", apiVersion: "v1", name: "demo", typedName: "demo", namespace: "shop", action: "apply" };
     assert.equal((await call("/yaml/apply", { yaml }, "PUT")).status, 400);
     assert.equal(await (await call("/yaml/apply", { yaml, confirmation }, "PUT")).text(), "configmap/demo configured");
     assert.equal((await call("/resources/deployments/shop/demo/action", { action: "scale", replicas: 0, confirmation: { ...confirmation, resource: "deployments", action: "scale" } })).status, 200);
@@ -1925,7 +1985,7 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
       ["delete", "pods", "shop", ["demo", "lost"]],
       ["drain", "nodes", "_cluster", ["good", "bad"]],
     ]) {
-      const targets = names.map((name) => ({ name, namespace }));
+      const targets = names.map((name) => ({ name, namespace, uid: "uid-" + name }));
       const result = await (await call("/resources/" + resource + "/bulk-action", { action, targets, confirmation: { clusterId: cluster.id, action, resource, targets } })).json();
       assert.deepEqual(
         result.results?.map((i) => i.ok),
@@ -1935,11 +1995,14 @@ test("Go Secret updates, YAML and action batches use one writer and preserve par
       if (action === "delete") assert.equal(result.results[1].error.code, "WRITE_OUTCOME_UNKNOWN");
     }
     const calls = (await fs.readFile(cli + ".calls", "utf8")).trim().split(/\r?\n/);
-    assert.equal(calls.filter((s) => s.startsWith("delete")).length, 1);
+    assert.equal(calls.filter((s) => s.startsWith("delete")).length, 2);
     assert.equal(calls.filter((s) => s.startsWith("get pods lost ")).length, 1);
-    assert.equal(calls.filter((s) => s === "cordon worker").length, 1);
-    assert.ok(calls.includes("scale deployments/demo --replicas=0 -n shop"));
-    assert.deepEqual(calls.slice(-2), ["cordon good bad", "drain good --ignore-daemonsets --delete-emptydir-data --timeout=300s"]);
+    assert.equal(calls.filter((s) => s.startsWith("patch nodes worker ")).length, 1);
+    assert.ok(calls.includes("scale deployments/demo --replicas=0 -n shop --resource-version=17"));
+    const inventories = calls.filter((s) => s.includes("--field-selector=spec.nodeName="));
+    const inventory = (name) => "get pods -A --field-selector=spec.nodeName=" + name + " -o json";
+    assert.deepEqual(inventories.slice(0, 2).sort(), [inventory("bad"), inventory("good")]);
+    assert.deepEqual(inventories.slice(2), [inventory("good")]);
     const audit = await (await fetch(gateway.baseUrl + "/audit", { headers })).text();
     assert.match(audit, /resource.uncordon/);
     assert.doesNotMatch(audit + logs.join(""), /private-marker|cHJpdmF0ZS1tYXJrZXI=|YWJj|AP8=/);

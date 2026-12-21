@@ -28,7 +28,15 @@ function editText(view, textarea, value) {
 async function openModal(content, onSaved = () => {}) {
   const saves = [];
   const api = {
-    clusterKubeconfig: async () => ({ clusterId: CLUSTER.id, displayName: CLUSTER.displayName, path: CLUSTER.kubeconfigPath, editable: true, maxBytes: 1024 * 1024, content }),
+    clusterKubeconfig: async () => ({
+      clusterId: CLUSTER.id,
+      displayName: CLUSTER.displayName,
+      path: CLUSTER.kubeconfigPath,
+      editable: true,
+      revision: "fixture-revision",
+      maxBytes: 1024 * 1024,
+      content,
+    }),
     saveClusterKubeconfig: async (clusterId, saved, typedName) => {
       saves.push({ clusterId, content: saved, typedName });
       return { ok: true, cluster: CLUSTER, path: CLUSTER.kubeconfigPath };
@@ -75,7 +83,7 @@ test("an LF kubeconfig is saved in LF", async (t) => {
 test("unified dialog shows identity fields below YAML and confirms only YAML changes", async (t) => {
   const recorded = [];
   const api = {
-    clusterKubeconfig: async () => ({ path: CLUSTER.kubeconfigPath, editable: true, content: CRLF_KUBECONFIG }),
+    clusterKubeconfig: async () => ({ path: CLUSTER.kubeconfigPath, editable: true, revision: "fixture-revision", content: CRLF_KUBECONFIG }),
     saveClusterKubeconfig: async (...args) => {
       recorded.push(args);
       return { cluster: CLUSTER };
@@ -111,7 +119,7 @@ test("unified dialog shows identity fields below YAML and confirms only YAML cha
   assert.ok(saveButton(view).disabled, "changing YAML requires the current name");
   view.type(view.first(".kubeconfig-confirm input"), CLUSTER.displayName);
   await React.act(async () => saveButton(view).dispatchEvent(new domWindow.MouseEvent("click", { bubbles: true })));
-  assert.deepEqual(recorded[1], [CLUSTER.id, CRLF_KUBECONFIG.replace("6443", "6444"), CLUSTER.displayName, { displayName: "local", railLabel: "ABC" }]);
+  assert.deepEqual(recorded[1], [CLUSTER.id, CRLF_KUBECONFIG.replace("6443", "6444"), CLUSTER.displayName, "fixture-revision", { displayName: "local", railLabel: "ABC" }]);
 });
 
 // The controller, with a gateway that refuses to open the cluster until its

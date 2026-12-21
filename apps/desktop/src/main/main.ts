@@ -131,6 +131,13 @@ function updateController(): UpdateController {
     publish: (state) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("kubedeck:updateState", state);
     },
+    onInstallFailure: () => {
+      if (!quitAfterGatewayShutdown) return;
+      quitAfterGatewayShutdown = false;
+      gatewayShutdown = null;
+      gatewayReady = startNodeGateway();
+      void gatewayReady.then(() => mainWindow?.webContents.reload()).catch((err) => dialog.showErrorBox("Gateway restart failed", String(err)));
+    },
     prepareForRestart: async () => {
       await stopNodeGateway("update-install");
       // The shutdown `before-quit` exists to perform has already happened, so
@@ -209,11 +216,15 @@ async function createWindow() {
   if (saved?.maximized) mainWindow.maximize();
   // Normal bounds, so a window closed maximized comes back maximized over the
   // size it had before, and un-maximizing it lands there.
+  owner.webContents.on("will-prevent-unload", (event) => {
+    if (dialog.showMessageBoxSync(owner, { type: "warning", message: "Discard unsaved changes and close KubeDeck?", buttons: ["Keep editing", "Discard and close"], cancelId: 0, defaultId: 0 }) === 1)
+      event.preventDefault();
+  });
   mainWindow.on("close", () => {
     if (!mainWindow) return;
     writeWindowState(appDataRoot(), { bounds: mainWindow.getNormalBounds(), maximized: mainWindow.isMaximized() });
-    closeDetachedWindows();
   });
+  owner.once("closed", closeDetachedWindows);
 
   owner.webContents.setWindowOpenHandler(({ url, frameName, postBody }) => {
     const terminal = frameName.startsWith(TERMINAL_WINDOW_PREFIX);
@@ -454,6 +465,16 @@ app.on("before-quit", (event) => {
     return;
   }
   event.preventDefault();
+  const win = mainWindow;
+  if (win && !win.isDestroyed()) {
+    const finish = () => app.quit();
+    win.once("closed", finish);
+    win.webContents.once("will-prevent-unload", (event) => {
+      if (!event.defaultPrevented) win.off("closed", finish);
+    });
+    win.close();
+    return;
+  }
   logDesktop("desktop shutdown");
   void stopNodeGateway("before-quit").finally(() => {
     quitAfterGatewayShutdown = true;

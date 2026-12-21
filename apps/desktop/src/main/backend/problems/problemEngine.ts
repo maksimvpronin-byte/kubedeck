@@ -17,6 +17,7 @@ export interface ProblemRow {
   targetResource: string;
   targetNamespace: string;
   targetName: string;
+  targetUid?: string;
 }
 
 export interface ProblemSummary {
@@ -72,6 +73,16 @@ function text(value: unknown): string {
 function integer(value: unknown): number {
   const parsed = typeof value === "number" ? value : Number(value);
   return Number.isFinite(parsed) ? Math.trunc(parsed) : 0;
+}
+
+export function nodeIsReady(node: Record<string, unknown>): boolean {
+  // SchedulingDisabled is independent of the Ready condition.
+  return text(node.status).split(",")[0].trim().toLowerCase() === "ready";
+}
+
+export function deploymentFailure(row: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (!Array.isArray(row.workloadConditions)) return undefined;
+  return row.workloadConditions.find((condition) => condition?.tone === "danger" && (condition.label === "ProgressDeadlineExceeded" || condition.label === "ReplicaFailure"));
 }
 
 function parseReadyPair(value: unknown): [number, number] {
@@ -156,6 +167,7 @@ function problemRow(
     targetResource?: string;
     targetNamespace?: unknown;
     targetName?: unknown;
+    targetUid?: unknown;
   } = {},
 ): ProblemRow {
   const category = options.category ?? classifyProblem(kind, reason, message);
@@ -175,6 +187,7 @@ function problemRow(
     targetKind: options.targetKind ?? kind,
     targetResource: options.targetResource ?? resource,
     targetNamespace: options.targetNamespace === undefined ? text(namespace) : text(options.targetNamespace),
+    targetUid: text(options.targetUid),
     targetName: options.targetName === undefined ? text(name) : text(options.targetName),
   };
 }
@@ -225,17 +238,19 @@ export function buildProblemRows(
     if (phase && !["Running", "Succeeded", "Completed"].includes(phase)) {
       const severity: ProblemSeverity = ["Failed", "Unknown"].includes(phase) ? "Critical" : "Warning";
       const category = phase === "Pending" ? "scheduling" : "podPhase";
-      results.push(problemRow(`pod-phase-${uid}`, severity, "Pod", "pods", pod.namespace, pod.name, "Pod phase", phase, pod.createdAt, { category }));
+      results.push(problemRow(`pod-phase-${uid}`, severity, "Pod", "pods", pod.namespace, pod.name, "Pod phase", phase, pod.createdAt, { targetUid: pod.uid, category }));
     }
     if (restarts >= threshold) {
       const severity: ProblemSeverity = restarts >= threshold * 3 ? "Critical" : "Warning";
-      results.push(problemRow(`pod-restarts-${uid}`, severity, "Pod", "pods", pod.namespace, pod.name, "Restart threshold", `${restarts} restarts`, pod.createdAt, { category: "restarts" }));
+      results.push(
+        problemRow(`pod-restarts-${uid}`, severity, "Pod", "pods", pod.namespace, pod.name, "Restart threshold", `${restarts} restarts`, pod.createdAt, { targetUid: pod.uid, category: "restarts" }),
+      );
     }
     if (pod.reason || pod.statusMessage) {
       const reason = text(pod.reason) || "Pod status";
       const message = text(pod.statusMessage) || reason;
       const category = classifyProblem("Pod", reason, message);
-      results.push(problemRow(`pod-status-${uid}`, severityForCategory(category, "Warning"), "Pod", "pods", pod.namespace, pod.name, reason, message, pod.createdAt, { category }));
+      results.push(problemRow(`pod-status-${uid}`, severityForCategory(category, "Warning"), "Pod", "pods", pod.namespace, pod.name, reason, message, pod.createdAt, { targetUid: pod.uid, category }));
     }
     // A pod that ran to completion reports its containers as terminated
     // ("Completed") and itself as not Ready (PodCompleted): the normal end of a
@@ -246,18 +261,42 @@ export function buildProblemRows(
       const reason = oomKillDetails ? "OOMKilled" : "Container problem";
       const category = classifyProblem("Pod", reason, text(pod.containerProblems));
       const message = oomKillDetails || text(pod.containerProblems);
-      results.push(problemRow(`pod-containers-${uid}`, severityForCategory(category, "Warning"), "Pod", "pods", pod.namespace, pod.name, reason, message, pod.createdAt, { category }));
+      results.push(
+        problemRow(`pod-containers-${uid}`, severityForCategory(category, "Warning"), "Pod", "pods", pod.namespace, pod.name, reason, message, pod.createdAt, { targetUid: pod.uid, category }),
+      );
     }
     if (pod.conditions) {
       const message = text(pod.conditions);
       const category = classifyProblem("Pod", "Pod conditions", message);
-      results.push(problemRow(`pod-conditions-${uid}`, severityForCategory(category, "Warning"), "Pod", "pods", pod.namespace, pod.name, "Pod conditions", message, pod.createdAt, { category }));
+      results.push(
+        problemRow(`pod-conditions-${uid}`, severityForCategory(category, "Warning"), "Pod", "pods", pod.namespace, pod.name, "Pod conditions", message, pod.createdAt, {
+          targetUid: pod.uid,
+          category,
+        }),
+      );
     }
   }
 
   for (const deployment of deployments) {
     const [ready, desired] = parseReadyPair(deployment.ready);
-    if (desired > 0 && ready < desired) {
+    const failure = deploymentFailure(deployment);
+    if (failure) {
+      const reason = text(failure.reason) || text(failure.label);
+      results.push(
+        problemRow(
+          `deployment-rollout-${text(deployment.uid)}`,
+          "Critical",
+          "Deployment",
+          "deployments",
+          deployment.namespace,
+          deployment.name,
+          reason,
+          text(failure.message) || reason,
+          failure.lastUpdateTime || failure.lastTransitionTime || deployment.createdAt,
+          { targetUid: deployment.uid, category: "deployment" },
+        ),
+      );
+    } else if (desired > 0 && ready < desired) {
       results.push(
         problemRow(
           `deployment-ready-${text(deployment.uid)}`,
@@ -269,7 +308,7 @@ export function buildProblemRows(
           "Unavailable replicas",
           text(deployment.ready),
           deployment.createdAt,
-          { category: "deployment" },
+          { targetUid: deployment.uid, category: "deployment" },
         ),
       );
     }
@@ -299,18 +338,25 @@ export function buildProblemRows(
           targetResource: resourceForKind(targetKind),
           targetNamespace,
           targetName: event.involvedName,
+          targetUid: event.involvedUid,
         },
       ),
     );
   }
 
   for (const node of nodes) {
-    // A cordoned node reads "Ready, SchedulingDisabled": still Ready.
-    if (text(node.status).split(",")[0].trim() !== "Ready") {
-      results.push(problemRow(`node-ready-${text(node.uid)}`, "Critical", "Node", "nodes", "_cluster", node.name, "Node not ready", text(node.status), node.createdAt, { category: "node" }));
+    if (!nodeIsReady(node)) {
+      results.push(
+        problemRow(`node-ready-${text(node.uid)}`, "Critical", "Node", "nodes", "_cluster", node.name, "Node not ready", text(node.status), node.createdAt, { targetUid: node.uid, category: "node" }),
+      );
     }
     if (node.pressure) {
-      results.push(problemRow(`node-pressure-${text(node.uid)}`, "Critical", "Node", "nodes", "_cluster", node.name, "Node pressure", text(node.pressure), node.createdAt, { category: "node" }));
+      results.push(
+        problemRow(`node-pressure-${text(node.uid)}`, "Critical", "Node", "nodes", "_cluster", node.name, "Node pressure", text(node.pressure), node.createdAt, {
+          targetUid: node.uid,
+          category: "node",
+        }),
+      );
     }
   }
 
@@ -318,7 +364,10 @@ export function buildProblemRows(
     const status = text(pvc.status);
     if (status && status !== "Bound") {
       results.push(
-        problemRow(`pvc-${text(pvc.uid)}`, "Warning", "PersistentVolumeClaim", "persistentvolumeclaims", pvc.namespace, pvc.name, "PVC not bound", status, pvc.createdAt, { category: "storage" }),
+        problemRow(`pvc-${text(pvc.uid)}`, "Warning", "PersistentVolumeClaim", "persistentvolumeclaims", pvc.namespace, pvc.name, "PVC not bound", status, pvc.createdAt, {
+          targetUid: pvc.uid,
+          category: "storage",
+        }),
       );
     }
   }

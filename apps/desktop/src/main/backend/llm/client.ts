@@ -13,6 +13,7 @@ export type FetchLike = (
   input: string,
   init: {
     method: string;
+    redirect: "error";
     headers: Record<string, string>;
     body: string;
     signal: AbortSignal;
@@ -248,6 +249,7 @@ export async function chatCompletion(settings: ResolvedLlmSettings, messages: Ll
   try {
     const response = await fetchImpl(endpoint, {
       method: "POST",
+      redirect: "error",
       headers,
       body: JSON.stringify({
         model: settings.model,

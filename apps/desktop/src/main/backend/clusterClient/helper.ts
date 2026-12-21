@@ -1,24 +1,24 @@
-import { scopedSignal } from "../requestCancellation";
-import { type Footprint, payloadBytes, retainRevision } from "../cache/revisionBudget";
-import { tableKind } from "../../../shared/tableRows";
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { createInterface } from "node:readline";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { WebSocket } from "ws";
-import { randomBytes, randomUUID } from "node:crypto";
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
+import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { Agent, type IncomingMessage, request } from "node:http";
+import { createInterface } from "node:readline";
+import { WebSocket } from "ws";
+import type { FullReason, SnapshotStats } from "../../../shared/tableDiagnostics";
+import { tableKind } from "../../../shared/tableRows";
+import { type Footprint, payloadBytes, retainRevision } from "../cache/revisionBudget";
 
 import { errorInfo } from "../errors";
-import { classifyKubectlError, KubectlError, sanitizeKubectlText, truncateKubectlText } from "../kubectl/errors";
 import { buildKubectlCommand, type KubectlCommand } from "../kubectl/command";
+import { classifyKubectlError, KubectlError, sanitizeKubectlText, truncateKubectlText } from "../kubectl/errors";
 import { boundedLogLines } from "../logs/boundedLogLines";
+import { scopedSignal } from "../requestCancellation";
 import { tableProjection } from "../resources/normalizers";
-import type { InformerCallbacks, WatchInformer } from "../watch/apiInformer";
 import { isRecord, RequestValidationError } from "../validation";
-
-import type { SnapshotStats, FullReason } from "../../../shared/tableDiagnostics";
+import type { InformerCallbacks, WatchInformer } from "../watch/apiInformer";
 import { mergeWatchSnapshot, type WatchBase } from "./watchSnapshot";
 
 export type StreamProbeMode = "finite" | "before-first" | "idle" | "bulk";
@@ -29,7 +29,15 @@ export type ClusterHelperStatus =
   | { state: "unconfigured" | "unavailable" | "idle" | "starting" | "failed" | "closing" }
   | { state: "ready"; version: string; protocolVersion: number; capabilities: string[] };
 
+export function kubeconfigRevision(path: string) {
+  try {
+    return createHash("sha256").update(readFileSync(path)).digest("hex");
+  } catch {
+    return "";
+  }
+}
 type ConnectedCluster = {
+  revision: string;
   kubeconfigPath: string;
   lifetime: AbortController;
   signal: AbortSignal;
@@ -115,14 +123,22 @@ export class ClusterHelper {
   constructor(
     private readonly executable: string,
     private readonly launch: ClusterHelperSpawn = (executable) => spawn(executable, [], { stdio: "pipe", windowsHide: true }),
+    private readonly currentPath?: (id: string) => string | undefined,
   ) {}
 
+  profileChanged(clusterId: string) {
+    const profile = this.clusters.get(clusterId);
+    return !!profile && ((this.currentPath !== undefined && this.currentPath(clusterId) !== profile.kubeconfigPath) || profile.revision !== kubeconfigRevision(profile.kubeconfigPath));
+  }
   connectCluster(clusterId: string, kubeconfigPath: string): void {
     const current = this.clusters.get(clusterId);
-    if (current?.kubeconfigPath === kubeconfigPath) return;
+    if (current?.kubeconfigPath === kubeconfigPath) {
+      if (this.profileChanged(clusterId)) throw new RequestValidationError(409, "KUBECONFIG_CHANGED", "Kubeconfig changed. Disconnect and reconnect.");
+      return;
+    }
     this.disconnectCluster(clusterId);
     const lifetime = new AbortController();
-    this.clusters.set(clusterId, { kubeconfigPath, lifetime, signal: this.requestSignal(lifetime.signal) });
+    this.clusters.set(clusterId, { kubeconfigPath, revision: kubeconfigRevision(kubeconfigPath), lifetime, signal: this.requestSignal(lifetime.signal) });
   }
 
   clusterSignal(clusterId: string): AbortSignal | undefined {
@@ -375,6 +391,7 @@ export class ClusterHelper {
   async session(clusterId: string, route: "terminal" | "forward", payload: object, caller?: AbortSignal) {
     const profile = this.clusters.get(clusterId);
     if (!profile) throw new Error("Cluster is disconnected");
+    if (this.profileChanged(clusterId)) throw new RequestValidationError(409, "KUBECONFIG_CHANGED", "Kubeconfig changed. Disconnect and reconnect.");
     this.mutationScope.getStore()?.throwIfAborted();
     const lifetime = profile.signal;
     const signal = AbortSignal.any([lifetime, ...(caller ? [caller] : [])]);
@@ -476,6 +493,7 @@ export class ClusterHelper {
     );
   }
   async bulkPlan(clusterId: string, action: string, targets: { name: string; namespace: string; labels: string[] }[]) {
+    if (this.profileChanged(clusterId)) throw new RequestValidationError(409, "KUBECONFIG_CHANGED", "Kubeconfig changed. Disconnect and reconnect.");
     this.mutationScope.getStore()?.throwIfAborted();
     const { response, signal } = await this.openClusterRequest(clusterId, "BulkPlan", "/bulk-plan", new URLSearchParams(), undefined, 10000, 200, JSON.stringify({ action, targets }));
     const groups: number[][] = JSON.parse(await this.readText(response, signal, 65536));
@@ -492,12 +510,12 @@ export class ClusterHelper {
     if (seen.size !== targets.length) throw new Error("Incomplete batch");
     return groups;
   }
-  async setNodeScheduling(clusterId: string, name: string, action: "cordon" | "uncordon", caller?: AbortSignal) {
+  async setNodeScheduling(clusterId: string, name: string, action: "cordon" | "uncordon", uid: string, caller?: AbortSignal) {
     const commandPreview = "Kubernetes " + action + " node/" + name;
     const failure = (code: string, message: string) => new KubectlError({ ...errorInfo(code, message), commandPreview });
     if (this.mutationScope.getStore()?.aborted || caller?.aborted) throw failure("KUBECTL_CANCELLED", "Request cancelled before operation started");
     try {
-      const { response, signal } = await this.openClusterRequest(clusterId, "NodeScheduling", "/node-scheduling", new URLSearchParams(), caller, 32000, 200, JSON.stringify({ name, action }));
+      const { response, signal } = await this.openClusterRequest(clusterId, "NodeScheduling", "/node-scheduling", new URLSearchParams(), caller, 32000, 200, JSON.stringify({ name, action, uid }));
       const result: unknown = JSON.parse(await this.readText(response, signal, 2048));
       if (!isRecord(result) || typeof result.Code !== "string" || typeof result.Changed !== "boolean") throw new Error("Invalid scheduling response");
       if (result.Code === "WRITE_OUTCOME_UNKNOWN") {
@@ -544,7 +562,13 @@ export class ClusterHelper {
         const code = data.Code === "KUBECTL_COMMAND_FAILED" ? classifyKubectlError(data.Stderr) : data.Code;
         throw failure(
           code,
-          code === "WRITE_OUTCOME_UNKNOWN" ? "Operation result unknown. Reload before retrying." : code === "KUBECTL_NOT_FOUND" ? "kubectl not found" : "kubectl command failed",
+          code === "WRITE_OUTCOME_UNKNOWN"
+            ? "Operation result unknown. Reload before retrying."
+            : code === "KUBECTL_NOT_FOUND"
+              ? "kubectl not found"
+              : (operation === "dry-run" || operation === "replace") && data.Stderr
+                ? "kubectl: " + data.Stderr
+                : "kubectl command failed",
           data.Stderr,
           data.Stdout,
         );
@@ -556,16 +580,26 @@ export class ClusterHelper {
     }
   }
 
-  async secret(target: { clusterId: string; namespace: string; name: string; operation: string }, key?: string, encoded?: string): Promise<Record<string, unknown>> {
+  async secret(
+    target: { clusterId: string; namespace: string; name: string; operation: string },
+    key?: string,
+    encoded?: string,
+    expected?: { uid: string; resourceVersion: string },
+  ): Promise<Record<string, unknown>> {
     this.mutationScope.getStore()?.throwIfAborted();
     try {
-      return await this.requestSecret(target, key, encoded);
+      return await this.requestSecret(target, key, encoded, expected);
     } catch (error) {
       if (target.operation !== "update" || error instanceof KubectlError || error instanceof RequestValidationError) throw error;
       throw new KubectlError(errorInfo("WRITE_OUTCOME_UNKNOWN", "Secret update outcome unknown. Reload before retrying."));
     }
   }
-  private async requestSecret(target: { clusterId: string; namespace: string; name: string; operation: string }, key?: string, encoded?: string): Promise<Record<string, unknown>> {
+  private async requestSecret(
+    target: { clusterId: string; namespace: string; name: string; operation: string },
+    key?: string,
+    encoded?: string,
+    expected?: { uid: string; resourceVersion: string },
+  ): Promise<Record<string, unknown>> {
     const { namespace, name, operation } = target;
     const { response, signal } = await this.openClusterRequest(
       target.clusterId,
@@ -574,8 +608,8 @@ export class ClusterHelper {
       new URLSearchParams(),
       undefined,
       63000,
-      [200, 403, 404, 409, 410, 422, 423, 502, 504],
-      JSON.stringify({ namespace, name, operation, key, encoded }),
+      [200, 401, 403, 404, 409, 410, 422, 423, 502, 504],
+      JSON.stringify({ namespace, name, operation, key, encoded, uid: expected?.uid, resourceVersion: expected?.resourceVersion }),
     );
     const body = await this.readText(response, signal, 8 * 1024 * 1024);
     switch (response.statusCode) {
@@ -589,6 +623,8 @@ export class ClusterHelper {
         throw new RequestValidationError(422, "SECRET_VALUE_INVALID_BASE64", "Invalid Secret value");
       case 403:
         throw new KubectlError(errorInfo("FORBIDDEN", "Secret access forbidden"));
+      case 401:
+        throw new KubectlError(errorInfo("UNAUTHORIZED", "Unauthorized Secret access. Sign in again."));
       case 404:
         throw new KubectlError(errorInfo("NOT_FOUND", "Secret not found"));
       case 200:
@@ -605,7 +641,7 @@ export class ClusterHelper {
     return { stdout: data.allowed ? "yes" : "no", commandPreview: "Kubernetes SelfSubjectAccessReview" };
   }
 
-  async podExec(target: { clusterId: string; namespace: string; name: string }, plan: { container: string; shell: string; command: string }, caller: AbortSignal) {
+  async podExec(target: { uid: string; clusterId: string; namespace: string; name: string }, plan: { container: string; shell: string; command: string }, caller: AbortSignal) {
     const { namespace, name } = target;
     const { container, shell, command } = plan;
     const commandPreview = `exec pod/${name} -n ${namespace}${container ? " -c " + container : ""} -- ${shell} -lc [redacted]`;
@@ -618,11 +654,13 @@ export class ClusterHelper {
         new URLSearchParams(),
         caller,
         78000,
-        [200, 401, 403, 404, 408, 412, 413, 422, 503],
-        JSON.stringify({ namespace, name, container, shell, command }),
+        [200, 401, 403, 404, 408, 409, 412, 413, 422, 503],
+        JSON.stringify({ uid: target.uid, namespace, name, container, shell, command }),
       );
       const text = await this.readText(response, signal, 96 * 1024 * 1024 + 1024);
       switch (response.statusCode) {
+        case 409:
+          throw failure("UID_MISMATCH", "Pod identity changed. Reopen the Pod.");
         case 412:
           throw failure("KUBECTL_AUTH_DENIED", "Access review denied create pods/exec");
         case 401:
@@ -670,8 +708,9 @@ export class ClusterHelper {
     return this.readText(response, signal, (full ? 32 : 8) * 1024 * 1024);
   }
 
-  async deploymentLogTargets(target: { clusterId: string; namespace: string; name: string }, caller: AbortSignal) {
+  async deploymentLogTargets(target: { clusterId: string; namespace: string; name: string; uid?: string }, caller: AbortSignal) {
     const query = new URLSearchParams({ namespace: target.namespace, name: target.name });
+    if (target.uid) query.set("uid", target.uid);
     const { response, signal } = await this.openClusterRequest(target.clusterId, "DeploymentLogTargets", "/deployment-log-targets", query, caller, 62000);
     return this.readItems(response, signal, 16 * 1024 * 1024);
   }
@@ -704,6 +743,7 @@ export class ClusterHelper {
   ): Promise<{ response: IncomingMessage; signal: AbortSignal }> {
     const profile = this.clusters.get(clusterId);
     if (!profile) throw new Error("Cluster is disconnected");
+    if (this.profileChanged(clusterId)) throw new RequestValidationError(409, "KUBECONFIG_CHANGED", "Kubeconfig changed. Disconnect and reconnect.");
     this.mutationScope.getStore()?.throwIfAborted();
     const lifetime = profile.signal;
     const { signal, dispose } = scopedSignal(lifetime, caller);
@@ -723,7 +763,7 @@ export class ClusterHelper {
 
   private registerCluster(profile: ConnectedCluster, signal: AbortSignal): Promise<string> {
     const generation = randomUUID();
-    const registration = this.open("RegisterCluster", "/clusters", 200, signal, JSON.stringify({ generation, kubeconfig: profile.kubeconfigPath })).then(
+    const registration = this.open("RegisterCluster", "/clusters", 200, signal, JSON.stringify({ generation, revision: profile.revision, kubeconfig: profile.kubeconfigPath })).then(
       (lease) => {
         lease.once("close", clear);
         lease.on("error", clear);
@@ -822,6 +862,10 @@ export class ClusterHelper {
               capability === "ReadMetrics"
             ) {
               const status = response.statusCode;
+              if (capability === "DeploymentLogTargets" && status === 409) {
+                reject(new RequestValidationError(409, "UID_MISMATCH", "Deployment was replaced. Reopen it."));
+                return;
+              }
               if (capability === "DeploymentLogTargets" && status === 422) {
                 reject(new RequestValidationError(400, "DEPLOYMENT_SELECTOR_MISSING", "Deployment selector is missing"));
                 return;
@@ -843,6 +887,10 @@ export class ClusterHelper {
                           ? errorInfo("OUTPUT_TOO_LARGE", "Kubernetes resource list exceeds its size limit")
                           : errorInfo("CLUSTER_UNAVAILABLE", "Unable to connect to the Kubernetes API");
               reject(new KubectlError(info));
+              return;
+            }
+            if (capability === "FollowPodLogs" && response.statusCode === 401) {
+              reject(new Error("Pod log access unauthorized"));
               return;
             }
             const message =

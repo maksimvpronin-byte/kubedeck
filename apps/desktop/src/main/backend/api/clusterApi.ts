@@ -120,11 +120,12 @@ export class ClusterApi {
   private async credentials(): Promise<Credentials> {
     const { profile } = this;
     let token = profile.token;
-    if (!token && profile.tokenFile) {
+    // A readable token file supersedes the bootstrap token on each request.
+    if (profile.tokenFile) {
       try {
-        token = fs.readFileSync(profile.tokenFile, "utf8").trim() || null;
+        token = fs.readFileSync(profile.tokenFile, "utf8").trim() || token;
       } catch {
-        throw new DirectApiUnavailable("token file cannot be read");
+        if (!token) throw new DirectApiUnavailable("token file cannot be read");
       }
     }
     if (token || !profile.exec) return { token, cert: profile.cert, key: profile.key, exec: null };

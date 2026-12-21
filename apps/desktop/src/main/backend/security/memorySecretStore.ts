@@ -3,6 +3,12 @@ import type { SecretName, SecretStore } from "./secretStore";
 export class MemorySecretStore implements SecretStore {
   private readonly values = new Map<SecretName, string>();
 
+  private boundEndpoint?: string;
+
+  entry(name: SecretName) {
+    return { value: this.read(name), endpoint: this.boundEndpoint };
+  }
+
   constructor(private readonly available = true) {}
 
   isAvailable(): boolean {
@@ -17,14 +23,16 @@ export class MemorySecretStore implements SecretStore {
     return this.values.get(name) ?? "";
   }
 
-  write(name: SecretName, value: string): void {
+  write(name: SecretName, value: string, endpoint?: string): void {
     if (!this.available) {
       throw new Error("System secret storage is unavailable");
     }
+    this.boundEndpoint = endpoint;
     this.values.set(name, value);
   }
 
   delete(name: SecretName): void {
+    this.boundEndpoint = undefined;
     this.values.delete(name);
   }
 }

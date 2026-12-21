@@ -141,6 +141,26 @@ test("256-colour and true-colour codes are read, bright colours keep the theme p
   assert.equal(line.runs[3].style.backgroundColor, "var(--terminal-green, #86c59d)");
 });
 
+test("copying the entire filtered log pane includes rows outside the virtual window", (t) => {
+  const lines = Array.from({ length: 500 }, (_, i) => (i % 2 ? "skip " : "keep ") + i);
+  const view = logs(t, lines.join("\n"), { query: "keep" });
+  view.toggle(view.first(".logs-search-row input[type=checkbox]"));
+  const output = view.first(".logs-output");
+  assert.doesNotMatch(output.textContent, /keep 498/);
+  const range = document.createRange();
+  range.selectNodeContents(output);
+  const selection = document.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  t.after(() => selection.removeAllRanges());
+  let copied;
+  const event = new window.Event("copy", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: { setData: (_, text) => (copied = text) } });
+  output.dispatchEvent(event);
+  assert.ok(event.defaultPrevented);
+  assert.equal(copied, lines.filter((line) => line.startsWith("keep")).join("\n"));
+});
+
 test("copying takes the text without escapes", () => {
   assert.equal(ansi.stripAnsi(`${ESC}[32mok${ESC}[0m ${ESC}[2Kdone`), "ok done");
   assert.equal(ansi.stripAnsi("plain"), "plain");

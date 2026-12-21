@@ -58,7 +58,7 @@ interface Props {
   onSettingsDirtyChange: (dirty: boolean) => void;
   onImportKubeconfig: () => void;
   onOpenCluster: (cluster: Cluster) => void;
-  onKubeconfigSaved: (cluster: Cluster) => void;
+  onKubeconfigSaved: (cluster: Cluster, cleanupFailed?: boolean) => void;
   onSaveClusterIdentity: (cluster: Cluster, name: string, label: string) => Promise<boolean>;
   onRemoveCluster: (cluster: Cluster) => void;
   onReorderClusters: (clusters: Cluster[]) => Promise<void> | void;
@@ -179,7 +179,7 @@ export function AppSectionRouter(props: Props) {
   if (section === "port-forwards") {
     return (
       <LazySurface resetKey="port-forwards">
-        <PortForwardsPanel api={props.api} cluster={activeCluster} copyLabel={t("error.copy")} t={t} />
+        <PortForwardsPanel clusters={props.clusters} api={props.api} cluster={activeCluster} copyLabel={t("error.copy")} t={t} />
       </LazySurface>
     );
   }

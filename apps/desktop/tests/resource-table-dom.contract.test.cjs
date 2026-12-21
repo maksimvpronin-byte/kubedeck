@@ -621,3 +621,71 @@ test("Pod updates keep the scroll container and reapply active filters, sort and
     view.unmount();
   }
 });
+
+test("disk metrics clear a stale reading on failure, including cached failures, and recover on retry", async (t) => {
+  const { useNodeDiskUsage } = loadComponent("hooks/useNodeDiskUsage.ts");
+  const { NodeResourceUsage } = loadComponent("components/resourceTable/UsageCells.tsx");
+  const { diskUsagePercent } = loadComponent("components/ResourceSummary.tsx");
+  const original = { uid: "worker-id", name: "worker", diskUsagePercent: 91, diskUsage: "91 GiB", diskUsageRaw: 91, diskAvailable: "9 GiB", diskObservedCapacityRaw: 100 };
+  let row = original,
+    load,
+    finish,
+    calls = 0;
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const api = {
+    resourceMetrics: async () => {
+      if (++calls === 1) throw new Error("unavailable");
+      return { diskUsagePercent: 52, diskUsage: "52 GiB", diskUsageRaw: 52, diskObservedCapacityRaw: 100 };
+    },
+  };
+  function Harness() {
+    load = useNodeDiskUsage({
+      api,
+      activeCluster: { id: "cluster" },
+      resourceTab: "nodes",
+      setRows: (next) => {
+        row = next({ nodes: [row] }).nodes[0];
+        if (!row.diskLoading) finish();
+      },
+    }).loadVisibleNodeDisk;
+    return React.createElement(NodeResourceUsage, { row });
+  }
+  const view = mount(React.createElement(Harness));
+  t.after(() => view.unmount());
+  const refresh = async () => {
+    await new Promise((resolve) => {
+      finish = resolve;
+      load([row]);
+    });
+    view.update(React.createElement(Harness));
+  };
+  assert.match(view.text(".node-resource-usage"), /91%/);
+  await refresh();
+  assert.equal(row.diskMetricsUnavailable, true);
+  assert.equal(diskUsagePercent(row), null);
+  assert.equal(row.diskAvailable, undefined);
+  assert.match(view.text(".node-resource-usage"), /DiskN\/A/);
+  assert.doesNotMatch(view.container.innerHTML, /91 GiB/);
+  row = original;
+  await refresh();
+  assert.equal(calls, 1);
+  assert.equal(diskUsagePercent(row), null);
+  now += 31000;
+  await refresh();
+  assert.equal(calls, 2);
+  assert.equal(row.diskMetricsUnavailable, false);
+  assert.equal(diskUsagePercent(row), 52);
+  assert.match(view.text(".node-resource-usage"), /Disk52%/);
+});
+
+test("the namespace pill distinguishes literal all from wildcard", () => {
+  const seen = [];
+  const view = mount(table({ rows: [pod("p", "all")], onNamespaceClick: (x) => seen.push(x) }));
+  try {
+    view.click(view.first("tbody tr .namespace-pill"));
+    assert.deepEqual(seen, ["=all"]);
+  } finally {
+    view.unmount();
+  }
+});

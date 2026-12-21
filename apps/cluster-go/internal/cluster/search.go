@@ -10,7 +10,7 @@ func projectSearchPod(item map[string]any) {
 	metadata, _ := item["metadata"].(map[string]any)
 	keepSearchFields(metadata, "uid", "name", "namespace", "creationTimestamp", "deletionTimestamp", "generation", "labels", "annotations", "ownerReferences")
 	spec, _ := item["spec"].(map[string]any)
-	keepSearchFields(spec, "type", "serviceName", "storageClassName", "ingressClassName", "names", "nodeName", "serviceAccountName", "overhead", "containers", "initContainers")
+	keepSearchFields(spec, "type", "serviceName", "storageClassName", "ingressClassName", "names", "nodeName", "serviceAccountName", "overhead", "resources", "containers", "initContainers")
 	for _, field := range []string{"containers", "initContainers"} {
 		containers, _ := spec[field].([]any)
 		for _, value := range containers {

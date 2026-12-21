@@ -11,7 +11,7 @@ import { getApiResourcesOutput } from "../resources/apiResourcesCache";
 // The search parser splits the API version into a bare group, which is the form
 // kubectl accepts as "<plural>.<group>".
 import { parseApiResources } from "../search/searchEngine";
-import { decodePathPart, validateIdentifier } from "../validation";
+import { decodePathPart, RequestValidationError, validateIdentifier } from "../validation";
 import { writeRouteError } from "./routeErrors";
 
 const TARGET_TIMEOUT_SECONDS = 30;
@@ -43,6 +43,7 @@ interface RelatedTarget {
   resource: string;
   namespace: string;
   name: string;
+  uid?: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -113,7 +114,7 @@ function sourceArgs(resource: string, namespace: string, catalog: ResourceCatalo
   const args = ["get", resource];
   if (!isClusterScoped(resource, catalog)) {
     if (namespace === "all") args.push("-A");
-    else if (namespace && namespace !== "_cluster") args.push("-n", namespace);
+    else if (namespace && namespace !== "_cluster") args.push("-n", namespace === "=all" ? "all" : namespace);
   }
   args.push("-o", "json");
   return args;
@@ -127,6 +128,7 @@ export async function buildRelatedResourcesResponse(
   helper?: ClusterHelper,
 ): Promise<{
   items: RelatedLink[];
+  omittedCount: number;
   sources: Record<string, number>;
   errors: Array<Record<string, unknown>>;
 }> {
@@ -146,6 +148,9 @@ export async function buildRelatedResourcesResponse(
       ? helper.panelObjects("related", target.clusterId, target.resource, target.namespace, signal, target.name).then((items) => asRecord(items[0]))
       : runner.runJson(clusterCommand(configStore, target.clusterId, targetArgs(target, EMPTY_CATALOG), TARGET_TIMEOUT_SECONDS, TARGET_MAX_OUTPUT_BYTES), signal).then(asRecord),
   ]);
+  if (target.uid !== undefined && (!target.uid || asRecord(targetRaw.metadata).uid !== target.uid)) {
+    throw new RequestValidationError(409, "UID_MISMATCH", "Resource identity changed. Reopen the object.");
+  }
   const result = await buildRelatedResources({
     resource: target.resource,
     namespace: target.namespace,
@@ -159,8 +164,10 @@ export async function buildRelatedResourcesResponse(
       return asItems(data);
     },
   });
+  const items = result.items.slice(0, MAX_RELATED_ITEMS);
   return {
-    items: result.items.slice(0, MAX_RELATED_ITEMS),
+    items,
+    omittedCount: result.items.length - items.length,
     sources: result.sources,
     errors: result.errors,
   };
@@ -178,6 +185,7 @@ export function handleRelatedResourcesRequest(
   try {
     const target = matchRelatedResourcesRoute(request.method, pathname);
     if (!target) return false;
+    target.uid = new URL(request.url ?? "/", "http://localhost").searchParams.get("uid") ?? undefined;
     // Closing the drawer, or opening another resource in it, abandons this
     // fan-out: it walks a dozen resource lists to draw one relations tab.
     const signal = requestAbortSignal(request, response);

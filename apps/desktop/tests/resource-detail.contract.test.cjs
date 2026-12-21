@@ -219,7 +219,7 @@ test("a ClusterIP Service reaches the drawer with the ports its addresses are bu
     JSON.stringify(
       serviceSummary({
         metadata: { uid: "svc-1", name: "storefront-api", namespace: "kubedeck-demo" },
-        spec: { type: "ClusterIP", clusterIP: "10.96.14.7", ports: [{ name: "http", port: 80, targetPort: 8080, protocol: "TCP" }] },
+        spec: { type: "ClusterIP", selector: { app: "storefront" }, clusterIP: "10.96.14.7", ports: [{ name: "http", port: 80, targetPort: 8080, protocol: "TCP" }] },
         status: {},
       }),
     ),
@@ -244,7 +244,7 @@ test("a ClusterIP Service reaches the drawer with the ports its addresses are bu
 test("the service summary renders endpoints loaded outside the Service object", () => {
   const lifecycle = fs.readFileSync(path.join(rendererRoot, "hooks/usePodDrawerResourceLifecycle.ts"), "utf8");
   const endpointsEffect = lifecycle.slice(lifecycle.indexOf("isServiceResource(resource)"), lifecycle.indexOf('tab !== "related"'));
-  assert.match(endpointsEffect, /api\s*\.serviceEndpoints\(clusterId, resource, podNamespace, podName, controller\.signal\)/);
+  assert.match(endpointsEffect, /api\s*\.serviceEndpoints\(clusterId, resource, podNamespace, podName, controller\.signal, podUid\)/);
   assert.match(endpointsEffect, /requestGeneration === endpointsRequestRef\.current/, "a stale response must not land on another object");
   assert.match(endpointsEffect, /\.catch\(\(\) => undefined\)/, "a refused endpoint lookup must not replace the summary with an error");
   assert.match(lifecycle, /serviceEndpoints: snapshotIsCurrent \? serviceEndpoints : null/);
@@ -309,7 +309,7 @@ test("Scale opens on the workload's current replica count, not on one", () => {
   assert.equal(modals.currentReplicas({ uid: "d", name: "odd", desired: "" }), 1);
 
   // grep contract: the count is taken at the press, from the row the drawer shows.
-  assert.match(drawer, /if \(action === "scale"\) setReplicas\(currentReplicas\(pod\)\);/);
+  assert.match(drawer, /if \(action === "scale"\) setReplicas\(String\(currentReplicas\(pod\)\)\);/);
 });
 
 test("a node's disk percentage comes from the backend, not from re-reading its own printed size", () => {
@@ -332,4 +332,22 @@ test("a node's disk percentage comes from the backend, not from re-reading its o
   assert.equal(summary.diskUsagePercent({ diskUsageRaw: 50 }), null, "no denominator, no percentage");
   assert.equal(summary.diskUsagePercent({ diskUsageRaw: 50, diskObservedCapacityRaw: 0 }), null, "a zero capacity is not a division");
   assert.equal(summary.diskUsagePercent({ diskUsageRaw: 300, diskObservedCapacityRaw: 200 }), 100, "over capacity is clamped, as it was before");
+});
+
+test("Service endpoints bracket IPv6 and suppress unusable forward commands", () => {
+  const m = loadTypeScript("utils/serviceAddresses.ts");
+  const service = { name: "svc", clusterIp: "fd00::7", selector: {}, servicePortItems: [{ port: 443 }] };
+  assert.ok(m.serviceAddresses(service).some((x) => x.address === "https://[fd00::7]:443"));
+  assert.equal(m.portForwardCommand(service), "");
+  assert.equal(m.portForwardCommand({ ...service, selector: { app: "web" }, servicePortItems: [{ port: 53, protocol: "UDP" }, { port: 1234 }] }), "kubectl port-forward svc/svc 1234:1234");
+});
+test("Job attempts are not terminal, quantities accept decimal SI and dotted CronJobs produce labels", () => {
+  const { jobSummary } = loadTypeScript("../main/backend/resources/normalizers/workload.ts");
+  assert.equal(jobSummary({ spec: { completions: 10 }, status: { succeeded: 1 } }).status, "Pending");
+  assert.equal(jobSummary({ spec: { suspend: true }, status: { failed: 1 } }).status, "Suspended");
+  const q = loadTypeScript("../main/backend/resources/quantity.ts");
+  assert.equal(q.parseMemoryBytes("500k"), 500000);
+  assert.equal(q.parseMemoryBytes("400m"), 1);
+  assert.equal(q.parseCpuMillicores("1k"), 1000000);
+  assert.match(loadTypeScript("utils/manualJobName.ts").manualJobName("daily.backup", 1700000000000), /^daily-backup-manual-[0-9]+$/);
 });

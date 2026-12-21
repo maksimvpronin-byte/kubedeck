@@ -8,6 +8,7 @@ import { normalizeSettingsSsh } from "../utils/sshDefaults";
 import { useNamespaceRefresh } from "./useNamespaceRefresh";
 
 interface Options {
+  drawerDirtyRef?: { current: boolean };
   initialSelectedNamespaces: string[];
   initialSelectedNamespacesByClusterId?: unknown;
   setRows: Dispatch<SetStateAction<Record<string, ResourceRow[]>>>;
@@ -29,7 +30,7 @@ export function isActiveClusterConfigured(config: AppConfig | null, activeCluste
   return !config || !activeCluster || config.clusters.some((cluster) => cluster.id === activeCluster.id);
 }
 
-export function useClusterController({ initialSelectedNamespaces, initialSelectedNamespacesByClusterId, setRows, setSelectedRow, setLoading, setError }: Options) {
+export function useClusterController({ drawerDirtyRef, initialSelectedNamespaces, initialSelectedNamespacesByClusterId, setRows, setSelectedRow, setLoading, setError }: Options) {
   const [api, setApi] = useState<ApiClient | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [backendOk, setBackendOk] = useState(false);
@@ -47,6 +48,9 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
   const [disconnectTarget, setDisconnectTarget] = useState<{ cluster: Cluster; sessions: ClusterLiveSessions } | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
   const clusterOpenSequenceRef = useRef(0);
+  const currentClusterId = useRef(activeCluster?.id);
+  currentClusterId.current = activeCluster?.id;
+  const configSequence = useRef(0);
   // Same rule as the resource loader: whoever turned the loading flag on turns
   // it off, even when a silent reopen superseded it.
   const clusterOpenLoadingOwnerRef = useRef<number | null>(null);
@@ -61,25 +65,53 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
     onError: setError,
   });
 
-  // Discovery arrives after the cluster is already on screen. A failure is
-  // shown, but it does not take the cluster away: its lists still load.
-  const applyDefinitionsWhenReady = useCallback(
-    (pending: Promise<{ items: ResourceDefinition[] }>, stillCurrent: () => boolean) => {
-      pending.then(
-        (definitions) => {
-          if (stillCurrent()) setResourceDefinitions(definitions.items);
+  const discovery = useRef<{ id: string; controller: AbortController } | null>(null);
+  const cancelDiscovery = useCallback((id?: string) => {
+    if (!discovery.current || (id && discovery.current.id !== id)) return;
+    discovery.current.controller.abort();
+    discovery.current = null;
+    setResourceDefinitions([]);
+  }, []);
+  const discover = useCallback(
+    (client: ApiClient, id: string, visit: number) => {
+      cancelDiscovery();
+      const controller = new AbortController();
+      discovery.current = { id, controller };
+      const current = () => !controller.signal.aborted && clusterOpenSequenceRef.current === visit;
+      client.resourceDefinitions(id, controller.signal).then(
+        (result) => {
+          if (current()) setResourceDefinitions(result.items);
         },
         (error) => {
-          if (stillCurrent()) setError(asErrorInfo(error));
+          if (current()) setError(asErrorInfo(error));
         },
       );
+    },
+    [cancelDiscovery, setError],
+  );
+
+  // A successful open changes the gateway registry even if another cluster
+  // has become the active selection. Refresh the rail independently.
+  const syncOpen = useCallback(
+    async (client: ApiClient, cluster: Cluster, visit: number) => {
+      if (visit === clusterOpenSequenceRef.current)
+        setConfig((current) => (current ? { ...current, connectedClusterIds: [...new Set([...(current.connectedClusterIds ?? []), cluster.id])] } : current));
+      const id = ++configSequence.current;
+      try {
+        const next = await client.config();
+        if (id === configSequence.current) setConfig(normalizeConfig(next));
+      } catch (error) {
+        if (id === configSequence.current && visit === clusterOpenSequenceRef.current) setError(asErrorInfo(error));
+      }
     },
     [setError],
   );
 
   const reloadConfig = useCallback(async () => {
     if (!api) return;
-    setConfig(normalizeConfig(await api.config()));
+    const id = ++configSequence.current;
+    const next = await api.config();
+    if (id === configSequence.current) setConfig(normalizeConfig(next));
   }, [api]);
 
   useEffect(() => {
@@ -110,10 +142,11 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
             setError(info);
           });
         beginBootStage("config");
+        const initialConfigId = ++configSequence.current;
         void client
           .config()
           .then((next) => {
-            setConfig(normalizeConfig(next));
+            if (initialConfigId === configSequence.current) setConfig(normalizeConfig(next));
             completeBootStage("config");
           })
           .catch((error) => {
@@ -139,11 +172,12 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
         void client
           .openLastCluster()
           .then(async (result) => {
-            if (cancelled || clusterOpenSequenceRef.current !== requestId || !result.cluster) return;
+            if (cancelled || !result.cluster) return;
+            if (clusterOpenSequenceRef.current !== requestId) return syncOpen(client, result.cluster, requestId);
             beginBootStage("cluster", result.cluster.displayName);
             // Built-in lists do not need the definitions, so the table starts
             // loading now and they fill in when discovery answers.
-            const definitions = client.resourceDefinitions(result.cluster.id);
+            discover(client, result.cluster.id, requestId);
             namespaceController.activateClusterNamespaces(
               result.cluster.id,
               (result.namespaces ?? []).map((item) => item.metadata.name),
@@ -151,11 +185,7 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
             setActiveCluster(result.cluster);
             setUnavailableCluster(null);
             setResourceDefinitions([]);
-            applyDefinitionsWhenReady(definitions, () => !cancelled && clusterOpenSequenceRef.current === requestId);
-            // The config fetch above races this open, so it can answer before
-            // the cluster is marked connected. Without this re-read the rail
-            // would show the restored cluster as disconnected.
-            setConfig(normalizeConfig(await client.config()));
+            await syncOpen(client, result.cluster, requestId);
           })
           .catch((error) => {
             if (cancelled || clusterOpenSequenceRef.current !== requestId) return;
@@ -181,8 +211,11 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
       });
     return () => {
       cancelled = true;
+      discovery.current?.controller.abort();
+      clusterOpenSequenceRef.current++;
+      configSequence.current++;
     };
-  }, [setError, namespaceController.activateClusterNamespaces, applyDefinitionsWhenReady]);
+  }, [setError, namespaceController.activateClusterNamespaces, discover, syncOpen]);
 
   useEffect(() => {
     if (!config || !activeCluster) return;
@@ -201,8 +234,8 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
     if (!source) return;
     try {
       await api.importCluster(source);
-      await reloadConfig();
       setError(null);
+      await reloadConfig().catch(() => setError(asErrorInfo(new Error("Imported. Refresh the cluster list before importing again."))));
     } catch (error) {
       setError(asErrorInfo(error));
       throw error;
@@ -212,6 +245,8 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
   const openCluster = useCallback(
     async (cluster: Cluster, silent = false) => {
       if (!api) return;
+      const initiallyDirty = drawerDirtyRef?.current;
+      const newlyDirty = () => !initiallyDirty && drawerDirtyRef?.current;
       const requestId = clusterOpenSequenceRef.current + 1;
       clusterOpenSequenceRef.current = requestId;
       if (!silent || clusterOpenLoadingOwnerRef.current !== null) {
@@ -221,15 +256,13 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
       if (!silent) setOpeningClusterId(cluster.id);
       try {
         await api.clearResourceCache(cluster.id).catch(() => undefined);
-        // Opening, discovery and then the first list used to run one after
-        // another, each a kubectl process with its own credential exchange,
-        // and the table stayed blank through all of them. Discovery now runs
-        // alongside the open and nothing waits for it: built-in lists such as
-        // pods do not need it.
-        const definitions = api.resourceDefinitions(cluster.id);
-        definitions.catch(() => undefined);
-        const result = await api.openCluster(cluster.id);
         if (clusterOpenSequenceRef.current !== requestId) return;
+        const result = await api.openCluster(cluster.id);
+        if (clusterOpenSequenceRef.current !== requestId) return syncOpen(api, result.cluster, requestId);
+        if (newlyDirty()) return syncOpen(api, result.cluster, requestId);
+        // Discovery requires a confirmed connection, but the first list
+        // can still begin while discovery is in flight.
+        discover(api, cluster.id, requestId);
         namespaceController.activateClusterNamespaces(
           result.cluster.id,
           result.namespaces.map((item) => item.metadata.name),
@@ -238,11 +271,14 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
         setUnavailableCluster(null);
         // The previous cluster's definitions would describe the wrong API.
         setResourceDefinitions([]);
-        applyDefinitionsWhenReady(definitions, () => clusterOpenSequenceRef.current === requestId);
         setError(null);
-        await reloadConfig();
+        await syncOpen(api, result.cluster, requestId);
       } catch (error) {
         if (clusterOpenSequenceRef.current !== requestId) return;
+        if (newlyDirty()) {
+          setError(asErrorInfo(error));
+          throw error;
+        }
         if (!silent && clusterOpenSequenceRef.current === requestId) {
           setActiveCluster(null);
           setUnavailableCluster(cluster);
@@ -256,10 +292,10 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
           clusterOpenLoadingOwnerRef.current = null;
           setLoading(false);
         }
-        if (!silent) setOpeningClusterId((current) => (current === cluster.id ? null : current));
+        if (!silent && clusterOpenSequenceRef.current === requestId) setOpeningClusterId((current) => (current === cluster.id ? null : current));
       }
     },
-    [api, applyDefinitionsWhenReady, namespaceController.activateClusterNamespaces, namespaceController.setNamespaces, reloadConfig, setError, setLoading, setRows],
+    [api, discover, syncOpen, namespaceController.activateClusterNamespaces, namespaceController.setNamespaces, setError, setLoading, setRows],
   );
 
   useEffect(() => {
@@ -306,8 +342,9 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
         const renamed = await api.renameCluster(cluster.id, name, label);
         setActiveCluster((current) => (current?.id === renamed.id ? renamed : current));
         setUnavailableCluster((current) => (current?.id === renamed.id ? renamed : current));
-        await reloadConfig();
+        setConfig((current) => (current ? { ...current, clusters: current.clusters.map((x) => (x.id === renamed.id ? renamed : x)) } : current));
         setError(null);
+        await reloadConfig().catch(() => setError(asErrorInfo(new Error("Rename saved. Could not refresh cluster list."))));
         return true;
       } catch (error) {
         setError(asErrorInfo(error));
@@ -339,27 +376,35 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
     async (cluster: Cluster) => {
       if (!api) return false;
       await api.removeCluster(cluster.id);
+      cancelDiscovery(cluster.id);
       setActiveCluster((current) => (current?.id === cluster.id ? null : current));
       setUnavailableCluster((current) => (current?.id === cluster.id ? null : current));
       namespaceController.forgetClusterNamespaces(cluster.id);
-      await reloadConfig();
+      setConfig((current) =>
+        current ? { ...current, clusters: current.clusters.filter((x) => x.id !== cluster.id), connectedClusterIds: current.connectedClusterIds?.filter((id) => id !== cluster.id) } : current,
+      );
+      await reloadConfig().catch(() => setError(asErrorInfo(new Error("Cluster removed. Could not refresh cluster list."))));
       return true;
     },
-    [api, namespaceController.forgetClusterNamespaces, reloadConfig],
+    [api, cancelDiscovery, namespaceController.forgetClusterNamespaces, reloadConfig, setError],
   );
 
   const reorderClusters = useCallback(
     async (orderedClusters: Cluster[]) => {
       if (!api || !config || reorderingClusters) return;
       const previousClusters = config.clusters;
+      function order(current: Cluster[], desired: Cluster[]) {
+        const ranks = new Map(desired.map((item, index) => [item.id, index]));
+        return [...current].sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
+      }
       setReorderingClusters(true);
-      setConfig((current) => (current ? { ...current, clusters: orderedClusters } : current));
+      setConfig((current) => (current ? { ...current, clusters: order(current.clusters, orderedClusters) } : current));
       try {
         const result = await api.reorderClusters(orderedClusters.map((cluster) => cluster.id));
-        setConfig((current) => (current ? { ...current, clusters: result.clusters } : current));
+        setConfig((current) => (current ? { ...current, clusters: order(current.clusters, result.clusters) } : current));
         setError(null);
       } catch (error) {
-        setConfig((current) => (current ? { ...current, clusters: previousClusters } : current));
+        setConfig((current) => (current ? { ...current, clusters: order(current.clusters, previousClusters) } : current));
         setError(asErrorInfo(error));
       } finally {
         setReorderingClusters(false);
@@ -376,6 +421,7 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
   const disconnectCluster = useCallback(
     async (cluster: Cluster, force = false) => {
       if (!api) return;
+      const visit = clusterOpenSequenceRef.current;
       setDisconnecting(true);
       try {
         const result = await api.disconnectCluster(cluster.id, force);
@@ -384,7 +430,11 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
           return;
         }
         setDisconnectTarget(null);
-        if (cluster.id === activeCluster?.id) {
+        if (visit === clusterOpenSequenceRef.current) {
+          cancelDiscovery(cluster.id);
+          setConfig((current) => (current ? { ...current, connectedClusterIds: current.connectedClusterIds?.filter((id) => id !== cluster.id) } : current));
+        }
+        if (cluster.id === currentClusterId.current && visit === clusterOpenSequenceRef.current) {
           setRows({});
           setSelectedRow(null);
         }
@@ -395,7 +445,7 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
         setDisconnecting(false);
       }
     },
-    [api, reloadConfig, setError, activeCluster?.id, setRows, setSelectedRow],
+    [api, cancelDiscovery, reloadConfig, setError, setRows, setSelectedRow],
   );
 
   const cancelDisconnectCluster = useCallback(() => setDisconnectTarget(null), []);
@@ -405,14 +455,35 @@ export function useClusterController({ initialSelectedNamespaces, initialSelecte
   // in the open: the retry behind that panel is silent, so its error stayed the
   // one from before the save and read as if the edit had not been kept.
   const kubeconfigSaved = useCallback(
-    async (cluster: Cluster) => {
+    async (cluster: Cluster, cleanupFailed = false) => {
+      if (cleanupFailed) {
+        configSequence.current++;
+        if (cluster.id === currentClusterId.current || cluster.id === unavailableCluster?.id) {
+          clusterOpenSequenceRef.current++;
+          cancelDiscovery(cluster.id);
+          setRows({});
+          setSelectedRow(null);
+          setActiveCluster(null);
+          setUnavailableCluster(null);
+          setOpeningClusterId(null);
+        }
+        setConfig((current) =>
+          current
+            ? { ...current, connectedClusterIds: current.connectedClusterIds?.filter((id) => id !== cluster.id), clusters: current.clusters.map((item) => (item.id === cluster.id ? cluster : item)) }
+            : current,
+        );
+        setError({ code: "KUBECONFIG_CLEANUP_FAILED", message: "Kubeconfig saved. Some sessions failed to close. Restart KubeDeck before reconnecting.", rawStderr: "", commandPreview: "" });
+        return;
+      }
       if (cluster.id === activeCluster?.id || cluster.id === unavailableCluster?.id) {
+        setRows({});
+        setSelectedRow(null);
         await openCluster(cluster).catch(() => undefined);
         return;
       }
       await reloadConfig().catch(() => undefined);
     },
-    [activeCluster?.id, unavailableCluster?.id, openCluster, reloadConfig],
+    [activeCluster?.id, unavailableCluster?.id, openCluster, reloadConfig, cancelDiscovery, setRows, setSelectedRow, setError],
   );
 
   return {

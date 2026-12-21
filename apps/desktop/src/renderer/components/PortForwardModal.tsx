@@ -1,9 +1,12 @@
+import { useState } from "react";
 import { ArrowRightLeft, X } from "lucide-react";
 import type { ErrorInfo, PortForwardStartRequest, ResourceRow } from "../types";
 import { forwardableServicePorts } from "../utils/serviceAddresses";
 import { ErrorPanel } from "./ErrorPanel";
 
 interface PortForwardModalProps {
+  clusterId: string;
+  clusterName: string;
   draft: PortForwardStartRequest;
   row: ResourceRow;
   error: ErrorInfo | null;
@@ -33,7 +36,9 @@ const ENGLISH: Record<string, string> = {
   "portForward.starting": "Starting...",
 };
 
-export function PortForwardModal({ draft, row, error, copyLabel, loading, onDraftChange, onCancel, onStart, t }: PortForwardModalProps) {
+export function PortForwardModal({ clusterId, clusterName, draft, row, error, copyLabel, loading, onDraftChange, onCancel, onStart, t }: PortForwardModalProps) {
+  // Empty manual input must not silently opt into an automatic port.
+  const [automatic, setAutomatic] = useState(draft.localPort === 0);
   const portChoices = portChoicesForRow(row, draft.resource, draft.remotePort);
   // Without a translator the window speaks English, as it always did.
   const say = (key: string) => {
@@ -46,17 +51,21 @@ export function PortForwardModal({ draft, row, error, copyLabel, loading, onDraf
       <section className="confirm-modal port-forward-modal" role="dialog" aria-modal="true" aria-labelledby="port-forward-title">
         <header>
           <h2 id="port-forward-title">{say("portForward.title")}</h2>
-          <button className="icon-button" onClick={onCancel} title={say("portForward.close")}>
+          <button className="icon-button" disabled={loading} onClick={onCancel} title={say("portForward.close")}>
             <X size={16} />
           </button>
         </header>
         <div className="confirm-body">
           <p>{say("portForward.expose").replace("{target}", `${draft.resource}/${draft.name}`)}</p>
+          <div className="bulk-delete-meta">
+            <span>{clusterName && clusterName !== clusterId ? clusterName + " (" + clusterId + ")" : clusterId}</span>
+            <span>{draft.namespace}</span>
+          </div>
           <ErrorPanel error={error} copyLabel={copyLabel} t={t} />
           {portChoices.length ? (
             <div className="port-forward-port-pills" aria-label={say("portForward.detectedPorts")}>
               {portChoices.map((port) => (
-                <button key={port} type="button" className={draft.remotePort === port ? "active" : ""} onClick={() => onDraftChange({ ...draft, remotePort: port })}>
+                <button key={port} disabled={loading} type="button" className={draft.remotePort === port ? "active" : ""} onClick={() => onDraftChange({ ...draft, remotePort: port })}>
                   {port}
                 </button>
               ))}
@@ -71,6 +80,7 @@ export function PortForwardModal({ draft, row, error, copyLabel, loading, onDraf
                 type="number"
                 min="1"
                 max="65535"
+                disabled={loading}
                 value={draft.remotePort === 0 ? "" : draft.remotePort}
                 placeholder={say("portForward.remotePlaceholder")}
                 onChange={(event) => onDraftChange({ ...draft, remotePort: event.target.value ? Number(event.target.value) : 0 })}
@@ -83,27 +93,36 @@ export function PortForwardModal({ draft, row, error, copyLabel, loading, onDraf
                 min="1"
                 max="65535"
                 value={draft.localPort === 0 ? "" : draft.localPort}
-                placeholder={say("portForward.auto")}
-                disabled={draft.localPort === 0}
+                placeholder={automatic ? say("portForward.auto") : "1–65535"}
+                disabled={loading || automatic}
                 onChange={(event) => onDraftChange({ ...draft, localPort: Number(event.target.value) })}
               />
             </label>
           </div>
           <label className="inline-check">
-            <input type="checkbox" checked={draft.localPort === 0} onChange={(event) => onDraftChange({ ...draft, localPort: event.target.checked ? 0 : suggestedLocalPort(draft.remotePort) })} />
+            <input
+              disabled={loading}
+              type="checkbox"
+              checked={automatic}
+              onChange={(event) => {
+                setAutomatic(event.target.checked);
+                onDraftChange({ ...draft, localPort: event.target.checked ? 0 : suggestedLocalPort(draft.remotePort) });
+              }}
+            />
             {say("portForward.autoPick")}
           </label>
           <code>
-            kubectl port-forward -n {draft.namespace} {draft.resource}/{draft.name} {portForwardLocalPreview(draft.localPort)}:{portForwardRemotePreview(draft.remotePort)}
+            kubectl port-forward -n {draft.namespace} {draft.resource}/{draft.name} {automatic ? "auto" : validPort(draft.localPort) ? draft.localPort : "local-port"}:
+            {portForwardRemotePreview(draft.remotePort)}
           </code>
-          {draft.localPort === 0 ? <p className="muted">{say("portForward.autoNote")}</p> : null}
+          {automatic ? <p className="muted">{say("portForward.autoNote")}</p> : null}
           <p className="muted">{say("portForward.busyNote")}</p>
         </div>
         <footer>
           <button onClick={onCancel} disabled={loading}>
             {say("portForward.cancel")}
           </button>
-          <button className="primary" onClick={onStart} disabled={loading || !validLocalPort(draft.localPort) || !validPort(draft.remotePort)}>
+          <button className="primary" onClick={onStart} disabled={loading || (automatic ? draft.localPort !== 0 : !validPort(draft.localPort)) || !validPort(draft.remotePort)}>
             {loading ? say("portForward.starting") : say("portForward.start")}
           </button>
         </footer>
@@ -127,6 +146,7 @@ export function supportsPortForward(resource: string, row: ResourceRow) {
 
 export function defaultPortForwardDraft(resource: string, row: ResourceRow, remotePort = portChoicesForRow(row, resource)[0] || 0): PortForwardStartRequest {
   return {
+    uid: row.uid,
     namespace: String(row.namespace || "default"),
     resource: resource.slice(0, -1),
     name: row.name,
@@ -186,14 +206,6 @@ function randomPortForwardPort() {
 
 function validPort(port: number) {
   return Number.isInteger(port) && port >= 1 && port <= 65535;
-}
-
-function validLocalPort(port: number) {
-  return port === 0 || validPort(port);
-}
-
-function portForwardLocalPreview(port: number) {
-  return port === 0 ? "auto" : String(port);
 }
 
 function portForwardRemotePreview(port: number) {

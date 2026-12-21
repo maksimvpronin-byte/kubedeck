@@ -40,6 +40,7 @@ async function navigator(t, options = {}) {
   function Harness() {
     hook = useResourceNavigation({
       api,
+      canNavigate: options.canNavigate,
       activeCluster: { id: "cluster-a" },
       resourceTab: "pods",
       selectedTarget: null,
@@ -51,14 +52,14 @@ async function navigator(t, options = {}) {
       setRows: (updater) => {
         rowWrites.push(updater({ pods: [], nodes: [] }));
       },
-      setSelectedTarget: () => undefined,
+      setSelectedTarget: options.onTarget ?? (() => undefined),
       setResourceTab: () => undefined,
       setSection: () => undefined,
       setExpandedSections: () => undefined,
       setNamespaceSelection: (next) => {
         selection.push(next);
       },
-      setError: () => undefined,
+      setError: options.onError ?? (() => undefined),
     });
     return null;
   }
@@ -72,6 +73,8 @@ async function navigator(t, options = {}) {
     rowWrites,
     requests,
     gates,
+    changeScope: hook.changeNamespaceSelection,
+    consumeKeep: hook.consumeKeepSelection,
     open: async (locator) => {
       await React.act(async () => {
         await hook.openResourceLocator(locator);
@@ -168,10 +171,12 @@ test("a list from an earlier navigation cannot replace the table", async (t) => 
 test("the open Pod follows updates by UID and closes on same-name replacement", () => {
   const original = pod("web");
   let selected = { clusterId: "cluster-a", resource: "pods", row: original };
+  const drawerDirtyRef = { current: false };
   function Harness({ row }) {
     useResourceNavigation({
       activeCluster: { id: "cluster-a" },
       selectedTarget: selected,
+      drawerDirtyRef,
       rows: { pods: [row] },
       setSelectedTarget: (update) => {
         selected = update(selected);
@@ -183,6 +188,10 @@ test("the open Pod follows updates by UID and closes on same-name replacement", 
   const view = mount(React.createElement(Harness, { row: current }));
   try {
     assert.equal(selected.row, current);
+    drawerDirtyRef.current = true;
+    view.update(React.createElement(Harness, { row: { ...current, uid: "another" } }));
+    assert.equal(selected.row, current);
+    drawerDirtyRef.current = false;
     view.update(React.createElement(Harness, { row: { ...current, uid: "another" } }));
     assert.equal(selected, null);
   } finally {
@@ -200,4 +209,51 @@ test("bare Pods use core verbs, not the PodMetrics entry listed before them", ()
   assert.equal(canDeleteResource(findResourceDefinition([metrics, core], "pods.metrics.k8s.io")), false);
   assert.equal(canDeleteResource({ ...metrics, verbs: "deletecollection,get,list" }), false);
   assert.equal(canDeleteResource({ ...core, verbs: "[delete get list] all" }), true);
+});
+
+test("cluster search passes the destination to the settings guard before changing selection", async (t) => {
+  const sections = [];
+  let allow;
+  const nav = await navigator(t, {
+    canNavigate: (proceed, section) => {
+      sections.push(section);
+      allow = proceed;
+    },
+  });
+  await nav.open(pod("api"));
+  assert.deepEqual(sections, ["workloads"]);
+  assert.equal(nav.requests.length, 0);
+  assert.deepEqual(nav.selection, []);
+  await React.act(async () => {
+    await allow();
+  });
+  assert.equal(nav.requests.length, 1);
+});
+
+test("search waits for live identity and rejects a replacement", async (t) => {
+  const opened = [],
+    errors = [];
+  const nav = await navigator(t, { onTarget: (v) => v && opened.push(v), onError: (v) => errors.push(v) });
+  await nav.open({ ...pod("api"), uid: "previous" });
+  assert.deepEqual(opened, []);
+  assert.equal(errors[0].code, "PARTIAL_RESULT");
+  await nav.open({ ...pod("api"), uid: "search:api" });
+  assert.deepEqual(
+    opened.map((x) => x.row),
+    [pod("api")],
+  );
+});
+test("manual namespace switch invalidates a pending same-resource lookup", async (t) => {
+  const opened = [];
+  const nav = await navigator(t, { hang: true, onTarget: (v) => v && opened.push(v) });
+  const pending = nav.start(pod("api"));
+  nav.changeScope("dev");
+  await React.act(async () => {
+    nav.gates[0]({ items: [pod("api")] });
+    await pending;
+  });
+  assert.deepEqual(nav.selection, ["dev"]);
+  assert.equal(nav.consumeKeep(), false);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(nav.rowWrites, []);
 });

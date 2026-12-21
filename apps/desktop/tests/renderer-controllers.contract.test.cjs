@@ -163,6 +163,26 @@ test("Pod Terminal delegates paste to the single xterm input path", () => {
   assert.doesNotMatch(source, /navigator\.clipboard\?\.readText/);
 });
 
+test("a delayed clipboard read never delivers input to a different terminal session", async () => {
+  const { pasteOnRightClick } = loadTypeScript("utils/xtermSession.ts");
+  const socketRef = { current: { readyState: 1, OPEN: 1 } };
+  const pasted = [];
+  const terminal = { focus() {}, paste: (text) => pasted.push(text) };
+  let click, resolve;
+  const host = { addEventListener: (_, handler) => (click = handler), removeEventListener() {} };
+  const stop = pasteOnRightClick(terminal, host, socketRef, () => new Promise((done) => (resolve = done)));
+  click({ preventDefault() {} });
+  socketRef.current = { readyState: 1, OPEN: 1 };
+  resolve("old session input\n");
+  await Promise.resolve();
+  assert.deepEqual(pasted, []);
+  click({ preventDefault() {} });
+  stop();
+  resolve("disposed terminal input\n");
+  await Promise.resolve();
+  assert.deepEqual(pasted, []);
+});
+
 test("a right-click in a terminal pastes the clipboard through xterm's own paste", async () => {
   const xterm = loadTypeScript("utils/xtermSession.ts");
   const listeners = {};
@@ -176,7 +196,8 @@ test("a right-click in a terminal pastes the clipboard through xterm's own paste
   let focused = 0;
   const terminal = { paste: (text) => pasted.push(text), focus: () => focused++ };
   let clipboard = "kubectl get pods -A\n";
-  const stop = xterm.pasteOnRightClick(terminal, host, async () => clipboard);
+  const socketRef = { current: { readyState: 1, OPEN: 1 } };
+  const stop = xterm.pasteOnRightClick(terminal, host, socketRef, async () => clipboard);
 
   let prevented = false;
   listeners.contextmenu({ preventDefault: () => (prevented = true) });
@@ -190,7 +211,7 @@ test("a right-click in a terminal pastes the clipboard through xterm's own paste
   listeners.contextmenu({ preventDefault() {} });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(pasted, ["kubectl get pods -A\n"]);
-  const failing = xterm.pasteOnRightClick(terminal, host, () => Promise.reject(new Error("denied")));
+  const failing = xterm.pasteOnRightClick(terminal, host, socketRef, () => Promise.reject(new Error("denied")));
   listeners.contextmenu({ preventDefault() {} });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(pasted, ["kubectl get pods -A\n"]);
@@ -203,7 +224,7 @@ test("a right-click in a terminal pastes the clipboard through xterm's own paste
   // word under the pointer, which would copy it over the clipboard first.
   for (const file of ["components/TerminalTab.tsx", "components/NodeSshTab.tsx"]) {
     const source = fs.readFileSync(path.join(rendererRoot, file), "utf8");
-    assert.match(source, /pasteOnRightClick\(terminal, hostRef\.current!\)/, file);
+    assert.match(source, /pasteOnRightClick\(terminal, hostRef\.current!, socketRef\)/, file);
     assert.match(source, /stopPasteOnRightClick\(\);/, file);
     assert.match(source, /rightClickSelectsWord: false/, file);
   }

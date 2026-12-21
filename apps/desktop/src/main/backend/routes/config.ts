@@ -3,9 +3,10 @@ import type { ApiKeyUpdate, AppConfig } from "@kubedeck/shared-types";
 import type { AuditStore } from "../audit/auditStore";
 import type { ConfigStore } from "../config/configStore";
 import { withKubeconfigServers } from "../config/kubeconfigName";
-import type { SecretStore } from "../security/secretStore";
 import { writeError } from "../errors";
-import { readJsonBody, RequestBodyError, writeJson } from "../http";
+import { RequestBodyError, readJsonBody, writeJson } from "../http";
+import { migratePlaintextLlmSecret } from "../security/migrateSecrets";
+import type { SecretStore } from "../security/secretStore";
 import { isRecord } from "../validation";
 
 const SECRET_NAME = "llm-api-key" as const;
@@ -51,11 +52,11 @@ class SecretStorageUnavailableError extends Error {
   }
 }
 
-function applyApiKeyUpdate(secretStore: SecretStore, update: ApiKeyUpdate): void {
+function applyApiKeyUpdate(secretStore: SecretStore, update: ApiKeyUpdate, endpoint: string): void {
   if (update.action === "keep") return;
   try {
     if (update.action === "replace") {
-      secretStore.write(SECRET_NAME, update.value);
+      secretStore.write(SECRET_NAME, update.value, endpoint);
     } else {
       secretStore.delete(SECRET_NAME);
     }
@@ -86,18 +87,37 @@ export async function writeSettings(
   configStore: ConfigStore,
   auditStore: AuditStore,
   secretStore: SecretStore,
-  connectedClusterIds: string[] = [],
+  connectedClusterIds: () => string[] = () => [],
+  onModeChanged?: () => Promise<void>,
 ): Promise<void> {
   try {
     const body = await readJsonBody(request);
     const settings = settingsFromBody(body);
+    const previousMode = onModeChanged ? configStore.load().settings.directApi : undefined;
     const apiKeyUpdate = apiKeyUpdateFromBody(body);
+    if (apiKeyUpdate.action === "keep" && secretStore.has(SECRET_NAME) && (!isRecord(settings.llm) || configStore.load().settings.llm.baseUrl.trim() !== String(settings.llm.baseUrl ?? "").trim()))
+      throw new Error("Clear or replace the API key before changing the LLM URL");
 
     // The key changes before the settings are validated and saved, because
     // apiKeyConfigured is saved with them. A save that is then refused puts
     // the previous key back, so a rejected form leaves both as they were.
-    const previousKey = apiKeyUpdate.action !== "keep" && secretStore.has(SECRET_NAME) ? secretStore.read(SECRET_NAME) : null;
-    applyApiKeyUpdate(secretStore, apiKeyUpdate);
+    let previousEndpoint: string | undefined;
+    let previousKey: string | null = null;
+    if (apiKeyUpdate.action !== "keep" && secretStore.has(SECRET_NAME)) {
+      // The encrypted file can be removed even when the OS cannot decrypt it.
+      // Require a usable rollback value before changing an existing key.
+      try {
+        if (secretStore.isAvailable()) {
+          const previous = secretStore.entry(SECRET_NAME);
+          previousKey = previous.value;
+          previousEndpoint = previous.endpoint;
+        }
+      } catch {
+        throw new SecretStorageUnavailableError();
+      }
+      if (!previousKey) throw new SecretStorageUnavailableError();
+    }
+    applyApiKeyUpdate(secretStore, apiKeyUpdate, isRecord(settings.llm) ? String(settings.llm.baseUrl ?? "").trim() : "");
 
     if (isRecord(settings.llm)) {
       settings.llm.apiKeyConfigured = secretStore.has(SECRET_NAME);
@@ -110,7 +130,7 @@ export async function writeSettings(
       if (apiKeyUpdate.action !== "keep") {
         try {
           if (previousKey === null) secretStore.delete(SECRET_NAME);
-          else secretStore.write(SECRET_NAME, previousKey);
+          else secretStore.write(SECRET_NAME, previousKey, previousEndpoint);
         } catch {
           // The original error is the one worth reporting.
         }
@@ -118,13 +138,17 @@ export async function writeSettings(
       throw error;
     }
 
+    // A committed user choice supersedes any pending legacy credential.
+    if (apiKeyUpdate.action !== "keep") migratePlaintextLlmSecret(configStore.paths.root, secretStore, true);
+
     auditStore.append({
       action: "settings.update",
       status: "success",
       message: "Application settings updated",
     });
 
-    writeJson(response, configResponse(updated, connectedClusterIds));
+    if (onModeChanged && previousMode !== updated.settings.directApi) await onModeChanged();
+    writeJson(response, configResponse(updated, connectedClusterIds()));
   } catch (error) {
     const message = error instanceof RequestBodyError ? error.message : error instanceof Error ? error.message : String(error);
 

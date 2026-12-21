@@ -65,12 +65,14 @@ function workspace(t, options = {}) {
         return state.confirms ? proceed() : undefined;
       },
       keepCurrentSelection: () => events.push({ name: "keepCurrentSelection", args: [] }),
+      disconnectCluster: (cluster) => events.push({ name: "disconnect", args: [cluster.id] }),
       openCluster: async (cluster) => {
         events.push({ name: "openCluster", args: [cluster.id] });
         if (options.openClusterFails) throw new Error("cluster is unreachable");
         state.activeCluster = cluster;
       },
       drawerDirtyRef,
+      drawerEditRevision: options.drawerEditRevision,
       pinNextSelectionRef,
     });
     return null;
@@ -118,6 +120,44 @@ test("selecting a resource does not pin a tab on its own", async (t) => {
   // The drawer is still shown, as the transient one.
   assert.ok(w.hook().displayedResourceWorkspaceTab, "the drawer is shown without a saved tab");
   assert.equal(w.hook().activeResourceTabId, null);
+});
+
+test("returning detached logs cannot discard an edit started during the resource lookup", async (t) => {
+  let resolve;
+  const w = workspace(t, { resources: () => new Promise((done) => (resolve = done)) });
+  const row = podRow("api-server");
+  await w.select(target(row));
+  const source = w.hook().displayedResourceWorkspaceTab;
+  await w.select(target(podRow("other")));
+  const results = [];
+  const pending = w.hook().openLogsResource(source, new AbortController().signal, (opened) => results.push(opened));
+  w.drawerDirtyRef.current = true;
+  await w.act(async () => {
+    resolve({ items: [row] });
+    await pending;
+  });
+  assert.deepEqual(results, [false]);
+  assert.equal(w.drawerDirtyRef.current, true);
+  assert.equal(w.named("setSelectedTarget").length, 0);
+});
+
+test("a discard confirmation does not cover later edits to the same dirty draft", async (t) => {
+  let resolve;
+  const drawerEditRevision = { current: 1 };
+  const w = workspace(t, { drawerEditRevision, resources: () => new Promise((done) => (resolve = done)) });
+  const row = podRow("web");
+  await w.select(target(row));
+  const source = w.hook().displayedResourceWorkspaceTab;
+  w.drawerDirtyRef.current = true;
+  const results = [];
+  const pending = w.hook().openLogsResource(source, new AbortController().signal, (opened) => results.push(opened));
+  drawerEditRevision.current++;
+  await w.act(async () => {
+    resolve({ items: [row] });
+    await pending;
+  });
+  assert.deepEqual(results, [false]);
+  assert.equal(w.drawerDirtyRef.current, true);
 });
 
 test("returning logs respects the navigation guard and the original resource identity", async (t) => {
@@ -355,4 +395,71 @@ test("closing the final tab ignores a late response even when the client ignores
   });
   assert.equal(w.hook().resourceWorkspaceTabs.length, 0);
   assert.deepEqual(w.named("setSelectedTarget"), []);
+});
+
+test("closing a search result leaves the previously pinned resource intact", async (t) => {
+  const w = workspace(t);
+  w.pinNextSelectionRef.current = true;
+  await w.select(target(podRow("api")));
+  const ids = w.tabIds();
+  await w.act(() => w.hook().leaveActiveTab());
+  await w.select(target(podRow("cache")));
+  assert.equal(w.hook().displayedResourceWorkspaceTab.row.name, "cache");
+  await w.act(() => w.hook().closeDisplayedResource());
+  assert.deepEqual(w.tabIds(), ids);
+});
+test("leaving a loading pin restores its previous status and ignores a late reply", async (t) => {
+  let resolve;
+  const w = workspace(t, { resources: () => new Promise((r) => (resolve = r)) });
+  w.pinNextSelectionRef.current = true;
+  await w.select(target(podRow("web")));
+  const tab = w.hook().resourceWorkspaceTabs[0];
+  let pending;
+  await w.act(() => {
+    pending = w.hook().activateResourceTab(tab);
+  });
+  assert.equal(w.hook().resourceWorkspaceTabs[0].status, "loading");
+  await w.act(() => w.hook().leaveActiveTab());
+  assert.equal(w.hook().resourceWorkspaceTabs[0].status, "ready");
+  await w.act(async () => {
+    resolve({ items: [] });
+    await pending;
+  });
+  assert.equal(w.hook().resourceWorkspaceTabs[0].status, "ready");
+});
+
+test("removing another cluster does not switch a transient drawer to a pinned tab", async (t) => {
+  const w = workspace(t);
+  w.pinNextSelectionRef.current = true;
+  await w.select(target(podRow("pinned")));
+  await w.act(() => w.hook().leaveActiveTab());
+  await w.select(target(podRow("transient")));
+  await w.act(() => w.hook().removeClusterResourceTabs(OTHER_CLUSTER.id));
+  assert.equal(w.hook().activeResourceTabId, null);
+  assert.equal(w.hook().displayedResourceWorkspaceTab.row.name, "transient");
+});
+
+test("forward completion preserves edits, clean drawers can switch to the sessions", async (t) => {
+  const w = workspace(t);
+  w.drawerDirtyRef.current = true;
+  await w.act(() => w.hook().showStartedForward());
+  assert.equal(w.named("setSection").length, 0);
+  assert.equal(w.named("setResourceTab").length, 0);
+  w.drawerDirtyRef.current = false;
+  await w.act(() => w.hook().showStartedForward());
+  assert.deepEqual(w.named("setSection").at(-1).args, ["port-forwards"]);
+});
+test("a dirty drawer can veto disconnect, and close asks only once", async (t) => {
+  const w = workspace(t, { confirms: false });
+  w.drawerDirtyRef.current = true;
+  await w.act(() => w.hook().requestDisconnect(CLUSTER));
+  assert.equal(w.named("disconnect").length, 0);
+  assert.equal(w.named("setSelectedTarget").length, 0);
+  await w.act(() => w.hook().requestDisconnect(OTHER_CLUSTER));
+  assert.deepEqual(w.named("disconnect").at(-1).args, [OTHER_CLUSTER.id]);
+  w.events.length = 0;
+  w.state.confirms = true;
+  await w.act(() => w.hook().closeDisplayedResource());
+  assert.equal(w.named("confirmDrawerNavigation").length, 1);
+  assert.equal(w.named("setSelectedTarget").length, 1);
 });

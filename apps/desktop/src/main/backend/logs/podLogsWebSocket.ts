@@ -33,6 +33,7 @@ const MAX_LINE_CHARS = 8000;
 const DEFAULT_TAIL_LINES = 500;
 
 export interface PodLogsTarget {
+  uid?: string;
   clusterId: string;
   namespace: string;
   pod: string;
@@ -62,6 +63,7 @@ export function matchPodLogsWebSocket(request: IncomingMessage): PodLogsTarget |
   return {
     clusterId: validateIdentifier(decodePathPart(match[1], "cluster_id"), "cluster_id", 128),
     namespace: validateIdentifier(decodePathPart(match[2], "namespace"), "namespace"),
+    ...(url.searchParams.get("uid") ? { uid: url.searchParams.get("uid")! } : {}),
     pod: validateIdentifier(decodePathPart(match[3], "name"), "name", 253),
     container: rawContainer ? validateIdentifier(rawContainer, "container", 253) : "",
     tail: parseTail(url.searchParams.get("tail")),
@@ -96,6 +98,7 @@ export class PodLogsWebSocketServer {
     private readonly log: (message: string) => void,
     private readonly spawnProcess: SpawnProcess,
     private readonly followThroughGo?: (target: PodLogsTarget, signal: AbortSignal) => Promise<IncomingMessage>,
+    private readonly check?: (target: PodLogsTarget, signal: AbortSignal) => Promise<void>,
   ) {}
 
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): boolean {
@@ -111,7 +114,22 @@ export class PodLogsWebSocketServer {
     }
     if (!target) return false;
 
-    this.server.handleUpgrade(request, socket, head, (websocket) => this.open(websocket, target as PodLogsTarget));
+    this.server.handleUpgrade(request, socket, head, (websocket) => {
+      const chosen = target as PodLogsTarget;
+      if (!chosen.uid || !this.check) return this.open(websocket, chosen);
+      const controller = new AbortController();
+      websocket.once("close", () => controller.abort());
+      websocket.on("error", () => controller.abort());
+      void this.check(chosen, controller.signal).then(
+        () => {
+          if (!controller.signal.aborted && websocket.readyState === WebSocket.OPEN) this.open(websocket, chosen);
+        },
+        () => {
+          this.send(websocket, { type: "error", message: "Could not verify Pod identity. Reopen the Pod." });
+          websocket.close(1008, "Pod identity unavailable");
+        },
+      );
+    });
     return true;
   }
 
@@ -146,10 +164,10 @@ export class PodLogsWebSocketServer {
     let heartbeat: NodeJS.Timeout | undefined;
     let closed = false;
 
-    const flush = () => {
+    const flush = (final = false) => {
       flushTimer = undefined;
       if (closed || pending.length === 0 || socket.readyState !== WebSocket.OPEN) return;
-      if (socket.bufferedAmount > MAX_BUFFERED_BYTES) {
+      if (!final && socket.bufferedAmount > MAX_BUFFERED_BYTES) {
         scheduleFlush();
         return;
       }
@@ -209,7 +227,7 @@ export class PodLogsWebSocketServer {
 
     const fail = (message: string) => {
       if (closed) return;
-      flush();
+      flush(true);
       this.send(socket, { type: "error", message });
       cleanup("source-error");
       if (socket.readyState === WebSocket.OPEN) socket.close(1011, "Log stream failed");
@@ -218,7 +236,7 @@ export class PodLogsWebSocketServer {
     const end = (code: number | null) => {
       if (closed) return;
       if (flushTimer) clearTimeout(flushTimer);
-      flush();
+      flush(true);
       this.send(socket, { type: "ended", exitCode: code });
       cleanup("source-ended");
       if (socket.readyState === WebSocket.OPEN) socket.close(1000, "Log stream ended");

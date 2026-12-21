@@ -21,6 +21,7 @@ interface Props {
   api: ApiClient;
   dock: LogDock | null;
   clusters: Cluster[];
+  connectedClusterIds?: string[];
   t: (key: string) => string;
   onOpenResource: (target: ResourceWorkspaceTab, signal: AbortSignal, onOpened: (opened: boolean) => void) => void;
 }
@@ -31,7 +32,7 @@ interface DetachedLogs {
   lifetime: AbortController;
 }
 
-export function LogWorkspace({ limits = defaultLogLimits, api, dock, clusters, t, onOpenResource }: Props) {
+export function LogWorkspace({ limits = defaultLogLimits, api, dock, clusters, connectedClusterIds, t, onOpenResource }: Props) {
   const [budget] = useState(() => new LogBudget(limits));
   useLayoutEffect(() => budget.configure(limits), [budget, limits]);
   const [windows, setWindows] = useState<DetachedLogs[]>([]);
@@ -123,9 +124,11 @@ export function LogWorkspace({ limits = defaultLogLimits, api, dock, clusters, t
       {targets.map((target) => {
         const entry = available.find((item) => item.target.id === target.id);
         const popup = entry?.window;
-        const title = titleFor(target, t);
+        const name = clusters.find((cluster) => cluster.id === target.clusterId)?.displayName;
+        const title = titleFor(name ? { ...target, clusterName: name } : target, t);
         return (
           <LogSession
+            connected={connectedClusterIds?.includes(target.clusterId)}
             budget={budget}
             key={target.id}
             api={api}

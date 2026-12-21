@@ -59,7 +59,7 @@ test("2.7.5 Manifest Compare uses the themed chooser and quota rows cannot overl
   const drawerStyles = fs.readFileSync(path.join(rendererRoot, "styles/drawer.css"), "utf8");
   assert.doesNotMatch(compare, /<select/);
   assert.match(compare, /<ThemedSelect/);
-  assert.match(compare, /request === requestRef\.current/);
+  // Late responses are exercised in drawer-lifecycle.contract.test.cjs.
   assert.match(compare, /No comparable open resources/);
   assert.match(select, /role="listbox"/);
   assert.match(select, /aria-selected=\{isSelected\}/);

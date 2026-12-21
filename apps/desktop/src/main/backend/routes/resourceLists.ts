@@ -221,11 +221,13 @@ async function applyListMetrics(
   target: ResourceListTarget,
   usageHistory: UsageHistorySampler,
   reuse: boolean,
+  signal?: AbortSignal,
 ): Promise<void> {
   const clusterId = target.clusterId;
   if (!pending) return;
   if (pending.kind === "pods") {
     let snapshot = await withinGrace(pending.snapshot, LIST_METRICS_GRACE_MS);
+    signal?.throwIfAborted();
     if (snapshot === LATE) {
       // Nothing measured in time: start from an empty reading and let the
       // backfill below fill every pod from the recorded samples. The late
@@ -313,7 +315,8 @@ async function loadResources(
     const reused = target.tableSince !== undefined && isTableSnapshot(target.resource, rawItems) ? normalizeWatchRows(target.resource, rawItems) : null;
     const rows = reused?.rows ?? normalizeResourceItems(target.resource, rawItems);
 
-    await applyListMetrics(metrics, rows, configStore, runner, target, usageHistory, Boolean(reused));
+    signal?.throwIfAborted();
+    await applyListMetrics(metrics, rows, configStore, runner, target, usageHistory, Boolean(reused), signal);
 
     signal?.throwIfAborted();
     cache.recordRows(target.clusterId, target.resource, reused?.recalculated ?? rows.length);

@@ -26,7 +26,7 @@ export function usePersistUiState({
   selectedNamespacesByClusterId,
 }: PersistUiStateOptions) {
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const persist = () => {
       const next = {
         ...loadUiState(),
         drawerWidth,
@@ -43,7 +43,12 @@ export function usePersistUiState({
       delete next.namespace;
       delete next.selectedNamespaces;
       saveUiState(next);
-    }, 300);
-    return () => clearTimeout(timer);
+    };
+    const timer = setTimeout(persist, 300);
+    window.addEventListener("pagehide", persist);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("pagehide", persist);
+    };
   }, [drawerWidth, sidebarWidth, expandedSections, expandedCrdGroups, section, resourceTab, namespace, selectedNamespaces, selectedNamespacesByClusterId]);
 }

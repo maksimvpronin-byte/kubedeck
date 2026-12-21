@@ -150,27 +150,15 @@ export async function writeRemoveCluster(response: ServerResponse, clusterId: st
 
 export type NamespaceReader = (clusterId: string, signal?: AbortSignal) => Promise<Record<string, unknown>>;
 
-export async function writeOpenLastCluster(
+export async function writeOpenCluster(
   response: ServerResponse,
+  clusterId: string,
   configStore: ConfigStore,
   runner: KubectlRunner,
-  onOpen?: (clusterId: string) => void,
-  read?: NamespaceReader,
-  signal?: AbortSignal,
+  read: NamespaceReader | undefined,
+  signal: AbortSignal | undefined,
+  commit: () => ReturnType<ConfigStore["getCluster"]>,
 ): Promise<void> {
-  const cluster = configStore.lastOpenedCluster();
-  if (!cluster) {
-    writeJson(response, { cluster: null });
-    return;
-  }
-
-  // Restoring the last cluster on startup is a connection like any other, so
-  // the rail shows it green and a disconnect can stop it.
-  onOpen?.(cluster.id);
-  await writeOpenCluster(response, cluster.id, configStore, runner, read, signal);
-}
-
-export async function writeOpenCluster(response: ServerResponse, clusterId: string, configStore: ConfigStore, runner: KubectlRunner, read?: NamespaceReader, signal?: AbortSignal): Promise<void> {
   let cluster;
 
   try {
@@ -196,7 +184,7 @@ export async function writeOpenCluster(response: ServerResponse, clusterId: stri
     const namespaces = read ? await read(clusterId, signal) : await runner.runJson(clusterCommand(configStore, clusterId, ["get", "namespaces", "-o", "json"], 30, 64 * 1024 * 1024), signal);
 
     if (signal?.aborted) return;
-    const opened = configStore.markOpened(clusterId);
+    const opened = commit();
     writeJson(response, {
       cluster: opened,
       namespaces: decodeItems(namespaces),

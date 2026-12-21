@@ -7,7 +7,7 @@ import type { ApiKeyUpdate, Cluster, ErrorInfo, KnownSshHost, Settings, SshAuthM
 import { loadUiState, saveUiState } from "../uiState";
 import { toErrorInfo } from "../utils/errors";
 import { normalizeRefreshIntervalSeconds, REFRESH_INTERVAL_OPTIONS_SECONDS } from "../utils/refresh";
-import { normalizeSettingsSsh, normalizeSshPort, normalizeSshSettings, saveStoredSshDefaults } from "../utils/sshDefaults";
+import { normalizeSettingsSsh, normalizeSshPort, normalizeSshSettings } from "../utils/sshDefaults";
 import { applyThemePreference, THEME_OPTIONS } from "../utils/theme";
 import { AuditPanel } from "./AuditPanel";
 import { ClusterPanel } from "./ClusterPanel";
@@ -66,7 +66,7 @@ export function SettingsPanel({
   importKubeconfig: () => void;
   openCluster: (cluster: Cluster) => void;
   // The editor's save; what follows it is the cluster controller's to decide.
-  onKubeconfigSaved: (cluster: Cluster) => void;
+  onKubeconfigSaved: (cluster: Cluster, cleanupFailed?: boolean) => void;
   saveClusterIdentity: (cluster: Cluster, name: string, label: string) => Promise<boolean>;
   connectedClusterIds?: string[];
   removeCluster: (cluster: Cluster) => void;
@@ -178,9 +178,18 @@ export function SettingsPanel({
   const selectedRefreshInterval = normalizeRefreshIntervalSeconds(draft.refreshIntervalSeconds);
   const sshSettings = normalizeSshSettings(draft.ssh);
   const llmSettings = normalizeLlmSettings(draft.llm);
+  const changedProvider = llmSettings.apiKeyConfigured && llmSettings.baseUrl.trim() !== settings.llm?.baseUrl?.trim();
   const setSshSettings = (patch: Partial<Settings["ssh"]>) => setDraft({ ...draft, ssh: normalizeSshSettings({ ...sshSettings, ...patch }) });
-  const setLlmSettings = (patch: Partial<Settings["llm"]>) => setDraft({ ...draft, llm: normalizeLlmSettings({ ...llmSettings, ...patch }) });
+  const setLlmSettings = (patch: Partial<Settings["llm"]>) => {
+    if (patch.baseUrl !== undefined && patch.baseUrl.trim() !== llmSettings.baseUrl.trim()) setApiKeyDraft("");
+    setDraft({ ...draft, llm: normalizeLlmSettings({ ...llmSettings, ...patch }) });
+  };
   const saveDraft = async () => {
+    if (changedProvider && !apiKeyUpdate()) {
+      setSaveStatus("error");
+      setSaveError(t("llm.changedProvider"));
+      return;
+    }
     setSaveStatus("saving");
     setSaveError("");
     try {
@@ -192,7 +201,6 @@ export function SettingsPanel({
         jumpPort: normalizeSshPort(sshSettings.jumpPort),
         jumpUsername: sshSettings.jumpUsername.trim(),
       });
-      saveStoredSshDefaults(normalizedSsh);
       await Promise.resolve(
         save(
           {
@@ -213,15 +221,26 @@ export function SettingsPanel({
       setSaveStatus("error");
     }
   };
+  const testVersion = useRef(0);
+  useEffect(() => {
+    setLlmTestStatus("idle");
+    setLlmTestMessage("");
+    return () => {
+      testVersion.current++;
+    };
+  }, [JSON.stringify(llmSettings), apiKeyDraft, clearApiKey, api]);
   const testLlmConnection = async () => {
+    const version = ++testVersion.current;
     if (!api) return;
     setLlmTestStatus("testing");
     setLlmTestMessage("");
     try {
       const result = await api.testLlm(normalizeLlmSettings(llmSettings), apiKeyUpdate());
+      if (testVersion.current !== version) return;
       setLlmTestStatus(result.ok ? "success" : "error");
       setLlmTestMessage(result.ok ? t("llm.connectionSuccessful") : `${t("llm.connectionFailed")}: ${result.message}`);
     } catch (error) {
+      if (testVersion.current !== version) return;
       const message = toErrorInfo(error).message;
       setLlmTestStatus("error");
       setLlmTestMessage(`${t("llm.connectionFailed")}: ${message}`);
@@ -259,7 +278,7 @@ export function SettingsPanel({
               setApiKeyDraft(event.target.value);
               if (event.target.value) setClearApiKey(false);
             }}
-            placeholder={llmSettings.apiKeyConfigured ? t("llm.apiKeyConfigured") : ""}
+            placeholder={llmSettings.apiKeyConfigured && !changedProvider ? t("llm.apiKeyConfigured") : ""}
             autoComplete="off"
           />
         </label>
@@ -280,6 +299,7 @@ export function SettingsPanel({
           <input type="number" value={llmSettings.maxOutputTokens} onChange={(event) => setLlmSettings({ maxOutputTokens: Number(event.target.value) })} />
         </label>
       </div>
+      {changedProvider && !apiKeyUpdate() ? <p className="settings-warning">{t("llm.changedProvider")}</p> : null}
       {llmSettings.apiKeyConfigured ? (
         <label className="settings-checkbox">
           <input
@@ -336,7 +356,7 @@ export function SettingsPanel({
             );
           })}
         </nav>
-        <div className="settings-content">
+        <fieldset className="settings-content" disabled={saveStatus === "saving"}>
           {section === "general" ? (
             <>
               <div className="settings-card">
@@ -501,7 +521,7 @@ export function SettingsPanel({
             </>
           ) : null}
           {section === "activity" ? <AuditPanel api={api} t={t} onError={onError} /> : null}
-        </div>
+        </fieldset>
       </div>
       {kubeconfigCluster ? (
         <KubeconfigEditorModal

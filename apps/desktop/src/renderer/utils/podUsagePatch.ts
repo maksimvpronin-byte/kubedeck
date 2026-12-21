@@ -26,20 +26,42 @@ export function podUsageKey(namespace: unknown, name: unknown): string {
 // Recorded usage only refreshes the usage fields: everything else on the row
 // belongs to the list response and must survive untouched.
 export function applyPodUsage(rows: ResourceRow[], entries: PodUsageEntry[]): ResourceRow[] {
-  if (entries.length === 0) return rows;
   const byKey = new Map(entries.map((entry) => [podUsageKey(entry.namespace, entry.pod), entry]));
   let changed = false;
 
   const next = rows.map((row) => {
     const entry = byKey.get(podUsageKey(row.namespace, row.name));
-    if (!entry) return row;
-    if (row.cpuUsage === entry.cpu && row.memoryUsage === entry.memory) return row;
+    if (!entry || (entry.uid && entry.uid !== row.uid)) {
+      if (!row.recordedUsage) return row;
+      changed = true;
+      return {
+        ...row,
+        recordedUsage: false,
+        cpuUsage: "",
+        memoryUsage: "",
+        podCpuUsageValue: undefined,
+        podMemoryUsageValue: undefined,
+        podCpuUsagePercent: null,
+        podMemoryUsagePercent: null,
+        podCpuRequestPercent: null,
+        podMemoryRequestPercent: null,
+      };
+    }
+    if (
+      row.recordedUsage &&
+      row.cpuUsage === entry.cpu &&
+      row.memoryUsage === entry.memory &&
+      row.podCpuUsageValue === (entry.cpuMillicores ?? undefined) &&
+      row.podMemoryUsageValue === (entry.memoryBytes ?? undefined)
+    )
+      return row;
     changed = true;
 
     const cpuLimit = numeric(row.podCpuLimitValue);
     const memoryLimit = numeric(row.podMemoryLimitValue);
     return {
       ...row,
+      recordedUsage: true,
       cpuUsage: entry.cpu,
       memoryUsage: entry.memory,
       podCpuUsageValue: entry.cpuMillicores ?? undefined,

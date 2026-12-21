@@ -77,13 +77,18 @@ export class SshHostKeyStore {
       .sort((left, right) => left.host.localeCompare(right.host) || left.port - right.port);
   }
 
-  remember(host: string, port: number, fingerprint: string, algorithm: string): void {
+  // Another prompt may have been accepted while this one was open.
+  // Return the existing entry without ever replacing it.
+  remember(host: string, port: number, fingerprint: string, algorithm: string): StoredHost | null {
     const value = this.load();
-    if (Object.keys(value.hosts).length >= MAX_KNOWN_HOSTS && !value.hosts[canonicalSshHost(host, port)]) {
+    const key = canonicalSshHost(host, port);
+    if (value.hosts[key]) return value.hosts[key];
+    if (Object.keys(value.hosts).length >= MAX_KNOWN_HOSTS) {
       throw new Error("Known SSH host list is full");
     }
-    value.hosts[canonicalSshHost(host, port)] = { algorithm, fingerprint, rememberedAt: new Date().toISOString() };
+    value.hosts[key] = { algorithm, fingerprint, rememberedAt: new Date().toISOString() };
     this.save(value);
+    return null;
   }
 
   forget(host: string, port: number): boolean {
@@ -104,13 +109,28 @@ export class SshHostKeyStore {
   }
 
   private load(): KnownHostsFile {
+    let raw: string;
     try {
-      const value = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as KnownHostsFile;
-      if (value?.version === 1 && value.hosts && typeof value.hosts === "object" && !Array.isArray(value.hosts)) return value;
-    } catch {
-      // A missing or damaged store is treated as empty: every host is then unknown
-      // and requires explicit confirmation again. It is never silently trusted.
+      raw = fs.readFileSync(this.filePath, "utf8");
+    } catch (error) {
+      // Only a missing file permits starting a new trust store.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, hosts: {} };
+      throw new Error("Unable to read known SSH host keys");
     }
-    return { version: 1, hosts: {} };
+    let value: KnownHostsFile;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      throw new Error("Invalid SSH host key file");
+    }
+    if (value?.version !== 1 || !value.hosts || typeof value.hosts !== "object" || Array.isArray(value.hosts)) {
+      throw new Error("Invalid or unsupported SSH host key file");
+    }
+    for (const host of Object.values(value.hosts)) {
+      if (typeof host?.fingerprint !== "string" || !host.fingerprint.trim() || typeof host.algorithm !== "string" || typeof host.rememberedAt !== "string") {
+        throw new Error("Invalid SSH host key entry");
+      }
+    }
+    return value;
   }
 }

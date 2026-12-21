@@ -1,4 +1,4 @@
-import { buildProblemRows, summarizeProblems, type ProblemSourceRows } from "../problems/problemEngine";
+import { buildProblemRows, deploymentFailure, nodeIsReady, summarizeProblems, type ProblemSourceRows } from "../problems/problemEngine";
 import { parseCpuMillicores, parseMemoryBytes } from "../resources/metrics";
 
 type Row = Record<string, unknown>;
@@ -22,12 +22,13 @@ function readyPair(value: unknown): [number, number] {
 }
 
 function workloadTone(resource: string, row: Row): "healthy" | "pending" | "danger" {
+  if (resource === "deployments" && deploymentFailure(row)) return "danger";
   const phase = text(row.phase || row.status).toLowerCase();
   const reason = text(row.reason || row.containerProblems || row.conditions).toLowerCase();
   if (/failed|crashloopbackoff|imagepullbackoff|errimagepull|oomkilled|evicted|unavailable/.test(`${phase} ${reason}`)) return "danger";
   if (resource === "pods") {
     const [ready, total] = readyPair(row.ready);
-    if (phase === "running" && total > 0 && ready === total) return "healthy";
+    if (phase === "running" && (row.podReady ?? (total > 0 && ready === total))) return "healthy";
     if (/succeeded|completed/.test(phase)) return "healthy";
     return "pending";
   }
@@ -37,9 +38,8 @@ function workloadTone(resource: string, row: Row): "healthy" | "pending" | "dang
     if (/complete|completed|succeeded/.test(phase)) return "healthy";
     return "pending";
   }
-  // Ready DaemonSet Pods can all be from the old revision. Use the
-  // normalized rollout state rather than counting those Pods as up to date.
-  if (resource === "daemonsets" && phase.split(",").some((condition) => condition.trim() === "progressing")) return "pending";
+  // Ready Pods can still be running the old revision.
+  if (phase.split(",").some((condition) => condition.trim() === "progressing")) return "pending";
   const [ready, desired] = readyPair(row.ready);
   if (desired > 0 && ready === desired) return "healthy";
   // Scaled to zero and settled there: nothing is pending.
@@ -101,7 +101,7 @@ function aggregateCapacityGroup(id: string, name: string, nodes: Row[]) {
     id,
     name,
     nodes: nodes.length,
-    readyNodes: nodes.filter((node) => /^ready$/i.test(text(node.status))).length,
+    readyNodes: nodes.filter(nodeIsReady).length,
     pressuredNodes: nodes.filter((node) => /pressure|notready/i.test(`${text(node.status)} ${text(node.pressure)}`)).length,
     cpu: aggregateResource(nodes, "cpuAllocatableRaw", "cpuUsageRaw", parseCpuMillicores),
     memory: aggregateResource(nodes, "memoryAllocatableRaw", "memoryUsageRaw", parseMemoryBytes),
@@ -202,7 +202,7 @@ function clusterProfile(nodes: Row[], sources: ProblemSourceRows) {
     }
   }
   return {
-    namespaces: namespaces.size,
+    namespaces: sources.namespaces?.length ?? namespaces.size,
     schedulingDisabled: nodes.filter((row) => Boolean(row.unschedulable)).length,
     kubernetesVersions: unique("kubeletVersion"),
     operatingSystems: unique("osImage"),
@@ -219,7 +219,7 @@ export function buildOverviewSnapshot(clusterId: string, namespaces: string[], s
   const problemSummary = summarizeProblems(problems, sources, errors);
   const workloads = ["pods", "deployments", "statefulsets", "daemonsets", "jobs"].map((resource) => workloadSummary(resource, sources[resource] ?? []));
   const nodes = sources.nodes ?? [];
-  const nodesReady = nodes.filter((row) => /^ready$/i.test(text(row.status).split(",")[0].trim())).length;
+  const nodesReady = nodes.filter(nodeIsReady).length;
   const healthy = workloads.reduce((sum, item) => sum + item.healthy, 0);
   const total = workloads.reduce((sum, item) => sum + item.total, 0);
   const pending = workloads.reduce((sum, item) => sum + item.pending, 0);
@@ -237,7 +237,7 @@ export function buildOverviewSnapshot(clusterId: string, namespaces: string[], s
       nodesTotal: nodes.length,
       workloadsHealthy: healthy,
       workloadsTotal: total,
-      podsReady: workloads[0].healthy,
+      podsReady: (sources.pods ?? []).filter((row) => text(row.phase || row.status).toLowerCase() === "running" && workloadTone("pods", row) === "healthy").length,
       podsTotal: workloads[0].total,
       critical: problemSummary.critical,
       warning: problemSummary.warning,

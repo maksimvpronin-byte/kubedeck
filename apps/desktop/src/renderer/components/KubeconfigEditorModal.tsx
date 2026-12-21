@@ -13,7 +13,7 @@ interface Props {
   cluster: Cluster | null;
   t: (key: string) => string;
   onClose: () => void;
-  onSaved: (cluster: Cluster) => void;
+  onSaved: (cluster: Cluster, cleanupFailed?: boolean) => void;
   editIdentity?: boolean;
   onSaveIdentity?: (cluster: Cluster, name: string, label: string) => Promise<boolean>;
   onDirtyChange?: (dirty: boolean) => void;
@@ -39,6 +39,7 @@ export function KubeconfigEditorModal({ api, cluster, t, onClose, onSaved, editI
   const [lineEnding, setLineEnding] = useState("\n");
   const [editable, setEditable] = useState(false);
   const [typedName, setTypedName] = useState("");
+  const [revision, setRevision] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<ErrorInfo | null>(null);
@@ -49,7 +50,7 @@ export function KubeconfigEditorModal({ api, cluster, t, onClose, onSaved, editI
   const identityChanged = editIdentity && (name.trim() !== cluster?.displayName || label !== (cluster?.railLabel ?? ""));
   const changed = Boolean(cluster && (yamlChanged || identityChanged));
   const confirmName = !editIdentity || yamlChanged;
-  const canSave = Boolean(cluster && api && !saving && !loading && changed && (!editIdentity || name.trim()) && (!yamlChanged || (editable && typedName.trim() === cluster.displayName)));
+  const canSave = Boolean(cluster && api && !saving && !loading && changed && (!editIdentity || name.trim()) && (!yamlChanged || (editable && revision && typedName.trim() === cluster.displayName)));
 
   useEffect(() => {
     onDirtyChange?.(changed || saving);
@@ -71,12 +72,13 @@ export function KubeconfigEditorModal({ api, cluster, t, onClose, onSaved, editI
         const text = editorText(result.content);
         setContent(text);
         setLoadedContent(text);
+        setRevision(result.revision);
         setLineEnding(result.content.includes("\r\n") ? "\r\n" : "\n");
         setPath(result.path);
         setEditable(result.editable);
       })
       .catch((err) => {
-        if (isAbortError(err)) return;
+        if (controller.signal.aborted || isAbortError(err)) return;
         setError(asErrorInfo(err));
       })
       .finally(() => {
@@ -86,6 +88,7 @@ export function KubeconfigEditorModal({ api, cluster, t, onClose, onSaved, editI
       controller.abort();
       setContent("");
       setLoadedContent("");
+      setRevision("");
       setTypedName("");
       setPath("");
     };
@@ -108,10 +111,10 @@ export function KubeconfigEditorModal({ api, cluster, t, onClose, onSaved, editI
         return;
       }
       const identity = identityChanged ? { displayName: name.trim(), railLabel: label } : undefined;
-      const result = await api.saveClusterKubeconfig(cluster.id, fileText(content, lineEnding), typedName.trim(), identity);
+      const result = await api.saveClusterKubeconfig(cluster.id, fileText(content, lineEnding), typedName.trim(), revision, identity);
       setLoadedContent(content);
       setTypedName("");
-      onSaved(result.cluster);
+      onSaved(result.cluster, result.cleanupFailed);
       onClose();
     } catch (err) {
       setError(asErrorInfo(err));

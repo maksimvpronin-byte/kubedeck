@@ -45,7 +45,7 @@ function Row({ rowKey: key, row, columns, selected, active, handlers, filler = f
               className="link-button namespace-pill"
               onClick={(event) => {
                 event.stopPropagation();
-                handlers.openNamespace(String(row.namespace));
+                handlers.openNamespace(row.namespace === "all" ? "=all" : String(row.namespace));
               }}
             >
               {String(row.namespace)}

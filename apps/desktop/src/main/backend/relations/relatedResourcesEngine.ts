@@ -103,8 +103,8 @@ function selectorDetail(selectorValue: unknown): string {
     .join(", ");
 }
 
-function hasOwner(item: UnknownRecord, kind: string, name: string): boolean {
-  return records(metadata(item).ownerReferences).some((owner) => text(owner.kind) === kind && text(owner.name) === name);
+function hasOwner(item: UnknownRecord, kind: string, name: string, uid: string): boolean {
+  return records(metadata(item).ownerReferences).some((owner) => text(owner.kind) === kind && text(owner.name) === name && (!uid || !owner.uid || text(owner.uid) === uid));
 }
 
 function ingressBackendServices(specValue: unknown): string[] {
@@ -158,8 +158,9 @@ export async function buildRelatedResources(context: RelatedResourcesContext): P
     let pending = cache.get(key);
     if (!pending) {
       pending = context
-        .loadItems(sourceResource, sourceNamespace)
+        .loadItems(sourceResource, sourceNamespace === "*" ? "all" : sourceNamespace === "all" ? "=all" : sourceNamespace)
         .then((items) => {
+          if (sourceNamespace !== "*" && sourceNamespace !== "_cluster") items = items.filter((item) => metadataNamespace(item, sourceNamespace) === sourceNamespace);
           sources[sourceResource] = items.length;
           return items;
         })
@@ -204,7 +205,7 @@ export async function buildRelatedResources(context: RelatedResourcesContext): P
     const routeLinks: RelatedLink[] = [];
     for (const source of sources) {
       if (!source.resource) continue;
-      for (const item of await safeLoad(source.resource, source.crossNamespace ? "all" : targetNamespace)) {
+      for (const item of await safeLoad(source.resource, source.crossNamespace ? "*" : targetNamespace)) {
         const routeNamespace = metadataNamespace(item, targetNamespace);
         const matched = source.match(item, routeNamespace);
         if (matched.length > 0) routeLinks.push(relatedLink(source.resource, routeNamespace, metadataName(item), source.kind, relation, describe(matched)));
@@ -269,7 +270,7 @@ export async function buildRelatedResources(context: RelatedResourcesContext): P
     }
     if (["deployment", "deployments", "deployments.apps"].includes(resource) && targetNamespace) {
       for (const replicaSet of await safeLoad("replicasets", targetNamespace)) {
-        if (hasOwner(replicaSet, "Deployment", name)) {
+        if (hasOwner(replicaSet, "Deployment", name, text(targetMetadata.uid))) {
           links.push(relatedLink("replicasets", targetNamespace, metadataName(replicaSet), "ReplicaSet", "owned by deployment"));
         }
       }
@@ -337,7 +338,7 @@ export async function buildRelatedResources(context: RelatedResourcesContext): P
     if (routeResource) {
       // A route can reference a Middleware in another namespace, so routes are
       // scanned cluster-wide rather than scoped to the Middleware's namespace.
-      for (const route of await safeLoad(routeResource, "all")) {
+      for (const route of await safeLoad(routeResource, "*")) {
         const routeNamespace = metadataNamespace(route, targetNamespace);
         if (traefikMiddlewareRefs(route, routeNamespace).some((ref) => ref.name === name && ref.namespace === targetNamespace)) {
           links.push(relatedLink(routeResource, routeNamespace, metadataName(route), tcp ? "IngressRouteTCP" : "IngressRoute", "uses this middleware"));
@@ -353,7 +354,7 @@ export async function buildRelatedResources(context: RelatedResourcesContext): P
   if (gatewayApiTarget && ["gateways", "gateway"].includes(baseResource)) {
     links.push(...gatewayReferenceLinks(targetRaw, targetNamespace));
     if (catalog.httpRoutes) {
-      for (const route of await safeLoad(catalog.httpRoutes, "all")) {
+      for (const route of await safeLoad(catalog.httpRoutes, "*")) {
         const routeNamespace = metadataNamespace(route, "");
         if (httpRouteParentRefs(route, routeNamespace).some((ref) => ref.name === name && ref.namespace === targetNamespace)) {
           links.push(relatedLink(catalog.httpRoutes, routeNamespace, metadataName(route), "HTTPRoute", "attached to this gateway"));
@@ -363,7 +364,7 @@ export async function buildRelatedResources(context: RelatedResourcesContext): P
   }
 
   if (gatewayApiTarget && ["gatewayclasses", "gatewayclass"].includes(baseResource) && catalog.gateways) {
-    for (const gateway of await safeLoad(catalog.gateways, "all")) {
+    for (const gateway of await safeLoad(catalog.gateways, "*")) {
       if (text(record(gateway.spec).gatewayClassName) === name) {
         links.push(relatedLink(catalog.gateways, metadataNamespace(gateway, ""), metadataName(gateway), "Gateway", "uses this gateway class"));
       }
@@ -382,7 +383,7 @@ export async function buildRelatedResources(context: RelatedResourcesContext): P
     if (targetNamespace) {
       for (const pod of await safeLoad("pods", targetNamespace)) {
         if (podUsesPvc(pod, name)) {
-          links.push(relatedLink("pods", targetNamespace, metadataName(pod), "Pod", "mounts this PVC"));
+          links.push({ ...relatedLink("pods", targetNamespace, metadataName(pod), "Pod", "mounts this PVC"), uid: text(metadata(pod).uid) });
         }
       }
     }
@@ -445,7 +446,7 @@ export async function buildRelatedResources(context: RelatedResourcesContext): P
         links.push(relatedLink("clusterrolebindings", "_cluster", metadataName(binding), "ClusterRoleBinding", "uses this cluster role", subjectsDetail(binding)));
       }
     }
-    for (const binding of await safeLoad("rolebindings", "all")) {
+    for (const binding of await safeLoad("rolebindings", "*")) {
       const roleRef = record(binding.roleRef);
       if (text(roleRef.kind) === "ClusterRole" && text(roleRef.name) === name) {
         links.push(relatedLink("rolebindings", metadataNamespace(binding), metadataName(binding), "RoleBinding", "uses this cluster role", subjectsDetail(binding)));
@@ -460,7 +461,7 @@ export async function buildRelatedResources(context: RelatedResourcesContext): P
   }
 
   if (["nodes", "node"].includes(resource)) {
-    for (const pod of await safeLoad("pods", "all")) {
+    for (const pod of await safeLoad("pods", "*")) {
       if (text(record(pod.spec).nodeName) === name) {
         links.push(relatedLink("pods", metadataNamespace(pod, "default"), metadataName(pod), "Pod", "scheduled on node"));
       }

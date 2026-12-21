@@ -1,13 +1,13 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-
-import { requestAbortSignal } from "../requestCancellation";
 import type { AuditStore } from "../audit/auditStore";
 import { type ConfigStore } from "../config/configStore";
 import { readJsonBody, writeJson } from "../http";
 import { clusterCommand } from "../kubectl/clusterCommand";
 import { KubectlError } from "../kubectl/errors";
 import type { KubectlRunner } from "../kubectl/runner";
+import { requestAbortSignal } from "../requestCancellation";
 import { confirmationString, decodePathPart, isRecord, RequestValidationError, validateIdentifier } from "../validation";
+import { confirmedUid, verifyLiveUid } from "./guardedDelete";
 import { RouteInfoError, writeRouteError } from "./routeErrors";
 
 const EXEC_REQUEST_MAX_BYTES = 64 * 1024;
@@ -20,6 +20,7 @@ const AUTH_TIMEOUT_SECONDS = 15;
 type ExecShell = "sh" | "bash" | "ash";
 
 interface OperationConfirmation {
+  uid?: unknown;
   clusterId?: unknown;
   action?: unknown;
   typedName?: unknown;
@@ -183,6 +184,7 @@ async function executePodExec(request: IncomingMessage, response: ServerResponse
   const payload = await readExecPayload(request);
   requirePodExecConfirmation(payload.confirmation, target);
 
+  const uid = confirmedUid(payload.confirmation?.uid);
   const plan = buildPodExecPlan(target, payload);
   signal.throwIfAborted();
 
@@ -191,7 +193,8 @@ async function executePodExec(request: IncomingMessage, response: ServerResponse
   if (!helper) await verifyPodExecAuthorization(configStore, runner, target, signal);
   try {
     signal.throwIfAborted();
-    const result = helper ? await helper.podExec(target, plan, signal) : await runner.run(command, signal);
+    if (!helper) await verifyLiveUid(configStore, runner, { ...target, resource: "pods", uid }, signal);
+    const result = helper ? await helper.podExec({ ...target, uid }, plan, signal) : await runner.run(command, signal);
     const status = result.returnCode === 0 ? "success" : "failed";
 
     auditStore.append({
@@ -201,7 +204,6 @@ async function executePodExec(request: IncomingMessage, response: ServerResponse
       namespace: target.namespace,
       resource: "pods",
       name: target.name,
-      commandPreview: result.commandPreview,
       extra: {
         returnCode: result.returnCode,
         container: plan.container,
@@ -225,8 +227,7 @@ async function executePodExec(request: IncomingMessage, response: ServerResponse
         namespace: target.namespace,
         resource: "pods",
         name: target.name,
-        commandPreview: error.info.commandPreview,
-        message: error.info.message,
+        message: "Pod exec failed",
         extra: {
           container: plan.container,
           shell: plan.shell,
@@ -234,6 +235,7 @@ async function executePodExec(request: IncomingMessage, response: ServerResponse
       });
     }
 
+    if (error instanceof KubectlError && error.info.code === "UID_MISMATCH") throw new RouteInfoError(409, error.info);
     if (error instanceof KubectlError && error.info.code === "KUBECTL_AUTH_DENIED") throw new RouteInfoError(403, error.info);
     throw error;
   }

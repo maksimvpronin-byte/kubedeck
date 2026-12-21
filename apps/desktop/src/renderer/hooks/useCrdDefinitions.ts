@@ -7,6 +7,7 @@ import { asErrorInfo, isAbortError } from "../utils/errors";
 interface UseCrdDefinitionsOptions {
   api: ApiClient | null;
   clusterId?: string;
+  revision?: number;
   // Whether the rows already hold this cluster's definitions.
   loaded: boolean;
   setRows: Dispatch<SetStateAction<Record<string, ResourceRow[]>>>;
@@ -18,7 +19,8 @@ interface UseCrdDefinitionsOptions {
 // definitions would show up under the next cluster, and its error in place of
 // that cluster's state - so the request belongs to the cluster it was made for
 // and is cancelled with it.
-export function useCrdDefinitions({ api, clusterId, loaded, setRows, onError }: UseCrdDefinitionsOptions) {
+export function useCrdDefinitions({ api, clusterId, revision = 0, loaded, setRows, onError }: UseCrdDefinitionsOptions) {
+  const lastRevision = useRef(revision);
   const loadedClusterRef = useRef<string | null>(null);
   const loadedRef = useRef(loaded);
   loadedRef.current = loaded;
@@ -26,7 +28,14 @@ export function useCrdDefinitions({ api, clusterId, loaded, setRows, onError }: 
   onErrorRef.current = onError;
 
   useEffect(() => {
-    if (!api || !clusterId) return undefined;
+    if (!api || !clusterId) {
+      loadedClusterRef.current = null;
+      return undefined;
+    }
+    if (lastRevision.current !== revision) {
+      lastRevision.current = revision;
+      loadedClusterRef.current = null;
+    }
     if (loadedClusterRef.current === clusterId && loadedRef.current) return undefined;
     loadedClusterRef.current = clusterId;
     const controller = new AbortController();
@@ -50,5 +59,5 @@ export function useCrdDefinitions({ api, clusterId, loaded, setRows, onError }: 
       // Unfinished, so nothing was loaded: coming back has to ask again.
       if (loadedClusterRef.current === clusterId) loadedClusterRef.current = null;
     };
-  }, [api, clusterId, setRows]);
+  }, [api, clusterId, revision, setRows]);
 }

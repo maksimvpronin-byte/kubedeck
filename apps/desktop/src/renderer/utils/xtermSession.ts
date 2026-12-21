@@ -48,19 +48,31 @@ export function fitAndResizeTerminal(fit: FitAddon, socket: WebSocket | null, te
 // already copied as it is made. The text goes through xterm's own paste, the
 // path Ctrl+V takes, so bracketed paste and line endings are handled the same
 // and the input reaches the session through onData alone.
-export function pasteOnRightClick(terminal: XTerm, host: HTMLElement, readClipboard: () => Promise<string> = () => window.kubedeck.readClipboardText()) {
+export function pasteOnRightClick(
+  terminal: XTerm,
+  host: HTMLElement,
+  socketRef: { readonly current: WebSocket | null },
+  readClipboard: () => Promise<string> = () => window.kubedeck.readClipboardText(),
+) {
+  let disposed = false;
   const onContextMenu = (event: MouseEvent) => {
     event.preventDefault();
+    const socket = socketRef.current;
     terminal.focus();
+    if (!socket || socket.readyState !== socket.OPEN) return;
     readClipboard().then(
       (text) => {
-        if (text) terminal.paste(text);
+        // xterm forwards input to the current socket, which may have changed during IPC.
+        if (text && !disposed && socketRef.current === socket && socket.readyState === socket.OPEN) terminal.paste(text);
       },
       () => undefined,
     );
   };
   host.addEventListener("contextmenu", onContextMenu);
-  return () => host.removeEventListener("contextmenu", onContextMenu);
+  return () => {
+    disposed = true;
+    host.removeEventListener("contextmenu", onContextMenu);
+  };
 }
 
 export function copyTerminalSelection(terminal: XTerm | null, lastCopiedRef?: { current: string }, force = false) {

@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 
 	auth "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -51,11 +52,22 @@ func (c *Client) CanI(owner, ctx context.Context, a auth.ResourceAttributes) (bo
 	return access.CanI(ctx, client, a)
 }
 
+var ErrReplacedPod = errors.New("Pod identity changed. Reopen the Pod.")
+
 func (c *Client) selectContainer(ctx context.Context, in *podexec.Request) error {
-	if in.Container == "" {
+	if in.UID == "" {
+		return ErrReplacedPod
+	}
+	{
 		pod, err := c.core.Pods(in.Namespace).Get(ctx, in.Name, metav1.GetOptions{})
 		if err != nil {
 			return err
+		}
+		if string(pod.UID) != in.UID {
+			return ErrReplacedPod
+		}
+		if in.Container != "" {
+			return nil
 		}
 		for _, container := range pod.Spec.Containers {
 			if in.Container == "" {

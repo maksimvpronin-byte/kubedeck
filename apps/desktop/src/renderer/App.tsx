@@ -70,7 +70,22 @@ export function App() {
   const [sidebarWidth, setSidebarWidth] = useState(initialUiState.sidebarWidth ?? 236);
   const [languagePreview, setLanguagePreview] = useState<Settings["language"] | null>(null);
   const drawerDirtyRef = useRef(false);
+  const drawerEditRevision = useRef(0);
   const settingsDirtyRef = useRef(false);
+  const kubeDirty = useRef(false);
+  const trackKubeDirty = useCallback((dirty: boolean) => {
+    kubeDirty.current = dirty;
+  }, []);
+  useEffect(() => {
+    const prevent = (event: BeforeUnloadEvent) => {
+      if (drawerDirtyRef.current || settingsDirtyRef.current || kubeDirty.current) {
+        event.preventDefault();
+        event.returnValue = false;
+      }
+    };
+    window.addEventListener("beforeunload", prevent);
+    return () => window.removeEventListener("beforeunload", prevent);
+  }, []);
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const pinNextSelectionRef = useRef(false);
   const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(initialUiState.expandedSections ?? ["namespaces", "rbac", "workloads", "network", "storage", "config", "crd"]));
@@ -83,7 +98,7 @@ export function App() {
       setSelectedTarget((current) => {
         const currentRow = current?.row ?? null;
         const row = typeof next === "function" ? next(currentRow) : next;
-        if (!row) return null;
+        if (!row) return drawerDirtyRef.current ? current : null;
         if (!current) return null;
         return { ...current, row };
       });
@@ -134,6 +149,7 @@ export function App() {
     cancelDisconnectCluster,
     kubeconfigSaved,
   } = useClusterController({
+    drawerDirtyRef,
     initialSelectedNamespaces,
     initialSelectedNamespacesByClusterId: initialUiState.namespaceSelectionVersion === 2 ? initialUiState.selectedNamespacesByClusterId : undefined,
     setRows,
@@ -155,6 +171,7 @@ export function App() {
   const systemLanguageVersion = useAppPreferences(settings, activeLanguage);
   const t = useMemo(() => createTranslator(activeLanguage), [activeLanguage, systemLanguageVersion]);
   const { loadVisibleNodeDisk } = useNodeDiskUsage({ api, activeCluster, resourceTab, setRows });
+  const clusters = config?.clusters ?? [];
   const {
     bottomTerminals,
     activeBottomTerminalId,
@@ -167,6 +184,7 @@ export function App() {
     removeClusterTerminals,
   } = useBottomTerminals({
     activeCluster,
+    clusters,
     t,
     setError,
   });
@@ -202,18 +220,10 @@ export function App() {
         return undefined;
       };
       if (!drawerDirtyRef.current) return leaveSettings();
-      setConfirmRequest({ title: t("drawer.modal.unsavedTitle"), message: t("drawer.discardYaml"), confirmLabel: t("common.discardChanges"), onConfirm: () => void leaveSettings() });
+      setConfirmRequest({ title: t("drawer.modal.unsavedTitle"), message: t("drawer.discardYaml"), danger: true, confirmLabel: t("common.discardChanges"), onConfirm: () => void leaveSettings() });
       return undefined;
     },
     [t],
-  );
-  // A namespace change clears the selected row (the effect on selectedNamespaces
-  // below), which closes an unpinned drawer and its YAML draft with it.
-  const changeNamespaceSelection = useCallback(
-    (next: string | string[]) => {
-      confirmDrawerNavigation(() => setNamespaceSelection(next));
-    },
-    [confirmDrawerNavigation, setNamespaceSelection],
   );
   const setSettingsDirty = useCallback((dirty: boolean) => {
     settingsDirtyRef.current = dirty;
@@ -260,6 +270,7 @@ export function App() {
     clearPendingActions: bulkActions.clearPendingActions,
     setLoading,
     setError,
+    drawerDirtyRef,
     setLoadFailure: setResourceLoadFailure,
   });
   const resourceLoadError =
@@ -293,6 +304,7 @@ export function App() {
   const isResourceTableView = !["overview", "help", "about", "settings", "problems", "audit", "port-forwards"].includes(section) && !isPlaceholderSection(section);
   const activeClusterConnected = Boolean(activeCluster && connectedClusterIds.includes(activeCluster.id));
   const watchHealthy = useResourceWatch({
+    directApi: settings?.directApi,
     api,
     clusterId: activeCluster?.id,
     resource: resourceTab,
@@ -306,6 +318,7 @@ export function App() {
   const {
     openResourceLocator,
     openRelatedResource,
+    changeNamespaceSelection,
     consumeKeepSelection,
     keepCurrentSelection,
     cancelResourceNavigation: cancelLookup,
@@ -326,17 +339,28 @@ export function App() {
     setNamespaceSelection,
     rememberedNamespaces: activeCluster ? (selectedNamespacesByClusterId[activeCluster.id] ?? ["all"]) : ["all"],
     setError,
+    drawerDirtyRef,
     canNavigate: confirmDrawerNavigation,
-    onLocatorOpen: () => cancelTabRef.current(),
+    onLeaveTab: () => cancelTabRef.current(),
   });
 
   useEffect(() => {
     if (activeCluster) debouncedLoadResources(activeCluster.id, resourceTab, selectedNamespaces);
+  }, [resourceTab, selectedNamespaces, activeCluster?.id, debouncedLoadResources, settings?.directApi]);
+  useEffect(() => {
     if (consumeKeepSelection()) return;
     setSelectedTarget(null);
-  }, [resourceTab, selectedNamespaces, activeCluster?.id, debouncedLoadResources, consumeKeepSelection]);
+  }, [resourceTab, tableScope, consumeKeepSelection]);
 
-  useCrdDefinitions({ api, clusterId: activeCluster?.id, loaded: (rows.customresourcedefinitions ?? []).length > 0, setRows, onError: setError });
+  const [profileRevision, setProfileRevision] = useState(0);
+  useCrdDefinitions({
+    revision: profileRevision,
+    api,
+    clusterId: activeClusterConnected && !openingClusterId ? activeCluster?.id : undefined,
+    loaded: (rows.customresourcedefinitions ?? []).length > 0,
+    setRows,
+    onError: setError,
+  });
 
   useEffect(() => {
     if (!activeCluster || !api || isPlaceholderSection(section) || section === "overview" || section === "settings" || section === "help" || section === "port-forwards" || section === "problems")
@@ -356,16 +380,16 @@ export function App() {
     if (!api) return;
     try {
       const normalized = normalizeSettingsSsh(next);
-      saveStoredSshDefaults(normalized.ssh);
       const updated = await api.updateSettings(normalized, apiKeyUpdate);
+      saveStoredSshDefaults(normalizeSettingsSsh(updated.settings).ssh);
       // An absent `connectedClusterIds` means the response did not carry the
       // runtime state, not that nothing is connected. Treating the two the same
       // turned every cluster in the rail grey on save while the backend was
       // still talking to them.
       setConfig((current) => ({
-        ...updated,
+        ...(current ?? updated),
         settings: normalizeSettingsSsh(updated.settings),
-        connectedClusterIds: updated.connectedClusterIds ?? current?.connectedClusterIds ?? [],
+        connectedClusterIds: current?.connectedClusterIds ?? updated.connectedClusterIds ?? [],
       }));
       setLanguagePreview(null);
       setError(null);
@@ -395,7 +419,6 @@ export function App() {
     confirmDrawerNavigation,
   });
 
-  const clusters = config?.clusters ?? [];
   const clusterAvatars = useMemo(() => clusterRailLabels(clusters), [clusters]);
   // The open cluster as the config lists it, which also carries its API server.
   const headerCluster = activeCluster ? (clusters.find((cluster) => cluster.id === activeCluster.id) ?? activeCluster) : null;
@@ -419,11 +442,13 @@ export function App() {
     setActiveResourceTabId,
     activeResourceWorkspaceTab,
     displayedResourceWorkspaceTab,
-    cancelTabActivation,
+    leaveActiveTab,
     activateResourceTab,
     openLogsResource,
     closeResourceTab,
     closeDisplayedResource,
+    requestDisconnect,
+    showStartedForward,
     closeTransientDrawerFromBackground,
     removeClusterResourceTabs,
     rememberResourceDrawerTab,
@@ -444,9 +469,11 @@ export function App() {
     cancelLookup,
     openCluster,
     drawerDirtyRef,
+    drawerEditRevision,
+    disconnectCluster,
     pinNextSelectionRef,
   });
-  cancelTabRef.current = cancelTabActivation;
+  cancelTabRef.current = leaveActiveTab;
   const commandItems = useCommandPaletteItems({
     open: commandPaletteOpen,
     t,
@@ -514,7 +541,9 @@ export function App() {
   function removeClusterWorkspace(cluster: (typeof clusters)[number]) {
     const resourceCount = resourceWorkspaceTabs.filter((tab) => tab.clusterId === cluster.id).length;
     const terminalCount = bottomTerminals.filter((target) => target.clusterId === cluster.id).length;
-    const question = t("clusters.removeConfirm").replace("{name}", cluster.displayName).replace("{tabs}", String(resourceCount)).replace("{terminals}", String(terminalCount));
+    const question =
+      (activeCluster?.id === cluster.id && drawerDirtyRef.current ? t("drawer.discardYaml") + " " : "") +
+      t("clusters.removeConfirm").replace("{name}", cluster.displayName).replace("{tabs}", String(resourceCount)).replace("{terminals}", String(terminalCount));
     setConfirmRequest({ title: t("clusters.removeTitle"), message: question, confirmLabel: t("clusters.remove"), danger: true, onConfirm: () => void removeConfirmedClusterWorkspace(cluster) });
   }
 
@@ -533,6 +562,16 @@ export function App() {
     removeClusterTerminals(cluster.id);
   }
 
+  function profileSaved(cluster: Cluster, failed?: boolean) {
+    removeClusterResourceTabs(cluster.id);
+    removeClusterTerminals(cluster.id);
+    if (activeCluster?.id === cluster.id) {
+      setProfileRevision((current) => current + 1);
+      setSelectedTarget(null);
+      drawerDirtyRef.current = false;
+    }
+    void kubeconfigSaved(cluster, failed);
+  }
   // The same menu on the rail and above the resource tree.
   const clusterMenuLabels: ClusterMenuLabels = {
     connect: t("clusters.connect"),
@@ -544,7 +583,12 @@ export function App() {
   };
   const clusterMenuActions: Omit<ClusterMenuActions, "onConnect" | "onDisconnect"> = {
     onRename: startRenameCluster,
-    onEditKubeconfig: setKubeconfigCluster,
+    onEditKubeconfig: (cluster) => {
+      if (cluster.id !== activeCluster?.id) return setKubeconfigCluster(cluster);
+      confirmDrawerNavigation(() => {
+        setKubeconfigCluster(cluster);
+      });
+    },
     onOpenSettings: () => selectSection("settings"),
     onRemove: (cluster) => removeClusterWorkspace(cluster),
   };
@@ -571,16 +615,14 @@ export function App() {
           if (cluster.id === activeCluster?.id && connectedClusterIds.includes(cluster.id)) return;
           confirmDrawerNavigation(() => openClusterFromUi(cluster));
         }}
-        onDisconnect={(cluster) => {
-          void disconnectCluster(cluster);
-        }}
+        onDisconnect={requestDisconnect}
         onImport={() => {
           void importKubeconfig().catch(() => undefined);
         }}
         menuLabels={clusterMenuLabels}
         menuActions={clusterMenuActions}
       />
-      <LazyKubeconfigEditor api={api} cluster={kubeconfigCluster} t={t} onClose={() => setKubeconfigCluster(null)} onSaved={(cluster) => void kubeconfigSaved(cluster)} />
+      <LazyKubeconfigEditor onDirtyChange={trackKubeDirty} api={api} cluster={kubeconfigCluster} t={t} onClose={() => setKubeconfigCluster(null)} onSaved={profileSaved} />
       <DisconnectClusterModal
         target={disconnectTarget}
         disconnecting={disconnecting}
@@ -617,7 +659,7 @@ export function App() {
                 onConnect: (cluster) => {
                   confirmDrawerNavigation(() => openClusterFromUi(cluster));
                 },
-                onDisconnect: (cluster) => void disconnectCluster(cluster),
+                onDisconnect: requestDisconnect,
               }}
             />
           ) : undefined
@@ -702,7 +744,7 @@ export function App() {
                 selectedDefinition={selectedDefinition}
                 isCrdDefinitionTab={isCrdDefinitionTab}
                 t={t}
-                onError={setError}
+                onError={(next, owner?: ErrorInfo) => setError((current) => (owner && current !== owner ? current : next))}
                 onSelectSection={selectSection}
                 onSelectResource={selectTreeResource}
                 onActivateTab={(tab) => void activateResourceTab(tab)}
@@ -714,7 +756,7 @@ export function App() {
                   void importKubeconfig().catch(() => undefined);
                 }}
                 onOpenCluster={openClusterFromUi}
-                onKubeconfigSaved={(cluster) => void kubeconfigSaved(cluster)}
+                onKubeconfigSaved={profileSaved}
                 onSaveClusterIdentity={saveClusterIdentity}
                 onRemoveCluster={removeClusterWorkspace}
                 onReorderClusters={reorderClusters}
@@ -744,50 +786,55 @@ export function App() {
                 onBulkDelete={bulkActions.requestBulkDelete}
               />
             </div>
-            <AppResourceWorkspace
-              api={api}
-              clusterId={activeCluster?.id ?? null}
-              clusterName={headerCluster?.displayName}
-              width={drawerWidth}
-              tabs={resourceWorkspaceTabs}
-              activeTabId={activeResourceTabId}
-              activeTab={activeResourceWorkspaceTab}
-              displayedTab={displayedResourceWorkspaceTab}
-              row={selectedPod}
-              resource={selectedResource}
-              settings={settings}
-              t={t}
-              onActivateTab={(tab) => void activateResourceTab(tab)}
-              onCloseTab={closeResourceTab}
-              onResize={setDrawerWidth}
-              onActionComplete={() => {
-                if (activeCluster) void reloadActionResources(activeCluster.id, selectedResource, selectedNamespaces);
+            <div
+              style={{ display: "contents" }}
+              ref={(node) => {
+                if (node) node.inert = Boolean(openingClusterId || kubeconfigCluster);
               }}
-              onOpenRelated={openRelatedResource}
-              onDeleteRelatedPods={(rows) => bulkActions.requestBulkDelete("pods", rows)}
-              onPortForwardStarted={() => {
-                setSection("port-forwards");
-                setResourceTab("port-forwards");
-              }}
-              onOpenTerminal={openBottomTerminal}
-              onOpenNodeSsh={openBottomNodeSsh}
-              onNodeAction={(action, targetRows) => {
-                void bulkActions.requestNodeAction(action, targetRows);
-              }}
-              onDrawerTabChange={(drawerTab) => {
-                if (!displayedResourceWorkspaceTab) return;
-                rememberResourceDrawerTab(displayedResourceWorkspaceTab.resource, drawerTab);
-                setResourceWorkspaceTabs((current) => {
-                  const target = current.find((tab) => tab.id === displayedResourceWorkspaceTab.id);
-                  return !target || target.drawerTab === drawerTab ? current : current.map((tab) => (tab.id === target.id ? { ...tab, drawerTab } : tab));
-                });
-              }}
-              onDirtyChange={(dirty) => {
-                drawerDirtyRef.current = dirty;
-              }}
-              onLogDock={setLogDock}
-              onClose={closeDisplayedResource}
-            />
+            >
+              <AppResourceWorkspace
+                api={api}
+                clusterId={activeCluster?.id ?? null}
+                clusterName={headerCluster?.displayName}
+                width={drawerWidth}
+                tabs={resourceWorkspaceTabs}
+                activeTabId={activeResourceTabId}
+                activeTab={activeResourceWorkspaceTab}
+                displayedTab={displayedResourceWorkspaceTab}
+                row={selectedPod}
+                resource={selectedResource}
+                settings={settings}
+                t={t}
+                onActivateTab={(tab) => void activateResourceTab(tab)}
+                onCloseTab={closeResourceTab}
+                onResize={setDrawerWidth}
+                onActionComplete={() => {
+                  if (activeCluster) void reloadActionResources(activeCluster.id, selectedResource, selectedNamespaces);
+                }}
+                onOpenRelated={openRelatedResource}
+                onDeleteRelatedPods={(rows) => bulkActions.requestBulkDelete("pods", rows)}
+                onPortForwardStarted={showStartedForward}
+                onOpenTerminal={openBottomTerminal}
+                onOpenNodeSsh={openBottomNodeSsh}
+                onNodeAction={(action, targetRows) => {
+                  void bulkActions.requestNodeAction(action, targetRows);
+                }}
+                onDrawerTabChange={(drawerTab) => {
+                  if (!displayedResourceWorkspaceTab) return;
+                  rememberResourceDrawerTab(displayedResourceWorkspaceTab.resource, drawerTab);
+                  setResourceWorkspaceTabs((current) => {
+                    const target = current.find((tab) => tab.id === displayedResourceWorkspaceTab.id);
+                    return !target || target.drawerTab === drawerTab ? current : current.map((tab) => (tab.id === target.id ? { ...tab, drawerTab } : tab));
+                  });
+                }}
+                onDirtyChange={(dirty) => {
+                  if (dirty) drawerEditRevision.current++;
+                  drawerDirtyRef.current = dirty;
+                }}
+                onLogDock={setLogDock}
+                onClose={closeDisplayedResource}
+              />
+            </div>
           </div>
           {api && bottomTerminals.length && activeBottomTerminalId ? (
             <LazySurface resetKey={`terminal:${activeBottomTerminalId}`}>
@@ -806,7 +853,7 @@ export function App() {
           ) : null}
         </section>
       </main>
-      {api ? <LogWorkspace limits={settings?.logHistory} api={api} dock={logDock} clusters={clusters} t={t} onOpenResource={openLogsResource} /> : null}
+      {api ? <LogWorkspace connectedClusterIds={connectedClusterIds} limits={settings?.logHistory} api={api} dock={logDock} clusters={clusters} t={t} onOpenResource={openLogsResource} /> : null}
       <ConfirmDialog request={confirmRequest} t={t} onClose={() => setConfirmRequest(null)} />
       <RenameClusterModal
         open={Boolean(renameTarget)}

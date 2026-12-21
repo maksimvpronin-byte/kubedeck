@@ -37,7 +37,7 @@ func schedulingError(err error) string {
 }
 
 // Single-node requests only. A lost PATCH response never authorizes a retry.
-func (c *Client) SetUnschedulable(ctx context.Context, name string, desired bool) SchedulingResult {
+func (c *Client) SetUnschedulable(ctx context.Context, name, uid string, desired bool) SchedulingResult {
 	nodes := c.objects.Resource(schema.GroupVersionResource{Version: "v1", Resource: "nodes"})
 	current, err := nodes.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
@@ -48,13 +48,13 @@ func (c *Client) SetUnschedulable(ctx context.Context, name string, desired bool
 		return SchedulingResult{Code: code}
 	}
 	value, _, err := unstructured.NestedBool(current.Object, "spec", "unschedulable")
-	if err != nil || current.GetName() != name || current.GetResourceVersion() == "" {
+	if err != nil || uid == "" || string(current.GetUID()) != uid || current.GetName() != name || current.GetResourceVersion() == "" {
 		return SchedulingResult{Code: "CONFLICT"}
 	}
 	if value == desired {
 		return SchedulingResult{}
 	}
-	patch, _ := json.Marshal(map[string]any{"metadata": map[string]string{"resourceVersion": current.GetResourceVersion()}, "spec": map[string]bool{"unschedulable": desired}})
+	patch, _ := json.Marshal(map[string]any{"metadata": map[string]string{"uid": uid, "resourceVersion": current.GetResourceVersion()}, "spec": map[string]bool{"unschedulable": desired}})
 	write, stop := context.WithTimeout(ctx, 20*time.Second)
 	defer stop()
 	response, err := c.core.RESTClient().Patch(types.MergePatchType).Resource("nodes").Name(name).SetHeader("Accept", "application/json").MaxRetries(0).Body(patch).Do(write).Raw()

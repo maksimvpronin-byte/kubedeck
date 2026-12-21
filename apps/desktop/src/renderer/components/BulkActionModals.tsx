@@ -72,14 +72,19 @@ export function BulkActionModals(props: Props) {
               </div>
             ) : null}
             <div className="node-action-confirm-section">
-              <div className="node-action-confirm-label">{nodeAction.action === "drain" ? "Command preview" : "kubectl equivalent"}</div>
+              <div className="node-action-confirm-label">{t("nodeLabels.command")}</div>
               <pre className="node-action-confirm-command">{nodeAction.commandPreview}</pre>
             </div>
             <div className="node-action-confirm-actions modal-actions">
               <button className="secondary" type="button" onClick={props.onCloseNodeAction}>
                 Cancel
               </button>
-              <button className="primary" type="button" onClick={props.onConfirmNodeAction}>
+              <button
+                className="primary"
+                type="button"
+                disabled={nodeAction.action === "drain" && (nodeAction.previewLoading || Boolean(nodeAction.previewError) || !nodeAction.affectedPods)}
+                onClick={props.onConfirmNodeAction}
+              >
                 Confirm
               </button>
             </div>

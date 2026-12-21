@@ -111,7 +111,7 @@ async function usage(t, options = {}) {
 test("recorded usage patches the pods on screen and does not reload the list", async (t) => {
   const h = await usage(t, { namespaces: ["kube-system"] });
   assert.equal(h.calls.length, 1);
-  assert.deepEqual(h.calls[0], ["cluster-a", "kube-system"]);
+  assert.deepEqual(h.calls[0].slice(0, 2), ["cluster-a", "kube-system"]);
   assert.equal(h.listCalls.length, 0);
   assert.deepEqual(h.replacements, [true]);
   assert.equal(h.state.rows.pods[0].cpuUsage, "250m");
@@ -133,7 +133,7 @@ test("recorded usage patches the pods on screen and does not reload the list", a
 
 test("several namespaces are read as one scope, and an empty table skips the follow-up", async (t) => {
   const wide = await usage(t, { namespaces: ["tools", "default"] });
-  assert.deepEqual(wide.calls[0], ["cluster-a", "all"]);
+  assert.deepEqual(wide.calls[0].slice(0, 2), ["cluster-a", "all"]);
   wide.unmount();
 
   const waiting = await usage(t, { podRowsLoaded: false });
@@ -174,4 +174,14 @@ test("closing the table ignores late usage and stops future reads", async (t) =>
   assert.equal(h.state.rows.pods[0], ROW);
   await h.advance(20_000);
   assert.equal(h.calls.length, 1, "neither the short follow-up nor the regular refresh survives unmount");
+});
+test("an older usage reply cannot overwrite a newer sample", async (t) => {
+  const h = await usage(t, { hang: true });
+  const first = h.resolveUsage();
+  await h.advance(2000);
+  const second = h.resolveUsage();
+  await React.act(async () => second({ items: [{ ...SAMPLE, uid: "1", cpu: "999m", cpuMillicores: 999 }] }));
+  await React.act(async () => first({ items: [{ ...SAMPLE, uid: "1" }] }));
+  assert.equal(h.state.rows.pods[0].cpuUsage, "999m");
+  assert.ok(h.calls[0][2].aborted);
 });

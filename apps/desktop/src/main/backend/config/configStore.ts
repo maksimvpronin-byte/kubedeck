@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isMap, isSeq, parseDocument } from "yaml";
@@ -233,6 +233,8 @@ function normalizeCluster(value: unknown): Cluster {
   };
 }
 
+class DuplicateClusterIdError extends Error {}
+
 export function normalizeConfig(value: unknown): AppConfig {
   if (!isRecord(value)) {
     throw new Error("config must be an object");
@@ -243,8 +245,13 @@ export function normalizeConfig(value: unknown): AppConfig {
     throw new Error("clusters must be an array");
   }
 
+  const clusters = (rawClusters ?? []).map(normalizeCluster);
+  if (new Set(clusters.map((cluster) => cluster.id)).size !== clusters.length) {
+    throw new DuplicateClusterIdError("Duplicate cluster ID in config.json");
+  }
+
   return {
-    clusters: (rawClusters ?? []).map(normalizeCluster),
+    clusters,
     settings: normalizeSettings(value.settings ?? defaultSettings()),
   };
 }
@@ -291,7 +298,7 @@ export class InvalidClusterOrderError extends Error {
 
 export class KubeconfigEditError extends Error {
   constructor(
-    readonly code: "KUBECONFIG_NOT_EDITABLE" | "KUBECONFIG_TOO_LARGE" | "KUBECONFIG_UNREADABLE" | "INVALID_KUBECONFIG",
+    readonly code: "KUBECONFIG_CONFLICT" | "KUBECONFIG_NOT_EDITABLE" | "KUBECONFIG_TOO_LARGE" | "KUBECONFIG_UNREADABLE" | "INVALID_KUBECONFIG",
     message: string,
   ) {
     super(message);
@@ -302,25 +309,30 @@ export class KubeconfigEditError extends Error {
 export { MAX_KUBECONFIG_BYTES };
 
 function managedPath(pathname: string, baseDirectory: string): boolean {
-  if (!fs.existsSync(pathname)) return false;
-
-  let resolvedPath = path.resolve(pathname);
-  let resolvedBase = path.resolve(baseDirectory);
-
+  // rename and unlink operate on the directory entry, not its symlink target.
+  // Both the entry and its sibling backup must be inside managed storage.
   try {
-    resolvedPath = fs.realpathSync.native(pathname);
+    if (!fs.lstatSync(pathname).isFile()) return false;
+    const relative = path.relative(fs.realpathSync.native(baseDirectory), fs.realpathSync.native(path.dirname(pathname)));
+    return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
   } catch {
-    // Fall back to the normalized absolute path.
+    return false;
   }
+}
 
+function referencedByProfile(file: string, profiles: Cluster[]): boolean {
   try {
-    resolvedBase = fs.realpathSync.native(baseDirectory);
+    const target = fs.statSync(file, { throwIfNoEntry: false });
+    return profiles.some(({ kubeconfigPath }) => {
+      if (path.relative(file, kubeconfigPath) === "") return true;
+      if (!target) return false;
+      const other = fs.statSync(kubeconfigPath, { throwIfNoEntry: false });
+      return other?.dev === target.dev && other.ino === target.ino;
+    });
   } catch {
-    // The directory is created by ensureAppPaths, so this is only a defensive fallback.
+    // If ownership is uncertain, keep the file intact.
+    return true;
   }
-
-  const relative = path.relative(resolvedBase, resolvedPath);
-  return relative !== "" && !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative);
 }
 
 export function uniqueClusterName(name: string, clusters: Cluster[]): string {
@@ -331,11 +343,27 @@ export function uniqueClusterName(name: string, clusters: Cluster[]): string {
   return `${name} (${index})`;
 }
 
-function readConfigFile(filePath: string): AppConfig {
-  return normalizeConfig(JSON.parse(fs.readFileSync(filePath, "utf8")));
+function readBackup(root: string): AppConfig | null {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(root, "config.backup.json"), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    // A temporary read failure must not let defaults replace a valid backup.
+    throw error;
+  }
+  try {
+    return normalizeConfig(JSON.parse(raw));
+  } catch (cause) {
+    // Saving defaults would overwrite this last copy on the next settings change.
+    throw new Error("Cannot recover profiles. Repair config.backup.json before restarting KubeDeck.", { cause });
+  }
 }
 
 interface ConfigCacheEntry {
+  dev: number;
+  ino: number;
+  ctimeMs: number;
   mtimeMs: number;
   size: number;
   value: AppConfig;
@@ -353,14 +381,15 @@ export class ConfigStore {
   constructor(rootOverride?: string) {
     this.paths = ensureAppPaths(rootOverride);
     if (!fs.existsSync(this.paths.config)) {
-      this.save(defaultConfig(), false);
+      this.save(readBackup(this.paths.root) ?? defaultConfig(), false);
     }
   }
 
-  private configStamp(): { mtimeMs: number; size: number } | null {
+  private configStamp(): Omit<ConfigCacheEntry, "value"> | null {
     try {
       const stat = fs.statSync(this.paths.config);
-      return { mtimeMs: stat.mtimeMs, size: stat.size };
+      const { dev, ino, ctimeMs, mtimeMs, size } = stat;
+      return { dev, ino, ctimeMs, mtimeMs, size };
     } catch {
       return null;
     }
@@ -371,7 +400,16 @@ export class ConfigStore {
     // Callers own what they get back - `updateSettings` and the cluster
     // mutations write into it before saving - so the cached value is never
     // handed out itself.
-    if (stamp && this.cache && this.cache.mtimeMs === stamp.mtimeMs && this.cache.size === stamp.size) {
+    // Atomic replacements can preserve both size and modification time.
+    if (
+      stamp &&
+      this.cache &&
+      this.cache.dev === stamp.dev &&
+      this.cache.ino === stamp.ino &&
+      this.cache.ctimeMs === stamp.ctimeMs &&
+      this.cache.mtimeMs === stamp.mtimeMs &&
+      this.cache.size === stamp.size
+    ) {
       return structuredClone(this.cache.value);
     }
 
@@ -387,28 +425,17 @@ export class ConfigStore {
       const value = normalizeConfig(JSON.parse(raw));
       this.cache = stamp ? { ...stamp, value: structuredClone(value) } : null;
       return value;
-    } catch {
+    } catch (error) {
+      // A backup could resolve the ambiguous ID to a different cluster.
+      if (error instanceof DuplicateClusterIdError) throw error;
       const brokenPath = path.join(this.paths.root, "config.broken.json");
-      const backupPath = path.join(this.paths.root, "config.backup.json");
-      try {
-        fs.copyFileSync(this.paths.config, brokenPath);
-      } catch {
-        // Best effort only.
-      }
+      const recovered = readBackup(this.paths.root);
+      // Never replace the primary until its recoverable bytes are safely archived.
+      const archive = fs.lstatSync(brokenPath, { throwIfNoEntry: false })?.isFile() ? path.join(this.paths.root, `config.broken.${randomUUID()}.json`) : brokenPath;
+      fs.copyFileSync(this.paths.config, archive, fs.constants.COPYFILE_EXCL);
+      if (process.platform !== "win32") fs.chmodSync(archive, 0o600);
 
-      let recovered: AppConfig | null = null;
-      try {
-        recovered = readConfigFile(backupPath);
-      } catch {
-        // Missing or invalid backups are not recovery candidates.
-      }
-
-      try {
-        fs.rmSync(this.paths.config, { force: true });
-      } catch {
-        // The following save will report a useful error if the file is locked.
-      }
-
+      // save replaces the damaged primary by renaming a complete temporary file.
       return this.save(recovered ?? defaultConfig(), false);
     }
   }
@@ -426,8 +453,16 @@ export class ConfigStore {
 
     try {
       if (createBackup && fs.existsSync(this.paths.config)) {
-        fs.copyFileSync(this.paths.config, backupPath);
-        if (process.platform !== "win32") fs.chmodSync(backupPath, 0o600);
+        // A backup may have been hard-linked into a snapshot. Replace its
+        // directory entry only once a complete private copy is available.
+        const stagedBackup = `${backupPath}.${randomUUID()}.tmp`;
+        try {
+          fs.writeFileSync(stagedBackup, fs.readFileSync(this.paths.config), { mode: 0o600, flag: "wx" });
+          fs.renameSync(stagedBackup, backupPath);
+        } catch (error) {
+          fs.rmSync(stagedBackup, { force: true });
+          throw error;
+        }
       }
       if (process.platform !== "win32") fs.chmodSync(temporaryPath, 0o600);
       fs.renameSync(temporaryPath, this.paths.config);
@@ -522,7 +557,7 @@ export class ConfigStore {
 
     const clusterId = randomUUID();
     const target = path.join(this.paths.kubeconfigs, `${clusterId}.yaml`);
-    const temporaryTarget = `${target}.${process.pid}.${Date.now()}.tmp`;
+
     const now = utcNow();
     const requestedName = typeof displayName === "string" ? displayName.trim() : "";
     const cluster: Cluster = {
@@ -534,10 +569,16 @@ export class ConfigStore {
       updatedAt: now,
     };
 
+    // copyFileSync inherits the source mode. Stage inside a private directory
+    // until the credential file has owner-only permissions.
+    const staging = fs.mkdtempSync(path.join(this.paths.kubeconfigs, ".import-"));
+    const temporaryTarget = path.join(staging, "config");
     try {
       const relocated = stat.size <= MAX_KUBECONFIG_BYTES ? kubeconfigWithAbsolutePaths(fs.readFileSync(source, "utf8"), path.dirname(source)) : null;
-      if (relocated === null) fs.copyFileSync(source, temporaryTarget);
-      else fs.writeFileSync(temporaryTarget, relocated, { encoding: "utf8", mode: 0o600 });
+      if (relocated === null) {
+        fs.copyFileSync(source, temporaryTarget);
+        if (process.platform !== "win32") fs.chmodSync(temporaryTarget, 0o600);
+      } else fs.writeFileSync(temporaryTarget, relocated, { encoding: "utf8", mode: 0o600 });
       fs.renameSync(temporaryTarget, target);
 
       const config = this.load();
@@ -549,9 +590,14 @@ export class ConfigStore {
       this.save(config);
       return cluster;
     } catch (error) {
-      fs.rmSync(temporaryTarget, { force: true });
       fs.rmSync(target, { force: true });
       throw error;
+    } finally {
+      try {
+        fs.rmSync(staging, { recursive: true, force: true });
+      } catch {
+        // Cleanup must not report a committed import as failed.
+      }
     }
   }
 
@@ -587,12 +633,14 @@ export class ConfigStore {
     this.save(config);
 
     let removedManagedFile = false;
-    if (managedPath(cluster.kubeconfigPath, this.paths.kubeconfigs)) {
+    if (managedPath(cluster.kubeconfigPath, this.paths.kubeconfigs) && !referencedByProfile(cluster.kubeconfigPath, config.clusters)) {
       const stat = fs.statSync(cluster.kubeconfigPath);
       if (stat.isFile()) {
         try {
           fs.unlinkSync(cluster.kubeconfigPath);
           removedManagedFile = true;
+          const backup = cluster.kubeconfigPath + ".bak";
+          if (path.resolve(cluster.kubeconfigPath) === path.resolve(this.paths.kubeconfigs, cluster.id + ".yaml") && !referencedByProfile(backup, config.clusters)) fs.rmSync(backup, { force: true });
         } catch {
           // The cluster is already removed from config; keep the orphaned managed copy recoverable.
         }
@@ -606,11 +654,15 @@ export class ConfigStore {
   // referenced from anywhere else stays read-only, so the editor can never write
   // outside the application directory.
   private editableKubeconfig(clusterId: string): { cluster: Cluster; editable: boolean } {
-    const cluster = this.getCluster(clusterId);
-    return { cluster, editable: managedPath(cluster.kubeconfigPath, this.paths.kubeconfigs) };
+    const config = this.load();
+    const cluster = this.getCluster(clusterId, config);
+    const others = config.clusters.filter((item) => item.id !== clusterId);
+    const editable =
+      managedPath(cluster.kubeconfigPath, this.paths.kubeconfigs) && !referencedByProfile(cluster.kubeconfigPath, others) && !referencedByProfile(cluster.kubeconfigPath + ".bak", others);
+    return { cluster, editable };
   }
 
-  readKubeconfig(clusterId: string): { path: string; editable: boolean; content: string; sizeBytes: number } {
+  readKubeconfig(clusterId: string): { path: string; editable: boolean; content: string; revision: string; sizeBytes: number } {
     const { cluster, editable } = this.editableKubeconfig(clusterId);
 
     let stat: fs.Stats;
@@ -626,18 +678,20 @@ export class ConfigStore {
       throw new KubeconfigEditError("KUBECONFIG_TOO_LARGE", `Kubeconfig is larger than ${MAX_KUBECONFIG_BYTES} bytes and cannot be edited here`);
     }
 
-    return { path: cluster.kubeconfigPath, editable, content: fs.readFileSync(cluster.kubeconfigPath, "utf8"), sizeBytes: stat.size };
+    const bytes = fs.readFileSync(cluster.kubeconfigPath);
+    return { path: cluster.kubeconfigPath, editable, content: bytes.toString("utf8"), revision: createHash("sha256").update(bytes).digest("hex"), sizeBytes: bytes.length };
   }
 
   writeKubeconfig(
     clusterId: string,
     content: string,
+    revision: string,
     identity?: { displayName: string; railLabel: string },
     onReplaced?: () => void,
   ): { cluster: Cluster; path: string; sizeBytes: number; backupPath: string } {
     const { cluster, editable } = this.editableKubeconfig(clusterId);
     if (!editable) {
-      throw new KubeconfigEditError("KUBECONFIG_NOT_EDITABLE", "Only kubeconfig copies managed by KubeDeck can be edited");
+      throw new KubeconfigEditError("KUBECONFIG_NOT_EDITABLE", "Editing requires a managed kubeconfig and backup exclusive to this profile.");
     }
 
     const sizeBytes = Buffer.byteLength(content, "utf8");
@@ -658,35 +712,45 @@ export class ConfigStore {
       else delete stored.railLabel;
     }
     stored.updatedAt = utcNow();
-    // Never replace a readable file without a rollback copy. A missing file
-    // may be recreated, but a permissions error must stop the write.
-    let hadOriginal = true;
+    const previousBackup = temporaryTarget + ".previous";
+    let preserved = false;
+    let rotated = false;
+    let replaced = false;
+    // Compare the exact bytes captured for rollback, before replacing either file.
     try {
       fs.writeFileSync(temporaryTarget, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
-      try {
-        fs.copyFileSync(target, temporaryBackup, fs.constants.COPYFILE_EXCL);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        hadOriginal = false;
+      fs.copyFileSync(target, temporaryBackup, fs.constants.COPYFILE_EXCL);
+      fs.chmodSync(temporaryBackup, 0o600);
+      if (!revision || fs.statSync(temporaryBackup).size > MAX_KUBECONFIG_BYTES || createHash("sha256").update(fs.readFileSync(temporaryBackup)).digest("hex") !== revision) {
+        throw new KubeconfigEditError("KUBECONFIG_CONFLICT", "Kubeconfig changed since it was opened. Copy your edits and reopen the file.");
       }
-      if (hadOriginal) {
-        fs.chmodSync(temporaryBackup, 0o600);
-        fs.renameSync(temporaryBackup, backupPath);
+      // Keep the last known backup until both the file and profile are committed.
+      if (fs.lstatSync(backupPath, { throwIfNoEntry: false })) {
+        fs.linkSync(backupPath, previousBackup);
+        preserved = true;
       }
+      fs.renameSync(temporaryBackup, backupPath);
+      rotated = true;
       fs.renameSync(temporaryTarget, target);
+      replaced = true;
+      onReplaced?.();
+      this.save(config);
     } catch (error) {
+      if (replaced) fs.renameSync(backupPath, target);
+      if (preserved && rotated) fs.renameSync(previousBackup, backupPath);
+      else if (preserved) fs.unlinkSync(previousBackup);
+      else if (rotated && !replaced) fs.unlinkSync(backupPath);
       fs.rmSync(temporaryTarget, { force: true });
       fs.rmSync(temporaryBackup, { force: true });
       throw error;
     }
 
-    try {
-      onReplaced?.();
-      this.save(config);
-    } catch (error) {
-      if (hadOriginal) fs.renameSync(backupPath, target);
-      else fs.rmSync(target, { force: true });
-      throw error;
+    if (preserved) {
+      try {
+        fs.unlinkSync(previousBackup);
+      } catch {
+        // Both writes committed. Cleanup failure must not prompt a second save.
+      }
     }
 
     return { cluster: stored, path: target, sizeBytes, backupPath };

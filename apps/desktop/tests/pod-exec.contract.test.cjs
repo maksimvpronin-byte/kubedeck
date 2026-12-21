@@ -39,14 +39,7 @@ function fakeConfigStore() {
 }
 
 function confirmation(target) {
-  return {
-    clusterId: target.clusterId,
-    action: "exec",
-    resource: "pods",
-    namespace: target.namespace,
-    name: target.name,
-    typedName: target.name,
-  };
+  return { uid: "test-uid", clusterId: target.clusterId, action: "exec", resource: "pods", namespace: target.namespace, name: target.name, typedName: target.name };
 }
 
 test("pod exec route, plan, and confirmation contract", () => {
@@ -82,6 +75,7 @@ test("pod exec HTTP handler authorizes, executes, and audits metadata", async (t
 
   const runner = {
     async run(command) {
+      if (command.args[0] === "get") return { stdout: "test-uid" };
       calls.push(command);
       if (calls.length === 1) {
         return {
@@ -147,6 +141,7 @@ test("pod exec HTTP handler authorizes, executes, and audits metadata", async (t
   assert.equal(auditEvents.length, 1);
   assert.equal(auditEvents[0].action, "pod.exec");
   assert.equal(auditEvents[0].status, "success");
+  assert.doesNotMatch(JSON.stringify(auditEvents), /printf hello/);
   assert.equal(auditEvents[0].extra.container, "main");
   assert.equal(auditEvents[0].extra.shell, "sh");
   assert.equal("stdout" in auditEvents[0], false);
@@ -231,7 +226,8 @@ test("pod exec maps kubectl failures and records failed audit metadata", async (
   let calls = 0;
 
   const runner = {
-    async run() {
+    async run(command) {
+      if (command.args[0] === "get") return { stdout: "test-uid" };
       calls += 1;
       if (calls === 1) {
         return {
@@ -279,5 +275,16 @@ test("pod exec maps kubectl failures and records failed audit metadata", async (
   assert.equal((await response.json()).detail.code, "NOT_FOUND");
   assert.equal(auditEvents.length, 1);
   assert.equal(auditEvents[0].status, "failed");
+  assert.doesNotMatch(JSON.stringify(auditEvents), /sh -lc id/);
   assert.equal(auditEvents[0].extra.container, "missing");
+});
+
+test("pod exec keeps shell arguments out of desktop logs", async () => {
+  const { KubectlRunner } = require("../dist/main/backend/kubectl/runner.js");
+  const { createKubectlCommand } = require("../dist/main/backend/kubectl/command.js");
+  const logs = [];
+  const runner = new KubectlRunner((line) => logs.push(line));
+  const command = createKubectlCommand({ args: ["exec", "demo", "--", "sh", "-lc", "curl -u demo:fixture-value localhost"] });
+  await assert.rejects(runner.run(command, AbortSignal.abort()));
+  assert.doesNotMatch(logs.join("\n"), /fixture-value/);
 });

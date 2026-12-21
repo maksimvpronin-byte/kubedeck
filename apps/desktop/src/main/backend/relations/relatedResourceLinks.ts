@@ -1,4 +1,5 @@
 export interface RelatedLink {
+  uid?: string;
   key: string;
   resource: string;
   namespace: string;

@@ -251,3 +251,90 @@ test("the port-forward window speaks the interface language", () => {
     view.unmount();
   }
 });
+
+test("the App keeps a dirty drawer on rename, kubeconfig cancel and a late cluster switch", async (t) => {
+  const { React, mount, loadComponent, window: win } = require("./helpers/dom.cjs"),
+    A = { id: "a", displayName: "A", kubeconfigPath: "a" },
+    B = { ...A, id: "b", displayName: "B" },
+    pod = { name: "web", namespace: "default", uid: "real-id" },
+    c = {},
+    alerts = [];
+  let clusters = [A, B],
+    ns = ["default", "shop"],
+    api;
+  const res = (cluster = A) => ({ cluster, namespaces: ns.map((name) => ({ metadata: { name } })) });
+  class Fake {
+    constructor() {
+      api = this;
+    }
+    health = async () => ({});
+    config = async () => ({ clusters, settings: { refreshIntervalSeconds: 0 }, connectedClusterIds: ["a", "b"] });
+    kubectlStatus = async () => ({ version: { gitVersion: "v1" } });
+    openLastCluster = async () => res();
+    openCluster = async (id) => res(clusters.find((x) => x.id === id));
+    namespaces = async () => ({ items: res().namespaces });
+    resourceDefinitions = async () => ({ items: [{ name: "pods", namespaced: true, apiGroup: "v1" }] });
+    clearResourceCache = async () => ({});
+    resources = async (...args) => {
+      return { items: args[1] === "pods" ? [pod] : [], rawCount: 1 };
+    };
+    renameCluster = async (id, displayName) => {
+      let updated = { ...A, displayName };
+      clusters = [updated, B];
+      return updated;
+    };
+    podUsage = async () => ({ items: [] });
+    disconnectCluster = async () => ({ ok: true });
+  }
+  const previous = win.kubedeck;
+  t.after(() => {
+    win.kubedeck = previous;
+  });
+  win.kubedeck = { getBackendAuth: async () => ({ baseUrl: "local", token: "t" }) };
+  let stubs = {
+    "./hooks/useAppPreferences": { useAppPreferences: () => 0 },
+    "./hooks/useResourceWatch": { useResourceWatch: () => true },
+    "./i18n": { createTranslator: () => (k) => k },
+    "./uiState": { loadUiState: () => ({ section: "workloads", resourceTab: "pods" }) },
+    "../api": { ApiClient: Fake, ApiError: class extends Error {} },
+  };
+  for (const n of "AppCommandPalette AppResourceWorkspace AppSectionRouter AppSidebar AppTopbar BulkActionModals ClusterRail ConfirmDialog DisconnectClusterModal ErrorPanel LazyKubeconfigEditor LazySurface LogWorkspace NodeLabelsModal RenameClusterModal SidebarClusterHeader".split(
+    " ",
+  ))
+    stubs["./components/" + n] = {
+      [n]: (p) => {
+        c[n] = p;
+        if (n === "ConfirmDialog" && p.request) alerts.push(p.request.title);
+        return null;
+      },
+      clusterAccentHue: () => 1,
+      clusterRailLabels: () => new Map(),
+    };
+  const { App } = loadComponent("App.tsx", stubs),
+    act = (fn) =>
+      React.act(async () => {
+        await fn?.();
+      }),
+    select = () => act(() => c.AppSectionRouter.onSelectRow(pod, "pods")),
+    dirty = () => c.AppResourceWorkspace.onDirtyChange(true);
+  const view = mount(React.createElement(App));
+  t.after(() => view.unmount());
+  await act();
+  await act();
+  await select();
+  dirty();
+  await act(() => c.AppSectionRouter.onSaveClusterIdentity(A, "renamed", ""));
+  assert.equal(c.AppResourceWorkspace.row.uid, pod.uid);
+  await act(() => c.ClusterRail.menuActions.onEditKubeconfig(A));
+  assert.ok(alerts.length > 0);
+  assert.equal(c.LazyKubeconfigEditor.cluster, null);
+  await act(() => c.ConfirmDialog.onClose());
+  c.AppResourceWorkspace.onDirtyChange(false);
+  const gate = Promise.withResolvers();
+  api.openCluster = () => gate.promise;
+  await act(() => c.ClusterRail.onSelect(B));
+  dirty();
+  await act(() => gate.resolve(res(B)));
+  assert.equal(c.AppSectionRouter.activeCluster.id, A.id);
+  assert.equal(c.AppResourceWorkspace.row.uid, pod.uid);
+});

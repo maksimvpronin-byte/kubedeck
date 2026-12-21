@@ -18,7 +18,7 @@
 | Exec, терминал, проброс порта | На команду или сессию | 0 | create pods/exec, pods/portforward, проверка доступа |
 | Проверка доступа, ключи Secret и изменение ключа | На проверку или действие | 0 | create selfsubjectaccessreviews, get и update secrets |
 | Cordon, uncordon | На подтверждённую операцию, включая группу | 0 | get и patch nodes. До пяти узлов параллельно |
-| Dry-run, apply | На проверку и применение отдельно | 1 на вызов | get, create или patch целевых объектов. Серверный dry-run, поведение kubectl apply |
+| Dry-run, apply | На проверку и применение отдельно | 1 на вызов | get, update существующего объекта с UID и resourceVersion. Серверный dry-run и kubectl replace без --force |
 | Scale | На изменение реплик | 1 | get и update подресурса scale, вывод kubectl scale |
 | Restart, redeploy | На подтверждение | 1 | get и patch workload либо delete Pod, поведение rollout |
 | Trigger | На запуск Job из CronJob | 1 плюс возможное перечитывание | get cronjobs, create jobs. Проверка имени Job при неизвестном исходе |

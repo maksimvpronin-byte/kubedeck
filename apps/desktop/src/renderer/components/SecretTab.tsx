@@ -1,15 +1,18 @@
-import { formatBytes as sharedBytes } from "../../shared/formatQuantity";
 import { Check, Copy, Eye, EyeOff, Lock, Save } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { formatBytes as sharedBytes } from "../../shared/formatQuantity";
 import type { ApiClient } from "../api";
-import { toErrorInfo } from "../utils/errors";
-import { canonicalSecretBase64, decodeSecretText, encodeSecretText } from "../utils/secretCodec";
-import type { ErrorInfo, ResourceRow, SecretKeyInfo, SecretKeysResponse } from "../types";
-import { ErrorPanel } from "./ErrorPanel";
 import { useAsyncActionFeedback } from "../hooks/useAsyncActionFeedback";
+import { type SubmittedKey, useSecretDrafts } from "../hooks/useSecretDrafts";
+import type { ErrorInfo, ResourceRow, SecretKeyInfo, SecretKeysResponse } from "../types";
+import { toErrorInfo } from "../utils/errors";
+import { matchesResourceUid } from "../utils/kubeResources";
+import { canonicalSecretBase64, decodeSecretText, encodeSecretText } from "../utils/secretCodec";
 import { AsyncActionButton } from "./AsyncActionButton";
+import { ErrorPanel } from "./ErrorPanel";
 
 interface Props {
+  onDirtyChange?: (value: boolean) => void;
   api: ApiClient;
   clusterId: string;
   row: ResourceRow;
@@ -26,7 +29,12 @@ const LONG_VALUE_CHARS = 240;
 // Each value is on screen as the manifest holds it, base64, and ready to edit;
 // the eye decodes it to text (audited), Save writes it at once. An edit that
 // is not saved is dropped when the Secret is left: nothing asks about it.
-export function SecretTab({ api, clusterId, row, copyLabel, t }: Props) {
+export function SecretTab(props: Props) {
+  const { clusterId, row } = props;
+  return <SecretEditor key={JSON.stringify([clusterId, row.namespace, row.name, row.uid])} {...props} />;
+}
+
+function SecretEditor({ onDirtyChange, api, clusterId, row, copyLabel, t }: Props) {
   const namespace = String(row.namespace || "");
   const name = row.name;
   const [response, setResponse] = useState<SecretKeysResponse | null>(null);
@@ -37,32 +45,27 @@ export function SecretTab({ api, clusterId, row, copyLabel, t }: Props) {
   // audited once rather than on every press.
   const [decodedKeys, setDecodedKeys] = useState<Record<string, true>>({});
   const [decodingKey, setDecodingKey] = useState("");
-  // An edit as valid base64, and what was typed when it is not base64 (yet).
-  const [edited, setEdited] = useState<Record<string, string>>({});
-  const [invalid, setInvalid] = useState<Record<string, string>>({});
+  const { drafts, edit, revert, reconcile, clear, detachDrafts } = useSecretDrafts();
+  useLayoutEffect(() => {
+    onDirtyChange?.(drafts.size > 0);
+  }, [drafts, onDirtyChange]);
+  useLayoutEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   const [expanded, setExpanded] = useState<Record<string, true>>({});
   const [notes, setNotes] = useState<Record<string, KeyNote>>({});
+  const [awaitingRefresh, setAwaitingRefresh] = useState<SubmittedKey>();
   const [savingKey, setSavingKey] = useState("");
   const noteTimers = useRef<Record<string, number>>({});
   const fieldIdPrefix = useId();
-  // The drawer is not remounted when another Secret is selected. Everything
-  // read from one Secret - values, edits, what was decoded - goes when the next
-  // is selected, before it has loaded and for good if it cannot be read.
-  const secretIdentity = `${clusterId}\u0000${namespace}\u0000${name}`;
-  const identityRef = useRef(secretIdentity);
-  identityRef.current = secretIdentity;
-  const [shownIdentity, setShownIdentity] = useState(secretIdentity);
-  if (shownIdentity !== secretIdentity) {
-    setShownIdentity(secretIdentity);
-    setResponse(null);
-    resetValueState();
-  }
+  const generation = useRef(0);
   const refreshFeedback = useAsyncActionFeedback();
 
   useEffect(() => {
     const controller = new AbortController();
     void loadSecret(controller.signal);
-    return () => controller.abort();
+    return () => {
+      generation.current++;
+      controller.abort();
+    };
   }, [api, clusterId, namespace, name]);
 
   useEffect(
@@ -73,40 +76,65 @@ export function SecretTab({ api, clusterId, row, copyLabel, t }: Props) {
     [],
   );
 
-  function resetValueState() {
+  function handleSecretError(err: unknown, discard = false) {
+    const info = toErrorInfo(err);
+    const denied = /forbidden|unauthorized|permission denied|access denied|not.found|cannot get resource|\b(?:403|401|404)\b/i.test([info.code, info.message, info.rawStderr, String(err)].join(" "));
+    if (discard || info.code === "SECRET_REPLACED" || (denied && info.code !== "SECRET_KEY_NOT_FOUND")) {
+      generation.current++;
+      setLoading(false);
+      setResponse(null);
+      resetValueState(discard || info.code === "SECRET_REPLACED");
+    }
+    setError(info);
+  }
+
+  function resetValueState(detach = false) {
+    setAwaitingRefresh(undefined);
+    if (!detach) clear();
+    else detachDrafts();
+    Object.values(noteTimers.current).forEach((timer) => window.clearTimeout(timer));
+    noteTimers.current = {};
     setModes({});
     setDecodedKeys({});
     setDecodingKey("");
-    setEdited({});
-    setInvalid({});
     setExpanded({});
     setNotes({});
     setSavingKey("");
   }
 
-  // `savedKey` keeps the other keys' edits through the reload a save makes.
-  async function loadSecret(signal?: AbortSignal, savedKey?: string) {
+  async function loadSecret(signal?: AbortSignal, submitted = awaitingRefresh) {
     if (!namespace) return false;
-    const identity = identityRef.current;
+    const identity = ++generation.current;
     setLoading(true);
     setError(null);
     try {
       const data = await api.secretKeys(clusterId, namespace, name, signal);
-      if (identityRef.current !== identity) return false;
-      setResponse(data);
-      if (savedKey === undefined) {
-        resetValueState();
-      } else {
-        setEdited((current) => without(current, savedKey));
-        setInvalid((current) => without(current, savedKey));
+      if (signal?.aborted || generation.current !== identity) return false;
+      if (!matchesResourceUid(row.uid, data.uid) || (response?.uid && response.uid !== data.uid)) {
+        handleSecretError(new Error(t("secret.replaced")), true);
+        return false;
       }
+      setAwaitingRefresh(undefined);
+      setResponse(data);
+      setSavingKey("");
+      setDecodingKey("");
+      setDecodedKeys({});
+      setModes({});
+      setNotes({});
+      for (const timer of Object.values(noteTimers.current)) window.clearTimeout(timer);
+      noteTimers.current = {};
+      const verified = reconcile(data.keys, submitted);
+      if (submitted && verified) setNote(submitted.key, "saved");
       return true;
     } catch (err) {
-      if ((err as Error).name === "AbortError") return false;
-      setError(toErrorInfo(err));
+      if (signal?.aborted || generation.current !== identity) return false;
+      setSavingKey("");
+      setDecodingKey("");
+      setAwaitingRefresh(submitted);
+      handleSecretError(err);
       return false;
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!signal?.aborted && generation.current === identity) setLoading(false);
     }
   }
 
@@ -125,18 +153,20 @@ export function SecretTab({ api, clusterId, row, copyLabel, t }: Props) {
     }
     if (!own(decodedKeys, key)) {
       // Decoding is what the audit log records; the value itself is already here.
-      const identity = identityRef.current;
+      const identity = generation.current;
       setDecodingKey(key);
       setError(null);
       try {
-        await api.revealSecret(clusterId, namespace, name, key);
+        if (!response?.uid || !response.resourceVersion) throw new Error(t("secret.changedBeforeReveal"));
+        const revealed = await api.revealSecret(clusterId, namespace, name, key, { uid: response.uid, resourceVersion: response.resourceVersion });
+        if (revealed.key !== key || revealed.binary || item.encoded === null || decodeSecretText(item.encoded) !== revealed.value) throw new Error(t("secret.changedBeforeReveal"));
       } catch (err) {
-        if (identityRef.current === identity) setError(toErrorInfo(err));
+        if (generation.current === identity) handleSecretError(err);
         return;
       } finally {
-        if (identityRef.current === identity) setDecodingKey("");
+        if (generation.current === identity) setDecodingKey("");
       }
-      if (identityRef.current !== identity) return;
+      if (generation.current !== identity) return;
       setDecodedKeys((current) => ({ ...current, [key]: true }));
     }
     setModes((current) => ({ ...current, [key]: "text" }));
@@ -144,27 +174,24 @@ export function SecretTab({ api, clusterId, row, copyLabel, t }: Props) {
 
   function changeValue(key: string, mode: ValueMode, value: string) {
     setNote(key, null);
-    if (mode === "text") {
-      setEdited((current) => ({ ...current, [key]: encodeSecretText(value) }));
-      setInvalid((current) => without(current, key));
-      return;
-    }
-    const canonical = canonicalSecretBase64(value);
-    if (canonical === null) {
-      setInvalid((current) => ({ ...current, [key]: value }));
-    } else {
-      setEdited((current) => ({ ...current, [key]: canonical }));
-      setInvalid((current) => without(current, key));
-    }
-  }
-
-  function revert(key: string) {
-    setEdited((current) => without(current, key));
-    setInvalid((current) => without(current, key));
+    // Textareas normalize line endings. Preserve the current byte convention.
+    const original = response?.keys.find((item) => item.key === key)?.encoded;
+    const previous = drafts.get(key)?.encoded ?? original;
+    const text = mode === "text" && previous ? decodeSecretText(previous) : null;
+    const eol = text?.match(/\r\n|\r|\n/)?.[0] ?? (mode === "text" && original ? decodeSecretText(original)?.match(/\r\n|\r|\n/)?.[0] : undefined) ?? "\n";
+    const encoded = mode === "text" ? encodeSecretText(value.replace(/\r\n|\r|\n/g, eol)) : canonicalSecretBase64(value);
+    edit(key, original ?? null, encoded, value);
   }
 
   async function copyValue(key: string, text: string) {
-    await navigator.clipboard?.writeText(text);
+    const identity = generation.current;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      if (identity === generation.current) setError(toErrorInfo(new Error(t("secret.copyFailed"))));
+      return;
+    }
+    if (identity !== generation.current) return;
     setNote(key, "copied");
     try {
       await api.auditSecretCopy(clusterId, namespace, name, key);
@@ -174,21 +201,26 @@ export function SecretTab({ api, clusterId, row, copyLabel, t }: Props) {
   }
 
   async function saveValue(key: string, encoded: string) {
-    const identity = identityRef.current;
+    if (awaitingRefresh || !response?.uid || !response.resourceVersion || loading) return;
+    const identity = generation.current;
     setSavingKey(key);
     setError(null);
     try {
-      await api.updateSecret(clusterId, namespace, name, key, encoded);
-      if (identityRef.current !== identity) return;
-      if (await loadSecret(undefined, key)) setNote(key, "saved");
+      await api.updateSecret(clusterId, namespace, name, key, encoded, { uid: response.uid, resourceVersion: response.resourceVersion });
+      if (generation.current !== identity) return;
+      await loadSecret(undefined, { key, encoded });
     } catch (err) {
-      if (identityRef.current === identity) setError(toErrorInfo(err));
+      if (generation.current === identity) handleSecretError(err);
     } finally {
-      if (identityRef.current === identity) setSavingKey("");
+      if (generation.current === identity) setSavingKey("");
     }
   }
 
   const keys = response?.keys ?? [];
+  const liveKeys = new Set(keys.map((item) => item.key));
+  const missing: SecretKeyInfo[] = Array.from(drafts.keys())
+    .filter((key) => !liveKeys.has(key))
+    .map((key) => ({ key, encoded: null, encodedBytes: 0, decodedBytes: 0, utf8: true, binary: false, validBase64: true }));
   const immutable = Boolean(response?.immutable);
 
   return (
@@ -216,15 +248,16 @@ export function SecretTab({ api, clusterId, row, copyLabel, t }: Props) {
             success: t("secret.keysUpdated"),
             error: t("common.refreshFailed"),
           }}
-          disabled={loading}
+          disabled={loading || Boolean(savingKey)}
           onClick={() => void refreshFeedback.run(() => loadSecret())}
         />
       </div>
 
+      {awaitingRefresh ? <div role="status">{t("secret.refreshAfterSave")}</div> : null}
       {loading && !response ? <div className="muted">{t("secret.loadingKeys")}</div> : null}
       <ErrorPanel error={error} copyLabel={copyLabel} t={t} />
 
-      {!loading && !error && response && keys.length === 0 ? (
+      {!loading && !error && response && keys.length === 0 && !missing.length ? (
         <div className="empty-state">
           <strong>{t("secret.noKeys")}</strong>
           <p>{t("secret.noKeysHint")}</p>
@@ -232,21 +265,26 @@ export function SecretTab({ api, clusterId, row, copyLabel, t }: Props) {
       ) : null}
 
       <div className="secret-key-list">
-        {keys.map((item) => {
+        {[...keys, ...missing].map((item) => {
+          const removed = !liveKeys.has(item.key);
           const key = item.key;
           const fieldId = `${fieldIdPrefix}-${key}`;
           const original = item.encoded;
-          const editedValue = own(edited, key);
+          const draft = drafts.get(key);
+          const editedValue = draft?.encoded;
           const current = editedValue ?? original;
-          const typedInvalid = own(invalid, key);
+          const typedInvalid = draft?.invalid;
           const textual = item.validBase64 && !item.binary && item.utf8;
           const currentText = current !== null && textual ? decodeSecretText(current) : null;
           const mode: ValueMode = (own(modes, key) ?? "base64") === "text" && currentText !== null && typedInvalid === undefined ? "text" : "base64";
+          const mixedLines = mode === "text" && new Set(currentText?.match(/\r\n|\r|\n/g) ?? []).size > 1;
           const shown = mode === "text" ? (currentText ?? "") : (typedInvalid ?? current ?? "");
-          const dirty = typedInvalid !== undefined || (editedValue !== undefined && editedValue !== original);
-          const canSave = !immutable && dirty && typedInvalid === undefined && savingKey === "";
+          const dirty = Boolean(draft);
+          const conflicted = draft?.conflict;
+          const canSave =
+            !removed && !awaitingRefresh && !loading && !conflicted && Boolean(response?.uid && response.resourceVersion) && !immutable && dirty && typedInvalid === undefined && savingKey === "";
           const storedInvalid = !item.validBase64 && !dirty;
-          const canToggle = original !== null && typedInvalid === undefined && (mode === "text" || currentText !== null) && decodingKey !== key;
+          const canToggle = !loading && original !== null && typedInvalid === undefined && (mode === "text" || currentText !== null) && decodingKey !== key;
           const long = shown.length > LONG_VALUE_CHARS || shown.split("\n").length > 3;
           const note = own(notes, key);
           const isExpanded = Boolean(own(expanded, key));
@@ -264,15 +302,16 @@ export function SecretTab({ api, clusterId, row, copyLabel, t }: Props) {
             <article className="secret-key-row" key={key} data-key={key}>
               <header>
                 <label htmlFor={fieldId}>{key}</label>
-                <span className={item.validBase64 ? "secret-key-meta" : "secret-key-meta is-invalid"}>{keyMeta(item, t)}</span>
+                <span className={item.validBase64 ? "secret-key-meta" : "secret-key-meta is-invalid"}>{removed ? t("secret.removedKey") : keyMeta(item, t)}</span>
               </header>
               <div className="secret-key-body">
-                {original === null ? (
+                {original === null && !dirty ? (
                   <div className="secret-value-placeholder">{t("secret.tooLarge").replace("{size}", formatBytes(item.decodedBytes || item.encodedBytes))}</div>
                 ) : (
                   <div className={`secret-value-field${fieldState}`}>
                     <span className={`secret-format-chip is-${mode === "text" ? "text" : storedInvalid ? "invalid" : "base64"}`}>{chip}</span>
                     <div className="secret-value-text">
+                      {mixedLines ? <small>{t("secret.mixedLines")}</small> : null}
                       <textarea
                         id={fieldId}
                         className={long && !isExpanded ? "is-folded" : undefined}
@@ -280,7 +319,7 @@ export function SecretTab({ api, clusterId, row, copyLabel, t }: Props) {
                         // Read-only while its own save is out: the reload that
                         // follows replaces the draft, and anything typed in
                         // between would be lost with it.
-                        readOnly={immutable || savingKey === key}
+                        readOnly={mixedLines || removed || immutable || loading || savingKey === key || awaitingRefresh?.key === key}
                         value={shown}
                         onChange={(event) => changeValue(key, mode, event.target.value)}
                       />
@@ -309,7 +348,7 @@ export function SecretTab({ api, clusterId, row, copyLabel, t }: Props) {
                     className="icon-button"
                     aria-label={mode === "text" ? t("secret.copyText") : t("secret.copyBase64")}
                     title={mode === "text" ? t("secret.copyText") : t("secret.copyBase64")}
-                    disabled={original === null}
+                    disabled={original === null && !dirty}
                     onClick={() => void copyValue(key, shown)}
                   >
                     {note === "copied" ? <Check size={16} /> : <Copy size={16} />}
@@ -333,9 +372,9 @@ export function SecretTab({ api, clusterId, row, copyLabel, t }: Props) {
               {dirty ? (
                 <div className="secret-key-note">
                   <span className={typedInvalid !== undefined ? "is-error" : undefined}>
-                    {typedInvalid !== undefined ? t("secret.invalidDraft") : mode === "text" ? t("secret.changedText") : t("secret.changedBase64")}
+                    {conflicted ? t("secret.conflict") : typedInvalid !== undefined ? t("secret.invalidDraft") : mode === "text" ? t("secret.changedText") : t("secret.changedBase64")}
                   </span>
-                  <button type="button" className="link-button" onClick={() => revert(key)}>
+                  <button type="button" className="link-button" disabled={savingKey === key || awaitingRefresh?.key === key} onClick={() => revert(key)}>
                     {t("secret.revert")}
                   </button>
                 </div>

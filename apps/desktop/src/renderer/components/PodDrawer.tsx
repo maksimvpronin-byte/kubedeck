@@ -1,29 +1,21 @@
-import { type RefCallback, useEffect, useRef, useState } from "react";
+import { type RefCallback, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ApiClient } from "../api";
-import type { PortForwardSession, PortForwardStartRequest, ResourceRow, Settings } from "../types";
-import type { YamlEditorHandle } from "./YamlSourceEditor";
-import { PortForwardModal, defaultPortForwardDraft, supportsPortForward } from "./PortForwardModal";
-import {
-  ResourceActionConfirmModal,
-  TerminalContainerPickerModal,
-  UnsavedYamlConfirmModal,
-  YamlApplyConfirmModal,
-  actionLabel,
-  currentReplicas,
-  supportedActions,
-  type ResourceAction,
-} from "./PodDrawerModals";
-import { useUiClock } from "../hooks/useUiClock";
-import { containerNames, eventTargetForOpen } from "./podDrawerHelpers";
-import { availableDrawerTabs, PodDrawerActions, PodDrawerHeader, PodDrawerTabs, type DrawerTab } from "./PodDrawerChrome";
-import { PodDrawerTabBody } from "./PodDrawerTabBody";
-import { drawerResourceIdentity, usePodDrawerResourceLifecycle } from "../hooks/usePodDrawerResourceLifecycle";
-import { usePodDrawerLlm } from "../hooks/usePodDrawerLlm";
-import { usePodDrawerYamlActions } from "../hooks/usePodDrawerYamlActions";
-import { toErrorInfo } from "../utils/errors";
-import type { ResourceWorkspaceTab } from "../utils/workspaceTabs";
-import { manualJobName } from "../utils/manualJobName";
 import type { NodeActionKind } from "../hooks/useBulkResourceActions";
+import { usePodDrawerLlm } from "../hooks/usePodDrawerLlm";
+import { drawerResourceIdentity, usePodDrawerResourceLifecycle } from "../hooks/usePodDrawerResourceLifecycle";
+import { usePodDrawerYamlActions } from "../hooks/usePodDrawerYamlActions";
+import { useUiClock } from "../hooks/useUiClock";
+import type { PortForwardSession, PortForwardStartRequest, ResourceRow, Settings } from "../types";
+import { toErrorInfo } from "../utils/errors";
+import { manualJobName } from "../utils/manualJobName";
+import type { ResourceWorkspaceTab } from "../utils/workspaceTabs";
+import { ConfirmDialog, type ConfirmRequest } from "./ConfirmDialog";
+import { availableDrawerTabs, type DrawerTab, PodDrawerActions, PodDrawerHeader, PodDrawerTabs } from "./PodDrawerChrome";
+import { actionLabel, currentReplicas, type ResourceAction, ResourceActionConfirmModal, supportedActions, TerminalContainerPickerModal, validReplicas, YamlApplyConfirmModal } from "./PodDrawerModals";
+import { PodDrawerTabBody } from "./PodDrawerTabBody";
+import { defaultPortForwardDraft, PortForwardModal, supportsPortForward } from "./PortForwardModal";
+import { containerNames, eventTargetForOpen } from "./podDrawerHelpers";
+import type { YamlEditorHandle } from "./YamlSourceEditor";
 
 interface Props {
   api: ApiClient;
@@ -35,7 +27,7 @@ interface Props {
   width: number;
   onResize: (width: number) => void;
   onActionComplete: () => void;
-  onOpenRelated: (resource: string, namespace: string, name: string) => void;
+  onOpenRelated: (resource: string, namespace: string, name: string, uid?: string) => void;
   onDeleteRelatedPods: (rows: ResourceRow[]) => void;
   workspaceTabs: ResourceWorkspaceTab[];
   currentWorkspaceTabId: string;
@@ -90,12 +82,13 @@ export function PodDrawer({
   const [tab, setTab] = useState<DrawerTab>(initialTab);
   const [applyResult, setApplyResult] = useState("");
   const [yamlStatus, setYamlStatus] = useState("");
-  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+
   const [pendingAction, setPendingAction] = useState<ResourceAction | null>(null);
+  const confirmedGeneration = useRef<number | undefined>(undefined);
   const [triggerJobName, setTriggerJobName] = useState("");
   const [yamlApplyConfirmOpen, setYamlApplyConfirmOpen] = useState(false);
   const [portForwardDraft, setPortForwardDraft] = useState<PortForwardStartRequest | null>(null);
-  const [replicas, setReplicas] = useState(1);
+  const [replicas, setReplicas] = useState("1");
   const [relatedResourceFilter, setRelatedResourceFilter] = useState("all");
   const [terminalPickerOpen, setTerminalPickerOpen] = useState(false);
   const editorRef = useRef<YamlEditorHandle | null>(null);
@@ -105,11 +98,23 @@ export function PodDrawer({
   onDirtyChangeRef.current = onDirtyChange;
 
   const currentObjectKey = drawerResourceIdentity(clusterId, resource, pod);
-  const objectKeyRef = useRef(currentObjectKey);
-  objectKeyRef.current = currentObjectKey;
+  const objectKeyRef = useRef({ currentObjectKey });
+  if (objectKeyRef.current.currentObjectKey !== currentObjectKey) objectKeyRef.current = { currentObjectKey };
+  useEffect(
+    () => () => {
+      objectKeyRef.current = { currentObjectKey: "" };
+    },
+    [],
+  );
   const llm = usePodDrawerLlm(currentObjectKey);
   const lifecycle = usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, tab, currentObjectKey });
   const { yamlBaseline, setYamlBaseline, yamlDraft, setYamlDraft, setYamlObjectKey, loading, setLoading, error, setError } = lifecycle;
+  const [discardSecret, setDiscardSecret] = useState<ConfirmRequest | null>(null);
+  const guardSecret = (proceed: () => void) => {
+    if (!secretDirty) proceed();
+    else setDiscardSecret({ danger: true, title: t("common.unsavedTitle"), message: t("secret.discardDraft"), confirmLabel: t("common.discardChanges"), onConfirm: proceed });
+  };
+  const [secretDirty, setSecretDirty] = useState(false);
   const yamlChanged = yamlDraft !== yamlBaseline;
   // Only the summary shows an age, and the drawer carries a terminal and a
   // YAML editor: ticking a clock the other tabs never read re-rendered all of
@@ -144,10 +149,17 @@ export function PodDrawer({
 
   useEffect(() => onTabChangeRef.current?.(tab), [tab]);
   useEffect(() => setTab(resolvedInitialTab), [currentObjectKey, resolvedInitialTab]);
-  useEffect(() => {
-    onDirtyChangeRef.current?.(yamlChanged);
+  // A pending return from a detached window must also notice edits to an
+  // already dirty draft, including changes made by the editor's undo command.
+  const reportSecretDirty = useCallback((dirty: boolean) => {
+    setSecretDirty(dirty);
+    if (dirty) onDirtyChangeRef.current?.(true);
+  }, []);
+  useLayoutEffect(() => {
+    void yamlDraft;
+    onDirtyChangeRef.current?.(yamlChanged || secretDirty);
     return () => onDirtyChangeRef.current?.(false);
-  }, [yamlChanged]);
+  }, [yamlChanged, yamlDraft, secretDirty]);
 
   useEffect(() => {
     if (!canLogs && tab === "logs") setTab("summary");
@@ -160,11 +172,12 @@ export function PodDrawer({
   useEffect(() => {
     setPortForwardDraft(null);
     setPendingAction(null);
+    setDiscardSecret(null);
     setYamlApplyConfirmOpen(false);
     setApplyResult("");
     setYamlStatus("");
     setTerminalPickerOpen(false);
-    setCloseConfirmOpen(false);
+
     setRelatedResourceFilter("all");
   }, [currentObjectKey]);
 
@@ -175,13 +188,13 @@ export function PodDrawer({
   }, [tab, currentObjectKey]);
 
   async function runAction(action: ResourceAction) {
-    if (!pod) return;
+    if (!pod || (action === "scale" && !validReplicas(replicas))) return;
     const label = actionLabel(action, resource, t);
     // The drawer is reused when another row is selected. An answer that comes
     // back after that belongs to the object it was asked about: the list is
     // still refreshed, but this drawer's result, error, loading state - and
     // closing it - are left to the object now on screen.
-    const actionObjectKey = currentObjectKey;
+    const actionObjectKey = objectKeyRef.current;
     const stillShown = () => objectKeyRef.current === actionObjectKey;
 
     // Close the confirmation dialog immediately. Kubernetes delete/restart operations can
@@ -193,7 +206,9 @@ export function PodDrawer({
     setApplyResult(`${label}: ${t("drawer.action.requested")}…`);
     try {
       const result = await api.resourceAction(clusterId, resource, String(pod.namespace || "_cluster"), pod.name, action, {
-        ...(action === "scale" ? { replicas } : {}),
+        uid: pod.uid,
+        generation: confirmedGeneration.current,
+        ...(action === "scale" ? { replicas: Number(replicas) } : {}),
         ...(action === "trigger" ? { jobName: triggerJobName } : {}),
         typedName: action === "delete" ? "" : pod.name,
       });
@@ -212,21 +227,24 @@ export function PodDrawer({
 
   async function startPortForward() {
     if (!portForwardDraft) return;
+    const owner = objectKeyRef.current;
     setLoading(true);
     setError(null);
     setApplyResult("");
     try {
       const session = await api.startPortForward(clusterId, portForwardDraft);
+      if (objectKeyRef.current !== owner) return;
       setApplyResult(`Port forward started: ${session.url} -> ${portForwardDraft.resource}/${portForwardDraft.name}:${portForwardDraft.remotePort}`);
       onPortForwardStarted?.(session);
       window.setTimeout(() => {
+        if (objectKeyRef.current !== owner) return;
         setApplyResult((current) => (current.startsWith("Port forward started:") ? "" : current));
       }, 5000);
       setPortForwardDraft(null);
     } catch (err) {
-      setError(toErrorInfo(err));
+      if (objectKeyRef.current === owner) setError(toErrorInfo(err));
     } finally {
-      setLoading(false);
+      if (objectKeyRef.current === owner) setLoading(false);
     }
   }
 
@@ -267,28 +285,6 @@ export function PodDrawer({
     setTerminalPickerOpen(false);
   }
 
-  function requestClose() {
-    if (yamlChanged) {
-      setCloseConfirmOpen(true);
-      return;
-    }
-    onClose();
-  }
-
-  function keepEditingYaml() {
-    setCloseConfirmOpen(false);
-    window.setTimeout(() => editorRef.current?.focus(), 0);
-  }
-
-  function discardYamlAndClose() {
-    setCloseConfirmOpen(false);
-    setYamlDraft(yamlBaseline);
-    setYamlStatus("");
-    setApplyResult("");
-    setError(null);
-    onClose();
-  }
-
   if (!pod) return null;
 
   const isCrdDefinitionResource = resource === "customresourcedefinitions" || resource === "customresourcedefinitions.apiextensions.k8s.io";
@@ -322,7 +318,7 @@ export function PodDrawer({
         name={pod.name}
         onCopyName={() => void copyText(pod.name, t("drawer.nameCopied"))}
         t={t}
-        onClose={requestClose}
+        onClose={onClose}
         actions={
           <PodDrawerActions
             actions={actions}
@@ -335,19 +331,29 @@ export function PodDrawer({
               // Fixed at the press, not at each render of the confirmation, so
               // the name in the preview is the name the Job is created under.
               if (action === "trigger") setTriggerJobName(manualJobName(pod.name, Date.now()));
-              if (action === "scale") setReplicas(currentReplicas(pod));
+              if (action === "scale") setReplicas(String(currentReplicas(pod)));
+              confirmedGeneration.current = typeof pod.generation === "number" && pod.generation > 0 && ["trigger", "scale", "redeploy", "restart"].includes(action) ? pod.generation : undefined;
               setPendingAction(action);
             }}
             onTerminal={() => (isNodeResource ? onOpenNodeSsh(pod) : openTerminal())}
             onNodeAction={onNodeAction}
             canPortForward={supportsPortForward(resource, pod)}
             onPortForward={() => openPortForward()}
-            onOpenRelated={onOpenRelated}
+            onOpenRelated={(resource, ns, name) => onOpenRelated(resource, ns, name, typeof pod.involvedUid === "string" ? pod.involvedUid : undefined)}
             t={t}
           />
         }
       />
-      <PodDrawerTabs tabs={drawerTabs} active={tab} labels={labels} llmLabel={t("llm.title")} onChange={setTab} t={t} />
+      <PodDrawerTabs
+        tabs={drawerTabs}
+        active={tab}
+        labels={labels}
+        llmLabel={t("llm.title")}
+        onChange={(next) => {
+          if (next !== tab) guardSecret(() => setTab(next));
+        }}
+        t={t}
+      />
       <PodDrawerTabBody
         tab={tab}
         api={api}
@@ -364,6 +370,7 @@ export function PodDrawer({
         llm={llm}
         isCrdDefinitionResource={isCrdDefinitionResource}
         isCrdInstanceResource={isCrdInstanceResource}
+        onSecretDirty={reportSecretDirty}
         yamlChanged={yamlChanged}
         yamlReadOnly={yamlReadOnly}
         yamlStatus={yamlStatus}
@@ -400,6 +407,8 @@ export function PodDrawer({
       ) : null}
       {portForwardDraft ? (
         <PortForwardModal
+          clusterId={clusterId}
+          clusterName={clusterName}
           draft={portForwardDraft}
           row={pod}
           error={error}
@@ -412,9 +421,19 @@ export function PodDrawer({
         />
       ) : null}
       {yamlApplyConfirmOpen && pod ? (
-        <YamlApplyConfirmModal t={t} resource={resource} row={pod} loading={loading} onCancel={() => setYamlApplyConfirmOpen(false)} onApply={() => void applyYaml(pod.name)} />
+        <YamlApplyConfirmModal
+          clusterId={clusterId}
+          clusterName={clusterName}
+          t={t}
+          resource={resource}
+          row={pod}
+          loading={loading}
+          onCancel={() => setYamlApplyConfirmOpen(false)}
+          onApply={() => void applyYaml(pod.name)}
+        />
       ) : null}
-      {closeConfirmOpen ? <UnsavedYamlConfirmModal t={t} resource={resource} row={pod} onDiscard={discardYamlAndClose} onContinueEditing={keepEditingYaml} /> : null}
+      <ConfirmDialog t={t} request={discardSecret} onClose={() => setDiscardSecret(null)} />
+
       {terminalPickerOpen && pod ? (
         <TerminalContainerPickerModal t={t} row={pod} containers={containerNames(pod)} onCancel={() => setTerminalPickerOpen(false)} onOpenContainer={openTerminal} />
       ) : null}

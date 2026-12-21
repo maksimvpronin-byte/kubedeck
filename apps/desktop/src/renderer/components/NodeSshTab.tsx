@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 import type { ApiClient } from "../api";
+import { useTerminalViewport } from "../hooks/useTerminalViewport";
 import type { ResourceRow, Settings } from "../types";
 import { resolveSshDefaults } from "../utils/sshDefaults";
 import { terminalThemeFromCss } from "../utils/terminalTheme";
-import { copyTerminalSelection, disconnectTerminal, pasteOnRightClick, sendTerminalResizeIfChanged, terminalStatusClass, type TerminalSize } from "../utils/xtermSession";
-import { useTerminalViewport } from "../hooks/useTerminalViewport";
+import { copyTerminalSelection, disconnectTerminal, pasteOnRightClick, sendTerminalResizeIfChanged, type TerminalSize, terminalStatusClass } from "../utils/xtermSession";
 
 type AuthMethod = "agent" | "password" | "privateKey";
 
@@ -97,6 +97,17 @@ export function NodeSshTab({ api, clusterId, node, settings, active = true, term
   const [jumpPassword, setJumpPassword] = useState("");
   const [jumpKeyPath, setJumpKeyPath] = useState("");
   const [jumpKeyPassphrase, setJumpKeyPassphrase] = useState("");
+  // A password entered for one SSH destination must never follow an edit
+  // to a different endpoint, even if its host key is already trusted.
+  useLayoutEffect(() => {
+    setPassword("");
+    setKeyPassphrase("");
+  }, [clusterId, host, port, username, authMethod, useJumpHost, jumpHost, jumpPort]);
+  const effectiveJumpUser = jumpUsername.trim() || username.trim();
+  useLayoutEffect(() => {
+    setJumpPassword("");
+    setJumpKeyPassphrase("");
+  }, [clusterId, useJumpHost, jumpHost, jumpPort, effectiveJumpUser, jumpAuthMethod]);
   const [connected, setConnected] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [status, setStatus] = useState("Disconnected");
@@ -126,7 +137,18 @@ export function NodeSshTab({ api, clusterId, node, settings, active = true, term
     setJumpKeyPath("");
     setJumpKeyPassphrase("");
     setStatus("Disconnected");
-  }, [defaultHost, sshSettings]);
+  }, [
+    defaultHost,
+    node.uid,
+    sshSettings.defaultPort,
+    sshSettings.defaultUsername,
+    sshSettings.defaultAuthMethod,
+    sshSettings.useJumpHost,
+    sshSettings.jumpHost,
+    sshSettings.jumpPort,
+    sshSettings.jumpUsername,
+    sshSettings.jumpAuthMethod,
+  ]);
 
   useEffect(() => {
     const terminal = new XTerm({
@@ -154,7 +176,7 @@ export function NodeSshTab({ api, clusterId, node, settings, active = true, term
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => copyTerminalSelection(terminal, lastCopiedSelectionRef), 180);
     });
-    const stopPasteOnRightClick = pasteOnRightClick(terminal, hostRef.current!);
+    const stopPasteOnRightClick = pasteOnRightClick(terminal, hostRef.current!, socketRef);
     terminalRef.current = terminal;
     fitRef.current = fit;
 
@@ -203,7 +225,7 @@ export function NodeSshTab({ api, clusterId, node, settings, active = true, term
           useJumpHost,
           jumpHost: useJumpHost ? jumpHost.trim() : "",
           jumpPort: Number(jumpPort) || 22,
-          jumpUsername: useJumpHost ? jumpUsername.trim() || username.trim() : "",
+          jumpUsername: useJumpHost ? effectiveJumpUser : "",
           jumpAuthMethod,
           jumpPassword: useJumpHost && jumpAuthMethod === "password" ? jumpPassword : "",
           jumpKeyPath: useJumpHost && jumpAuthMethod === "privateKey" ? jumpKeyPath.trim() : "",

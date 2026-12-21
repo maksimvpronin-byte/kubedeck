@@ -10,6 +10,7 @@ export function manualJobName(cronjob: string, now: number): string {
   // name can be long enough that the suffix would push it past that.
   const base = cronjob
     .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "-")
     .slice(0, MAX_JOB_NAME_LENGTH - suffix.length)
     .replace(/-+$/, "");
   return `${base || "cronjob"}${suffix}`;

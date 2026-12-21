@@ -158,7 +158,7 @@ func (w *ObjectWatch) apply(event watch.Event, emit func(WatchNotice) error) err
 		key := item.GetNamespace() + "/" + item.GetName()
 		prior := w.items[key]
 		if event.Type == watch.Deleted {
-			if w.supportsChanges() && len(prior) > 0 && item.GetUID() != "" {
+			if len(prior) > 0 && item.GetUID() != "" {
 				var old struct{ Metadata struct{ UID string } }
 				if err := json.Unmarshal(prior, &old); err != nil {
 					return err

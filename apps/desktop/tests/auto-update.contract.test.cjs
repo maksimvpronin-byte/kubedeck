@@ -106,9 +106,12 @@ test("the application asks for updates and downloads none unasked", () => {
   }
 });
 
-test("the standalone Windows MSI uses the releases page for updates", async () => {
+test("Windows MSI uses releases and NSIS coalesces installation requests, allowing retry after preparation fails", async () => {
   const version = readJson("apps/desktop/package.json").version;
-  let checkCount = 0;
+  let checkCount = 0,
+    installs = 0;
+  let failInstall = false;
+  const listeners = {};
   let hasNsisConfiguration = false;
   const exports = {};
   runInNewContext(read("apps/desktop/dist/main/updates.js"), {
@@ -120,7 +123,13 @@ test("the standalone Windows MSI uses the releases page for updates", async () =
       if (name === "electron-updater") {
         return {
           autoUpdater: {
-            on: () => {},
+            on: (key, fn) => {
+              listeners[key] = fn;
+            },
+            quitAndInstall: () => {
+              installs++;
+              if (failInstall) listeners.error(new Error("installer failed"));
+            },
             checkForUpdates: async () => {
               checkCount += 1;
             },
@@ -144,6 +153,29 @@ test("the standalone Windows MSI uses the releases page for updates", async () =
   assert.equal(nsis.state().canInstall, true);
   await nsis.check();
   assert.equal(checkCount, 1);
+  let prepared = 0;
+  const controller = exports.createUpdateController({
+    ...options,
+    prepareForRestart: async () => {
+      if (++prepared === 1) throw Error("fixture");
+    },
+  });
+  listeners["update-downloaded"]({ version: "9.0.0" });
+  await assert.rejects(controller.install(), /fixture/);
+  await Promise.all([controller.install(), controller.install()]);
+  await controller.install();
+  assert.equal(prepared, 2);
+  assert.equal(installs, 1);
+  let recoveries = 0;
+  const retry = exports.createUpdateController({ ...options, onInstallFailure: () => recoveries++ });
+  failInstall = true;
+  listeners["update-downloaded"]({ version: "9.0.0" });
+  await assert.rejects(retry.install(), /installer failed/);
+  assert.equal(recoveries, 1);
+  failInstall = false;
+  listeners["update-downloaded"]({ version: "9.0.0" });
+  await retry.install();
+  assert.equal(installs, 3);
 });
 
 // What a new version changes reaches the window in one shape, whichever of its

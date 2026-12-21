@@ -35,12 +35,14 @@ export function resolveResourceNavigationTarget(
   const resource = String(locator.resource || selectedResource || resourceTab);
   if (!resource) return null;
   const definition = findResourceDefinition(definitions, resource);
-  const clusterScoped = definition?.namespaced === false;
+  const clusterScoped = definition ? !definition.namespaced : ["nodes", "namespaces", "clusterroles", "clusterrolebindings", "persistentvolumes", "storageclasses"].includes(resource);
   const locatorNamespace = String(locator.namespace || "");
   const nextNamespace = clusterScoped
     ? "_cluster"
     : locatorNamespace && locatorNamespace !== "_cluster"
-      ? locatorNamespace
+      ? locatorNamespace === "all"
+        ? "=all"
+        : locatorNamespace
       : namespace === "_cluster"
         ? namespaceRequestScope(rememberedNamespaces)
         : namespace.startsWith("!")
@@ -71,8 +73,9 @@ interface Options {
   setExpandedSections: Dispatch<SetStateAction<Set<string>>>;
   setNamespaceSelection: (next: string | string[]) => void;
   setError: Dispatch<SetStateAction<ErrorInfo | null>>;
+  drawerDirtyRef?: { current: boolean };
   canNavigate?: NavigationGuard;
-  onLocatorOpen?: () => void;
+  onLeaveTab?: () => void;
 }
 
 export function useResourceNavigation(options: Options) {
@@ -94,7 +97,8 @@ export function useResourceNavigation(options: Options) {
     setNamespaceSelection,
     setError,
     canNavigate,
-    onLocatorOpen,
+    drawerDirtyRef,
+    onLeaveTab,
   } = options;
   const keepSelectionRef = useRef(false);
   const navigationRequestRef = useRef(0);
@@ -117,21 +121,20 @@ export function useResourceNavigation(options: Options) {
         if (!current || current.clusterId !== selectedTarget.clusterId || current.resource !== selectedTarget.resource || !sameResourceIdentity(current.row, selectedTarget.row)) return current;
         // A locator can have a synthetic ID until its first lookup completes.
         // A selected resource with a real UID must never follow a reused name.
-        if (current.row.uid && !current.row.uid.includes(":") && latest.uid && latest.uid !== current.row.uid) return null;
+        if (!sameResourceIdentity(current.row, latest)) return drawerDirtyRef?.current ? current : null;
         return { ...current, row: latest };
       });
     }
-  }, [activeCluster?.id, rows, selectedTarget, setSelectedTarget]);
+  }, [activeCluster?.id, rows, selectedTarget, setSelectedTarget, drawerDirtyRef]);
 
   const showResourceLocator = useCallback(
-    async (locator: ResourceRow) => {
+    async (locator: ResourceRow, target: ResourceNavigationTarget) => {
       if (!api || !activeCluster) {
         setSelectedTarget(null);
         return;
       }
-      const target = resolveResourceNavigationTarget(locator, selectedTarget?.resource ?? resourceTab, resourceTab, namespace, rememberedNamespaces, resourceDefinitions);
-      if (!target) return;
-      onLocatorOpen?.();
+
+      onLeaveTab?.();
       const requestId = navigationRequestRef.current + 1;
       navigationRequestRef.current = requestId;
       navigationAbortRef.current?.abort();
@@ -142,7 +145,7 @@ export function useResourceNavigation(options: Options) {
       if (resourceTree[target.section]) setExpandedSections((current) => new Set(current).add(target.section));
       keepSelectionRef.current = true;
       setResourceTab(target.resource);
-      setSelectedTarget({ clusterId: activeCluster.id, resource: target.resource, row: locator });
+      setSelectedTarget(null);
 
       // The namespaced scope that is on screen — or the one hidden behind a
       // cluster-scoped resource — is what the user picked in the selector.
@@ -151,7 +154,7 @@ export function useResourceNavigation(options: Options) {
       // only when the current scope cannot show the target. Narrowing on every
       // jump silently replaced an "All namespaces" or multi-namespace selection
       // with a single namespace, and that replacement was then remembered.
-      const needsNarrowerScope = !target.clusterScoped && target.namespace !== "all" && !namespaceInScope(activeSelection, target.namespace);
+      const needsNarrowerScope = !target.clusterScoped && target.namespace !== "all" && !namespaceInScope(activeSelection, target.namespace === "=all" ? "all" : target.namespace);
       const nextSelection = needsNarrowerScope ? [target.namespace] : activeSelection;
       if (target.clusterScoped) setNamespaceSelection("_cluster");
       else if (needsNarrowerScope || selectedNamespaces.includes("_cluster")) setNamespaceSelection(nextSelection);
@@ -166,19 +169,16 @@ export function useResourceNavigation(options: Options) {
       try {
         const response = await api.resources(activeCluster.id, target.resource, target.clusterScoped ? target.namespace : lookupNamespace, controller.signal);
         if (controller.signal.aborted || navigationRequestRef.current !== requestId) return;
-        const found = response.items.find((item) => sameResourceIdentity(locator, item));
+        const found = response.items.find((item) => sameResourceIdentity(target.clusterScoped ? { ...locator, namespace: "_cluster" } : locator, item));
         if (target.clusterScoped || lookupCoversSelection) setRows((current) => ({ ...current, [target.resource]: response.items }));
         if (found) {
-          setSelectedTarget((current) => {
-            if (!current || current.clusterId !== activeCluster.id || current.resource !== target.resource || !sameResourceIdentity(current.row, locator)) return current;
-            return { ...current, row: found };
-          });
+          setSelectedTarget({ clusterId: activeCluster.id, resource: target.resource, row: found });
           setError(null);
           return;
         }
         setError({
           code: "PARTIAL_RESULT",
-          message: `${target.resource}/${String(locator.name || "unknown")} was opened from search data, but the live resource list did not contain it. It may have been deleted or filtered by namespace.`,
+          message: `${target.resource}/${String(locator.name || "unknown")} could not be opened. It may have been deleted, replaced or filtered by namespace.`,
           rawStderr: "",
           commandPreview: "",
         });
@@ -189,43 +189,43 @@ export function useResourceNavigation(options: Options) {
         if (navigationRequestRef.current === requestId && navigationAbortRef.current === controller) navigationAbortRef.current = null;
       }
     },
-    [
-      api,
-      activeCluster,
-      selectedTarget,
-      resourceTab,
-      namespace,
-      rememberedNamespaces,
-      onLocatorOpen,
-      resourceDefinitions,
-      selectedNamespaces,
-      setSection,
-      setExpandedSections,
-      setResourceTab,
-      setSelectedTarget,
-      setNamespaceSelection,
-      setRows,
-      setError,
-    ],
+    [api, activeCluster, rememberedNamespaces, onLeaveTab, selectedNamespaces, setSection, setExpandedSections, setResourceTab, setSelectedTarget, setNamespaceSelection, setRows, setError],
   );
 
   const openResourceLocator = useCallback(
     async (locator: ResourceRow) => {
-      await (canNavigate ? canNavigate(() => showResourceLocator(locator)) : showResourceLocator(locator));
+      const target = resolveResourceNavigationTarget(locator, selectedTarget?.resource ?? resourceTab, resourceTab, namespace, rememberedNamespaces, resourceDefinitions);
+      if (!target) return;
+      const proceed = () => showResourceLocator(locator, target);
+      await (canNavigate ? canNavigate(proceed, target.section) : proceed());
     },
-    [canNavigate, showResourceLocator],
+    [canNavigate, showResourceLocator, selectedTarget?.resource, resourceTab, namespace, rememberedNamespaces, resourceDefinitions],
   );
 
   const openRelatedResource = useCallback(
-    async (resource: string, relatedNamespace: string, name: string) => {
+    async (resource: string, relatedNamespace: string, name: string, uid?: string) => {
       await openResourceLocator({
-        uid: `${resource}:${relatedNamespace || "_cluster"}:${name}`,
+        uid: uid || `${resource}:${relatedNamespace || "_cluster"}:${name}`,
         resource,
         namespace: relatedNamespace || "_cluster",
         name,
       });
     },
     [openResourceLocator],
+  );
+
+  const changeNamespaceSelection = useCallback(
+    (next: string | string[]) => {
+      const proceed = () => {
+        cancelResourceNavigation();
+        onLeaveTab?.();
+        keepSelectionRef.current = false;
+        setNamespaceSelection(next);
+      };
+      if (canNavigate) return canNavigate(proceed);
+      proceed();
+    },
+    [cancelResourceNavigation, onLeaveTab, setNamespaceSelection, canNavigate],
   );
 
   const consumeKeepSelection = useCallback(() => {
@@ -241,6 +241,7 @@ export function useResourceNavigation(options: Options) {
   return {
     openResourceLocator,
     openRelatedResource,
+    changeNamespaceSelection,
     consumeKeepSelection,
     keepCurrentSelection,
     cancelResourceNavigation,

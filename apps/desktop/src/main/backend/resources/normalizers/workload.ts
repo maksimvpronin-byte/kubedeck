@@ -193,12 +193,12 @@ export function cronJobSummary(item: JsonObject): ResourceRow {
 // A Job is finished only when a terminal condition says so: `failed` counts
 // failed attempts, which a retry that then succeeds leaves above zero, and one
 // succeeded pod of ten completions is not a finished Job.
-function jobStatus(status: JsonObject): string {
+function jobStatus(status: JsonObject, spec: JsonObject): string {
   const terminal = records(status.conditions).find((condition) => text(condition.status) === "True" && ["Complete", "Failed", "SuccessCriteriaMet", "FailureTarget"].includes(text(condition.type)));
   if (terminal) return ["Failed", "FailureTarget"].includes(text(terminal.type)) ? "Failed" : "Succeeded";
   if (numberValue(status.active) > 0) return "Running";
-  if (numberValue(status.failed) > 0) return "Failed";
-  return numberValue(status.succeeded) > 0 ? "Succeeded" : "Pending";
+  if (spec.suspend === true || records(status.conditions).some((x) => x.type === "Suspended" && x.status === "True")) return "Suspended";
+  return "Pending";
 }
 
 export function jobSummary(item: JsonObject): ResourceRow {
@@ -219,7 +219,7 @@ export function jobSummary(item: JsonObject): ResourceRow {
   }
   return {
     ...meta(item),
-    status: jobStatus(status),
+    status: jobStatus(status, spec),
     active: Math.trunc(numberValue(status.active)),
     succeeded: Math.trunc(numberValue(status.succeeded)),
     failed: Math.trunc(numberValue(status.failed)),

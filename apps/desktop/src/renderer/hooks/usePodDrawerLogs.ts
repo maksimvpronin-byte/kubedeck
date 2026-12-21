@@ -17,6 +17,7 @@ export interface LogPreferences {
 
 interface Options {
   api: ApiClient;
+  connected?: boolean;
   clusterId: string;
   pod: ResourceRow | null;
   resource: string;
@@ -28,13 +29,17 @@ interface Options {
   preferences?: LogPreferences;
 }
 
-export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentObjectKey, isDeploymentResource, setContent, setError, preferences }: Options) {
+export function usePodDrawerLogs({ api, connected = true, clusterId, pod, resource, tab, currentObjectKey, isDeploymentResource, setContent, setError, preferences }: Options) {
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsDownloadLoading, setLogsDownloadLoading] = useState(false);
+  const [downloadError, setDownloadError] = useState<ErrorInfo | null>(null);
   const [logsTail, setLogsTail] = useState(preferences?.tail ?? 500);
   const [logsPrevious, setLogsPrevious] = useState(preferences?.previous ?? false);
   const [logsTimestamps, setLogsTimestamps] = useState(preferences?.timestamps ?? false);
   const [logsFollow, setLogsFollow] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [streamEnded, setStreamEnded] = useState(false);
+  const finishedSource = useRef<string | null>(null);
   const [logsQuery, setLogsQuery] = useState("");
   const [logsFilterMatches, setLogsFilterMatches] = useState(false);
   const [logsRefreshToken, setLogsRefreshToken] = useState(0);
@@ -43,6 +48,18 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
   const [deploymentLogPods, setDeploymentLogPods] = useState<string[]>([]);
   const [deploymentLogContainers, setDeploymentLogContainers] = useState<string[]>([]);
   const downloadRef = useRef<AbortController | null>(null);
+
+  // Keep a detached viewer readable on disconnect. Turning Follow off must
+  // not turn the closed stream into a fresh snapshot request.
+  const [paused, setPaused] = useState(false);
+  useEffect(() => {
+    if (!connected) {
+      setLogsFollow(false);
+      downloadRef.current?.abort();
+      setLogsLoading(false);
+      setPaused(true);
+    }
+  }, [connected]);
 
   const podUid = pod?.uid ? String(pod.uid) : "";
   const podName = pod?.name ?? "";
@@ -58,11 +75,22 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
   // Keep the previous tail during a reconnect to the same source only.
   const source = JSON.stringify([clusterId, resource, podNamespace, podName, podUid, isDeploymentResource ? logsContainer : streamContainer, logsPodFilter, logsPrevious]);
   const activeSource = useRef(source);
+  const activeTimestamps = useRef(logsTimestamps);
+  const connectedRef = useRef(connected);
   useLayoutEffect(() => {
-    if (source === activeSource.current) return;
+    connectedRef.current = connected;
+    // A quiet stream may never send a batch to replace the old format.
+    const formatChanged = connected && !paused && activeTimestamps.current !== logsTimestamps;
+    if (source === activeSource.current && !formatChanged) return;
+    // A late export would use the same filename as the newly selected logs.
+    downloadRef.current?.abort();
+    downloadRef.current = null;
+    setLogsDownloadLoading(false);
+    setDownloadError(null);
     activeSource.current = source;
+    activeTimestamps.current = logsTimestamps;
     setContent(emptyLogs);
-  }, [source, setContent]);
+  }, [source, connected, paused, logsTimestamps, setContent]);
 
   useEffect(() => {
     setLogsFollow(false);
@@ -85,52 +113,71 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
 
   // Following a pod is a stream (see below); the one-shot load is what fills
   // the tab before that, and what serves deployments, which read many pods.
+  const pollingDeployment = isDeploymentResource && logsFollow;
   const streaming = Boolean(pod) && tab === "logs" && logsFollow && !isDeploymentResource;
 
   useEffect(() => {
-    if (!pod || tab !== "logs" || streaming) return;
+    const endedSource = finishedSource.current;
+    finishedSource.current = null;
+    if (endedSource === activeSource.current) return;
+    if (!connected || paused || !pod || tab !== "logs" || streaming) return;
+    setStreamEnded(false);
     const controller = new AbortController();
 
     setLogsLoading(true);
     setError(null);
 
     if (isDeploymentResource) {
-      api
-        .deploymentLogTargets(clusterId, String(pod.namespace), pod.name, controller.signal)
-        .then((targets) => {
-          if (controller.signal.aborted) return "";
-          const podNames = targets.pods.map((item) => item.name).filter(Boolean);
-          setDeploymentLogPods(podNames);
+      let timer: number | undefined;
+      const { signal } = controller;
+      async function readDeployment() {
+        try {
+          const targets = await api.deploymentLogTargets(clusterId, podNamespace, podName, signal, podUid);
+          if (signal.aborted) return;
+          const names = targets.pods.map((item) => item.name).filter(Boolean);
+          setDeploymentLogPods(names);
           setDeploymentLogContainers(targets.containers || []);
-          const selectedPod = logsPodFilter && podNames.includes(logsPodFilter) ? logsPodFilter : "";
-          if (logsPodFilter && !podNames.includes(logsPodFilter)) setLogsPodFilter("");
-          return api.deploymentLogs(
+          if (logsContainer && !targets.containers?.includes(logsContainer)) {
+            setLogsContainer("");
+            return;
+          }
+          if (logsPodFilter && !names.includes(logsPodFilter)) {
+            setLogsPodFilter("");
+            return;
+          }
+          const text = await api.deploymentLogs(
             clusterId,
-            String(pod.namespace),
-            pod.name,
+            podNamespace,
+            podName,
             {
+              uid: podUid,
               tail: logsTail,
               previous: logsPrevious,
               timestamps: logsTimestamps,
               container: logsContainer || undefined,
-              pod: selectedPod || undefined,
+              pod: logsPodFilter || undefined,
             },
-            controller.signal,
+            signal,
           );
-        })
-        .then((text) => {
-          if (controller.signal.aborted || typeof text !== "string") return;
+          if (signal.aborted) return;
+          setError(null);
           setContent((current) => (current.snapshot === text ? current : logSnapshot(text)));
-        })
-        .catch((err) => {
-          if (controller.signal.aborted || isAbortError(err)) return;
+        } catch (err) {
+          if (signal.aborted || isAbortError(err)) return;
           setContent(emptyLogs);
           setError(toErrorInfo(err));
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) setLogsLoading(false);
-        });
-      return () => controller.abort();
+        } finally {
+          if (!signal.aborted) {
+            setLogsLoading(false);
+            if (pollingDeployment) timer = window.setTimeout(() => void readDeployment(), 3000);
+          }
+        }
+      }
+      void readDeployment();
+      return () => {
+        controller.abort();
+        window.clearTimeout(timer);
+      };
     }
 
     const selectedContainer = logsContainer || defaultContainer;
@@ -143,6 +190,7 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
           tail: logsTail,
           previous: logsPrevious,
           timestamps: logsTimestamps,
+          uid: podUid,
           container: selectedContainer || undefined,
         },
         controller.signal,
@@ -162,6 +210,8 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
     return () => controller.abort();
   }, [
     api,
+    connected,
+    paused,
     clusterId,
     podUid,
     podName,
@@ -170,6 +220,7 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
     isDeploymentResource,
     tab,
     streaming,
+    pollingDeployment,
     logsTail,
     logsPrevious,
     logsTimestamps,
@@ -183,7 +234,9 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
   // transfer the whole tail again, whatever had changed. One socket carries one
   // `kubectl logs -f`, and lines arrive as the pod writes them.
   useEffect(() => {
-    if (!streaming || !podName) return;
+    if (!connected || paused || !streaming || !podName) return;
+    setStreamEnded(false);
+    const streamSource = activeSource.current;
     const container = streamContainer;
     let socket: WebSocket | null = null;
     let closed = false;
@@ -218,11 +271,12 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
     const connect = () => {
       if (closed) return;
       setLogsLoading(true);
-      const next = new WebSocket(api.podLogsStreamUrl(clusterId, podNamespace, podName, { container, tail: logsTail, timestamps: logsTimestamps, previous: logsPrevious }));
+      const next = new WebSocket(api.podLogsStreamUrl(clusterId, podNamespace, podName, { uid: podUid, container, tail: logsTail, timestamps: logsTimestamps, previous: logsPrevious }));
       socket = next;
 
       next.onopen = () => {
         if (socket !== next || closed) return;
+        setReconnecting(false);
         setLogsLoading(false);
         setError(null);
         buffered = [];
@@ -240,13 +294,28 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
           return;
         }
         if (message.type === "error" && message.message) {
+          if (/forbidden|unauthorized|server has asked for the client to provide credentials|could not verify pod identity|pod log target not found/i.test(message.message)) {
+            buffered = [];
+            finished = true;
+            setContent(emptyLogs);
+            setPaused(true);
+            setLogsFollow(false);
+          }
           setError(toErrorInfo(new Error(message.message)));
           return;
         }
         if (message.type === "ended") {
           if (message.exitCode === 0) finished = true;
-          else failures += 1;
+          else failures = Math.max(failures, 1);
           commit();
+          // A clean EOF before the first batch confirms the new tail is empty.
+          if (finished && replaceOnNextBatch) setContent(emptyLogs);
+          if (finished) {
+            // Preserve the final batch instead of replacing it with a one-shot read.
+            finishedSource.current = streamSource;
+            setStreamEnded(true);
+            setLogsFollow(false);
+          }
           setLogsLoading(false);
         }
       };
@@ -254,38 +323,56 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
         if (socket !== next || closed) return;
         setLogsLoading(false);
       };
-      next.onclose = () => {
+      next.onclose = (event) => {
         if (socket !== next || closed) return;
         socket = null;
         setLogsLoading(false);
+        if (event?.code === 1001 && (event.reason === "Cluster disconnected" || event.reason === "KubeDeck is shutting down")) {
+          if (flush !== null) window.clearTimeout(flush);
+          commit();
+          setPaused(true);
+          setLogsFollow(false);
+          return;
+        }
         // A dropped stream is retried while follow is still on - after 1s, then
         // 2, 5, 10 and 30s while it keeps failing; turning follow off, or leaving
         // the tab, stops it for good. A finished one is not retried: kubectl
         // would end again at once. Refresh, or toggling follow, starts it again.
+        if (event?.code === 1008) {
+          setPaused(true);
+          setLogsFollow(false);
+          return;
+        }
         if (finished) return;
-        reconnect = window.setTimeout(connect, LOG_STREAM_RETRY_DELAYS_MS[Math.min(failures, LOG_STREAM_RETRY_DELAYS_MS.length - 1)]);
+        setReconnecting(true);
+        reconnect = window.setTimeout(connect, LOG_STREAM_RETRY_DELAYS_MS[failures]);
+        failures = Math.min(failures + 1, LOG_STREAM_RETRY_DELAYS_MS.length - 1);
       };
     };
 
     connect();
     return () => {
-      closed = true;
       if (flush !== null) window.clearTimeout(flush);
+      // The cluster status can reach the viewer before the socket close event.
+      if (!connectedRef.current && streamSource === activeSource.current) commit();
+      closed = true;
       if (reconnect !== null) window.clearTimeout(reconnect);
+      setReconnecting(false);
       if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
       setLogsLoading(false);
     };
-  }, [api, clusterId, podUid, podName, podNamespace, streaming, streamContainer, logsTail, logsTimestamps, logsPrevious, logsRefreshToken, setContent, setError]);
+  }, [api, connected, paused, clusterId, podUid, podName, podNamespace, streaming, streamContainer, logsTail, logsTimestamps, logsPrevious, logsRefreshToken, setContent, setError]);
 
   async function downloadFullLogs(save = downloadTextFile) {
-    if (!pod || downloadRef.current) return;
+    if (!connected || !pod || downloadRef.current) return;
     const controller = new AbortController();
     downloadRef.current = controller;
     setLogsDownloadLoading(true);
-    setError(null);
+    setDownloadError(null);
     try {
       const options = {
         all: true,
+        uid: podUid,
         previous: logsPrevious,
         timestamps: logsTimestamps,
         container: (isDeploymentResource ? logsContainer : streamContainer) || undefined,
@@ -296,7 +383,7 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
         : await api.podLogs(clusterId, namespace, pod.name, options, controller.signal);
       if (!controller.signal.aborted) save(`${pod.name}${isDeploymentResource ? ".deployment" : ""}.full.log`, text);
     } catch (err) {
-      if (!controller.signal.aborted && !isAbortError(err)) setError(toErrorInfo(err));
+      if (!controller.signal.aborted && !isAbortError(err)) setDownloadError(toErrorInfo(err));
     } finally {
       if (downloadRef.current === controller) {
         downloadRef.current = null;
@@ -306,8 +393,10 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
   }
 
   return {
+    paused: paused || streamEnded,
     logsLoading,
     logsDownloadLoading,
+    downloadError,
     logsTail,
     setLogsTail,
     logsPrevious,
@@ -315,7 +404,12 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
     logsTimestamps,
     setLogsTimestamps,
     logsFollow,
-    setLogsFollow,
+    reconnecting,
+    setLogsFollow: (enabled: boolean) => {
+      if (!connected) return;
+      if (enabled) setPaused(false);
+      setLogsFollow(enabled);
+    },
     logsQuery,
     setLogsQuery,
     logsFilterMatches,
@@ -328,6 +422,10 @@ export function usePodDrawerLogs({ api, clusterId, pod, resource, tab, currentOb
     deploymentLogPods,
     deploymentLogContainers,
     downloadFullLogs,
-    refreshLogs: () => setLogsRefreshToken((current) => current + 1),
+    refreshLogs: () => {
+      if (!connected) return;
+      setPaused(false);
+      setLogsRefreshToken((current) => current + 1);
+    },
   };
 }

@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useLayoutEffect } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import type { ApiClient } from "../api";
 import type { Cluster, ResourceRow } from "../types";
@@ -7,6 +7,25 @@ const NODE_DISK_CONCURRENCY = 12;
 // Matches the backend cache window: node filesystems fill over hours, and a
 // shorter window only buys a kubelet round trip per node on every visit.
 const NODE_DISK_CACHE_TTL_MS = 300_000;
+const NODE_DISK_RETRY_MS = 30_000;
+
+// Each reading replaces the entire previous sample, including missing fields.
+// Otherwise a failed refresh leaves the old percent and tooltip on screen.
+function diskSample(name: string, data?: ResourceRow): ResourceRow {
+  return {
+    uid: "",
+    name,
+    diskLoading: false,
+    diskMetricsUnavailable: !data,
+    diskUsage: data?.diskUsage,
+    diskUsageRaw: data?.diskUsageRaw,
+    diskAvailable: data?.diskAvailable,
+    diskAvailableRaw: data?.diskAvailableRaw,
+    diskObservedCapacity: data?.diskObservedCapacity,
+    diskObservedCapacityRaw: data?.diskObservedCapacityRaw,
+    diskUsagePercent: data?.diskUsagePercent,
+  };
+}
 
 interface Options {
   api: ApiClient | null;
@@ -21,10 +40,20 @@ export function useNodeDiskUsage({ api, activeCluster, resourceTab, setRows }: O
   const activeClusterIdRef = useRef<string | null>(null);
   activeClusterIdRef.current = activeCluster?.id ?? null;
 
+  const scope = useRef(new AbortController());
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    scope.current = controller;
+    return () => {
+      controller.abort();
+      nodeDiskPendingRef.current.clear();
+    };
+  }, [api, activeCluster?.id, resourceTab]);
   const loadVisibleNodeDisk = useCallback(
     (visibleRows: ResourceRow[]) => {
-      if (!api || !activeCluster || resourceTab !== "nodes") return;
+      if (!api || !activeCluster || resourceTab !== "nodes" || activeClusterIdRef.current !== activeCluster.id) return;
       const clusterId = activeCluster.id;
+      const { signal } = scope.current;
       const now = Date.now();
       // Readings still fresh in the cache. Applied together below: a setRows per
       // node re-rendered the whole table once for every cached node in view.
@@ -32,8 +61,8 @@ export function useNodeDiskUsage({ api, activeCluster, resourceTab, setRows }: O
       const queue = visibleRows.filter((row) => {
         const key = `${clusterId}:${String(row.uid || row.name)}`;
         const cached = nodeDiskCacheRef.current.get(key);
-        if (cached && now - cached.at < NODE_DISK_CACHE_TTL_MS) {
-          if (row.diskUsage !== cached.data.diskUsage) fromCache.set(String(row.uid || row.name), cached.data);
+        if (cached && now - cached.at < (cached.data.diskMetricsUnavailable ? NODE_DISK_RETRY_MS : NODE_DISK_CACHE_TTL_MS)) {
+          if (Object.keys(cached.data).some((field) => field !== "name" && field !== "uid" && row[field] !== cached.data[field])) fromCache.set(String(row.uid || row.name), cached.data);
           return false;
         }
         if (nodeDiskPendingRef.current.has(key)) return false;
@@ -65,7 +94,7 @@ export function useNodeDiskUsage({ api, activeCluster, resourceTab, setRows }: O
       // wide cluster paints its disk bars in batches instead of row by row.
       const flush = () => {
         flushHandle = null;
-        if (!rowUpdates.size) return;
+        if (signal.aborted || !rowUpdates.size || activeClusterIdRef.current !== clusterId) return;
         const updates = new Map(rowUpdates);
         rowUpdates.clear();
         setRows((current) => ({
@@ -82,22 +111,22 @@ export function useNodeDiskUsage({ api, activeCluster, resourceTab, setRows }: O
       };
 
       const worker = async () => {
-        while (index < queue.length) {
+        while (!signal.aborted && index < queue.length) {
           const row = queue[index++];
           const identity = String(row.uid || row.name);
           const cacheKey = `${clusterId}:${identity}`;
+          let sample: ResourceRow;
           try {
-            const data = await api.resourceMetrics(clusterId, "nodes", "_cluster", String(row.name));
-            nodeDiskCacheRef.current.set(cacheKey, { at: Date.now(), data });
-            if (activeClusterIdRef.current !== clusterId) continue;
-            scheduleUpdate(identity, { ...data, diskLoading: false });
+            const data = await api.resourceMetrics(clusterId, "nodes", "_cluster", String(row.name), signal, row.uid);
+            sample = diskSample(row.name, data);
           } catch {
-            nodeDiskCacheRef.current.set(cacheKey, { at: Date.now(), data: { uid: "", name: String(row.name), diskMetricsUnavailable: true } });
-            if (activeClusterIdRef.current !== clusterId) continue;
-            scheduleUpdate(identity, { uid: "", name: String(row.name), diskLoading: false, diskMetricsUnavailable: true });
+            sample = diskSample(row.name);
           } finally {
-            nodeDiskPendingRef.current.delete(cacheKey);
+            if (!signal.aborted) nodeDiskPendingRef.current.delete(cacheKey);
           }
+          if (signal.aborted) return;
+          nodeDiskCacheRef.current.set(cacheKey, { at: Date.now(), data: sample });
+          if (activeClusterIdRef.current === clusterId) scheduleUpdate(identity, sample);
         }
       };
       // Each node costs its own `kubectl get --raw .../stats/summary` process, so

@@ -7,6 +7,7 @@ import { clusterCommand } from "../kubectl/clusterCommand";
 import { KubectlError } from "../kubectl/errors";
 import type { KubectlRunner } from "../kubectl/runner";
 import { confirmationString, decodePathPart, isRecord, RequestValidationError, validateIdentifier } from "../validation";
+import { confirmedUid } from "./guardedDelete";
 import { writeRouteError } from "./routeErrors";
 
 export const MAX_APPLY_YAML_BYTES = 5 * 1024 * 1024;
@@ -15,6 +16,9 @@ const TEXT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const YAML_COMMAND_TIMEOUT_SECONDS = 45;
 
 interface OperationConfirmation {
+  uid?: unknown;
+  kind?: unknown;
+  apiVersion?: unknown;
   clusterId?: unknown;
   action?: unknown;
   typedName?: unknown;
@@ -29,6 +33,9 @@ interface YamlRequestPayload {
 }
 
 export interface YamlApplyTarget {
+  uid?: string;
+  resourceVersion?: string;
+  apiVersion: string;
   kind: string;
   namespace: string;
   name: string;
@@ -69,7 +76,8 @@ export function parseYamlApplyTarget(payload: string): YamlApplyTarget {
   let parsedDocuments;
 
   try {
-    parsedDocuments = parseAllDocuments(payload, { uniqueKeys: true });
+    // Kubernetes resolves YAML merges before checking for lists. Inspect inherited items too.
+    parsedDocuments = parseAllDocuments(payload, { uniqueKeys: true, merge: true });
   } catch (error) {
     throw new RequestValidationError(400, "INVALID_YAML", yamlParseErrorMessage(error));
   }
@@ -132,10 +140,15 @@ export function parseYamlApplyTarget(payload: string): YamlApplyTarget {
     namespace = validateIdentifier(namespace, "metadata.namespace");
   }
 
+  const apiVersion = typeof value.apiVersion === "string" ? value.apiVersion.trim() : "";
+  if (!apiVersion) throw new RequestValidationError(400, "INVALID_YAML_API_VERSION", "YAML apiVersion is required");
   return {
+    apiVersion,
     kind,
     namespace,
     name,
+    ...(typeof metadataValue.resourceVersion === "string" ? { resourceVersion: metadataValue.resourceVersion } : {}),
+    ...(typeof metadataValue.uid === "string" ? { uid: metadataValue.uid } : {}),
     documentCount: documents.length,
   };
 }
@@ -165,12 +178,17 @@ export function requireYamlApplyConfirmation(confirmation: OperationConfirmation
     throw new RequestValidationError(400, "CONFIRMATION_RESOURCE_MISMATCH", "Confirmation resource does not match request");
   }
 
-  const namespace = confirmationString(confirmation.namespace) || target.namespace;
+  const originalVersion = confirmationString(confirmation.apiVersion);
+  const group = (version: string) => (version.includes("/") ? version.split("/")[0] : "");
+  if (confirmationString(confirmation.kind) !== target.kind || !originalVersion || group(originalVersion) !== group(target.apiVersion)) {
+    throw new RequestValidationError(400, "CONFIRMATION_TYPE_MISMATCH", "YAML kind and API group must match the original resource");
+  }
+  const namespace = confirmationString(confirmation.namespace);
   if (namespace !== target.namespace) {
     throw new RequestValidationError(400, "CONFIRMATION_NAMESPACE_MISMATCH", "Confirmation namespace does not match request");
   }
 
-  const name = confirmationString(confirmation.name) || target.name;
+  const name = confirmationString(confirmation.name);
   if (name !== target.name) {
     throw new RequestValidationError(400, "CONFIRMATION_NAME_MISMATCH", "Confirmation name does not match request");
   }
@@ -208,7 +226,7 @@ function writePlainText(response: ServerResponse, body: string): void {
 async function executeDryRun(request: IncomingMessage, response: ServerResponse, clusterId: string, configStore: ConfigStore, auditStore: AuditStore, runner: KubectlRunner): Promise<void> {
   const payload = await readYamlPayload(request);
   const payloadBytes = ensureYamlSize(payload.yaml);
-  const command = yamlCommand(configStore, clusterId, ["apply", "--dry-run=server", "-f", "-", "-o", "yaml"], payload.yaml);
+  const command = yamlCommand(configStore, clusterId, ["replace", "--dry-run=server", "-f", "-", "-o", "yaml"], payload.yaml);
 
   try {
     const result = await runner.run(command);
@@ -251,7 +269,15 @@ async function executeApply(
   const target = parseYamlApplyTarget(payload.yaml);
   requireYamlApplyConfirmation(payload.confirmation, clusterId, target);
 
-  const command = yamlCommand(configStore, clusterId, ["apply", "-f", "-"], payload.yaml);
+  const uid = confirmedUid(payload.confirmation?.uid);
+  if (target.uid !== uid) throw new RequestValidationError(409, "UID_MISMATCH", "The YAML must keep the original UID.");
+  if (!target.resourceVersion?.trim()) throw new RequestValidationError(409, "VERSION_REQUIRED", "Reload the object and retain metadata.resourceVersion.");
+  const group = target.apiVersion.includes("/") ? target.apiVersion.split("/")[0] : "";
+  const resource = target.kind.toLowerCase() + (group ? "." + group : "");
+  if (!/^[a-z][a-z0-9.-]*$/.test(resource) || target.name.startsWith("-")) throw new RequestValidationError(400, "INVALID_IDENTIFIER", "Invalid YAML object identifier");
+  const read = clusterCommand(configStore, clusterId, ["get", resource, target.name, ...(target.namespace === "_cluster" ? [] : ["-n", target.namespace]), "-o", "jsonpath={.metadata.uid}"], 15, 4096);
+  if ((await runner.run(read)).stdout.trim() !== uid) throw new RequestValidationError(409, "UID_MISMATCH", "The object was replaced. Reopen it before applying changes.");
+  const command = yamlCommand(configStore, clusterId, ["replace", "-f", "-"], payload.yaml);
 
   try {
     const result = await runner.run(command);

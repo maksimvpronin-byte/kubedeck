@@ -112,3 +112,19 @@ test("single Pod delete and restart identify the exact scope and show only their
     view.unmount();
   }
 });
+
+test("YAML confirmation identifies the cluster and namespace and offers no shell command", () => {
+  const { YamlApplyConfirmModal } = loadComponent("components/PodDrawerModals.tsx", { "../../shared/resourceDelete": args });
+  for (const ns of ["dev", "prod", "_cluster"]) {
+    const view = mount(React.createElement(YamlApplyConfirmModal, { clusterId: "cluster-1", clusterName: "West", resource: "configmaps", row: { name: "web", namespace: ns }, t: (k) => k }));
+    try {
+      const text = view.text(".confirm-body");
+      assert.match(text, /configmaps\/web/);
+      assert.match(text, /West \(cluster-1\)/);
+      assert.ok(text.includes(ns === "_cluster" ? "drawer.modal.clusterScoped" : "drawer.modal.namespace: " + ns));
+      assert.doesNotMatch(text, /kubectl apply/);
+    } finally {
+      view.unmount();
+    }
+  }
+});

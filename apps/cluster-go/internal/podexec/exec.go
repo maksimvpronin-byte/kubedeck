@@ -24,7 +24,7 @@ import (
 	"k8s.io/client-go/transport/websocket"
 )
 
-type Request struct{ Namespace, Name, Container, Shell, Command string }
+type Request struct{ Namespace, Name, Container, Shell, Command, UID string }
 type Result struct {
 	Stdout     string `json:"stdout"`
 	Stderr     string `json:"stderr"`

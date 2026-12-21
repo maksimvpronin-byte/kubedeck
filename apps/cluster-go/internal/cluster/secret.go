@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-type SecretRequest struct{ Operation, Namespace, Name, Key, Encoded string }
+type SecretRequest struct{ Operation, Namespace, Name, Key, Encoded, UID, ResourceVersion string }
 
 func (c *Client) Secret(ctx context.Context, in SecretRequest) (any, int) {
 	if in.Name == "" || in.Namespace == "" {
@@ -20,6 +20,9 @@ func (c *Client) Secret(ctx context.Context, in SecretRequest) (any, int) {
 	}
 	raw, err := c.objects.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace(in.Namespace).Get(ctx, in.Name, metav1.GetOptions{})
 	if err != nil {
+		if apierrors.IsUnauthorized(err) {
+			return nil, http.StatusUnauthorized
+		}
 		if apierrors.IsForbidden(err) {
 			return nil, 403
 		}
@@ -35,21 +38,21 @@ func (c *Client) Secret(ctx context.Context, in SecretRequest) (any, int) {
 	value, ok := data[in.Key]
 	switch in.Operation {
 	case "keys":
-		return map[string]any{"type": raw.Object["type"], "immutable": raw.Object["immutable"], "data": data}, 200
+		return map[string]any{"metadata": map[string]string{"uid": string(raw.GetUID()), "resourceVersion": raw.GetResourceVersion()}, "type": raw.Object["type"], "immutable": raw.Object["immutable"], "data": data}, 200
 	case "reveal":
 		if !ok {
 			return nil, 410
 		}
-		return map[string]any{"data": map[string]string{in.Key: value}}, 200
+		return map[string]any{"metadata": map[string]string{"uid": string(raw.GetUID()), "resourceVersion": raw.GetResourceVersion()}, "data": map[string]string{in.Key: value}}, 200
 	case "update":
+		if strings.TrimSpace(in.UID) == "" || strings.TrimSpace(in.ResourceVersion) == "" || string(raw.GetUID()) != in.UID || raw.GetResourceVersion() != in.ResourceVersion {
+			return nil, http.StatusConflict
+		}
 		if raw.Object["immutable"] == true {
 			return nil, 423
 		}
 		if !ok {
 			return nil, 410
-		}
-		if strings.TrimSpace(raw.GetResourceVersion()) == "" {
-			return nil, 409
 		}
 		decoded, err := base64.StdEncoding.Strict().DecodeString(in.Encoded)
 		if err != nil || len(decoded) > 2<<20 || base64.StdEncoding.EncodeToString(decoded) != in.Encoded {
@@ -77,7 +80,7 @@ func (c *Client) Secret(ctx context.Context, in SecretRequest) (any, int) {
 			return nil, 504
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode == 409 || resp.StatusCode == 403 || resp.StatusCode == 404 {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == 409 || resp.StatusCode == 403 || resp.StatusCode == 404 {
 			return nil, resp.StatusCode
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {

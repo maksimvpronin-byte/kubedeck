@@ -118,7 +118,7 @@ test("workspace callbacks do not create renderer update loops", () => {
   const terminal = fs.readFileSync(path.join(rendererRoot, "components/TerminalTab.tsx"), "utf8");
   const app = fs.readFileSync(path.join(rendererRoot, "App.tsx"), "utf8");
   assert.match(drawer, /onTabChangeRef\.current\?\.\(tab\), \[tab\]/);
-  assert.match(drawer, /onDirtyChangeRef\.current\?\.\(yamlChanged\)/);
+  assert.match(drawer, /onDirtyChangeRef\.current\?\.\(yamlChanged \|\| secretDirty\)/);
   assert.match(terminal, /onStatusChangeRef\.current\?\.\(status\), \[status\]/);
   assert.match(app, /target\.drawerTab === drawerTab \? current/);
 });

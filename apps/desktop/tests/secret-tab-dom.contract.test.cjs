@@ -32,14 +32,23 @@ function keyInfo(key, encoded, extra = {}) {
 
 function secretApi(overrides = {}) {
   const calls = [];
+  const stored = new Map([
+    ["DATABASE_URL", b64(VALUE)],
+    ["keystore.p12", BINARY],
+  ]);
   const answers = {
     secretKeys: async () => ({
+      uid: "secret-1",
+      resourceVersion: "10",
       type: "Opaque",
       immutable: false,
-      keys: [keyInfo("DATABASE_URL", b64(VALUE)), keyInfo("keystore.p12", BINARY, { binary: true, utf8: false })],
+      keys: [keyInfo("DATABASE_URL", stored.get("DATABASE_URL")), keyInfo("keystore.p12", stored.get("keystore.p12"), { binary: true, utf8: false })],
     }),
     revealSecret: async (_cluster, _ns, _name, key) => ({ key, value: VALUE, decodedBytes: VALUE.length, binary: false }),
-    updateSecret: async () => ({ ok: true }),
+    updateSecret: async (_c, _ns, _name, key, value) => {
+      stored.set(key, value);
+      return { ok: true };
+    },
     auditSecretCopy: async () => ({ ok: true }),
     ...overrides,
   };
@@ -114,7 +123,7 @@ test("the eye decodes a value to text, audited once, and back to base64", async 
   await s.decode("DATABASE_URL");
 
   assert.equal(s.textarea("DATABASE_URL").value, VALUE);
-  assert.deepEqual(s.named("revealSecret")[0].args, ["cluster-a", "default", "app-secrets", "DATABASE_URL"]);
+  assert.deepEqual(s.named("revealSecret")[0].args, ["cluster-a", "default", "app-secrets", "DATABASE_URL", { uid: "secret-1", resourceVersion: "10" }]);
   assert.equal(s.row("DATABASE_URL").querySelector(".secret-format-chip").textContent, "text");
 
   await s.click(s.button("DATABASE_URL", "Show as base64"));
@@ -156,7 +165,7 @@ test("Save writes a text edit at once, as base64, with no confirmation", async (
   assert.ok(!s.view.first('[role="dialog"]'), "Save does not ask");
   const write = s.named("updateSecret")[0];
   assert.ok(write, "Save writes at once");
-  assert.deepEqual(write.args, ["cluster-a", "default", "app-secrets", "DATABASE_URL", b64("postgres://kubedeck:роторот@db.internal:5432/app")]);
+  assert.deepEqual(write.args, ["cluster-a", "default", "app-secrets", "DATABASE_URL", b64("postgres://kubedeck:роторот@db.internal:5432/app"), { uid: "secret-1", resourceVersion: "10" }]);
   assert.equal(s.named("secretKeys").length, 2, "the keys are read again after the write");
   assert.ok(s.row("DATABASE_URL").textContent.includes("Saved to the cluster"));
 });
@@ -210,7 +219,7 @@ test("a failed save keeps the edit and shows why", async (t) => {
 
 test("an immutable Secret is shown read-only, with no Save", async (t) => {
   const s = await secretTab(t, {
-    secretKeys: async () => ({ type: "Opaque", immutable: true, keys: [keyInfo("DATABASE_URL", b64(VALUE))] }),
+    secretKeys: async () => ({ uid: "immutable", resourceVersion: "1", type: "Opaque", immutable: true, keys: [keyInfo("DATABASE_URL", b64(VALUE))] }),
   });
 
   assert.equal(s.textarea("DATABASE_URL").readOnly, true, "the API would refuse the write, so the field must not invite it");
@@ -256,7 +265,7 @@ test("leaving a Secret drops its unsaved edit without asking, and shows nothing 
   const s = await secretTab(t_, {
     secretKeys: async (_cluster, _ns, name) => {
       if (refuse) throw new Error(`secrets "${name}" is forbidden`);
-      return { type: "Opaque", immutable: false, keys: [keyInfo("DATABASE_URL", b64(VALUE))] };
+      return { uid: "one", resourceVersion: "1", type: "Opaque", immutable: false, keys: [keyInfo("DATABASE_URL", b64(VALUE))] };
     },
   });
   await s.decode("DATABASE_URL");
@@ -288,4 +297,212 @@ test("the base64 codec goes by bytes and refuses what the backend refuses", () =
   assert.equal(codec.canonicalSecretBase64(""), "", "an empty value is a value");
   const large = Buffer.alloc(200_000, 7).toString("base64");
   assert.equal(codec.encodeSecretText(Buffer.from(large, "base64").toString("latin1")).length > 0, true, "a large value does not overflow the stack");
+});
+
+test("permission loss drops decoded values and drafts", async (t) => {
+  const s = await secretTab(t, {
+    updateSecret: async () => {
+      throw new Error("Forbidden");
+    },
+  });
+  await s.decode("DATABASE_URL");
+  await type(s.textarea("DATABASE_URL"), "draft");
+  await s.save("DATABASE_URL");
+  assert.equal(s.view.all("textarea").length, 0);
+  assert.match(s.view.container.textContent, /Forbidden/);
+});
+test("same-name replacement gets a fresh Secret editor", async (t) => {
+  let uid = "secret-1";
+  const s = await secretTab(t, { secretKeys: async () => ({ uid, resourceVersion: "1", keys: [keyInfo("DATABASE_URL", b64(uid))] }) });
+  await type(s.textarea("DATABASE_URL"), b64("draft"));
+  uid = "secret-2";
+  await React.act(async () =>
+    s.view.update(React.createElement(SecretTab, { api: s.api, clusterId: "cluster-a", row: { name: "app-secrets", namespace: "default", uid }, copyLabel: "Copy", t: translate })),
+  );
+  assert.equal(s.textarea("DATABASE_URL").value, b64(uid));
+});
+test("saving another key does not silently rebase a conflicting draft", async (t) => {
+  let version = 0;
+  const s = await secretTab(t, { secretKeys: async () => ({ uid: "secret-1", resourceVersion: String(++version), keys: [keyInfo("A", b64("a")), keyInfo("B", b64("b" + version))] }) });
+  for (const k of ["A", "B"]) await type(s.textarea(k), b64("draft"));
+  await s.save("A");
+  assert.equal(s.textarea("B").value, b64("draft"));
+  assert.equal(s.button("B", "Save").disabled, true);
+});
+test("timeout after a successful write preserves other drafts through retry without repeating the write", async (t) => {
+  let reads = 0;
+  const s = await secretTab(t, {
+    secretKeys: async () => {
+      if (++reads === 2) throw Error("timeout");
+      return { uid: "x", resourceVersion: String(reads), keys: [keyInfo("A", b64(reads === 1 ? "a" : "draft")), keyInfo("B", b64("b"))] };
+    },
+  });
+  for (const k of ["A", "B"]) await type(s.textarea(k), b64("draft"));
+  await s.save("A");
+  assert.equal(s.textarea("B").value, b64("draft"));
+  assert.equal(s.button("B", "Save").disabled, true);
+  await s.click(s.view.first(".async-action-button"));
+  assert.equal(s.textarea("B").value, b64("draft"));
+  assert.equal(s.button("B", "Save").disabled, false);
+  assert.equal(s.named("updateSecret").length, 1);
+  await s.save("B");
+  assert.equal(s.named("updateSecret")[1].args.at(-1).resourceVersion, "3");
+});
+test("access denial on refresh still clears all drafts", async (t) => {
+  let reads = 0;
+  const s = await secretTab(t, {
+    secretKeys: async () => {
+      if (reads++) throw Error("403 Forbidden");
+      return { uid: "x", resourceVersion: "1", keys: [keyInfo("A", b64("a"))] };
+    },
+  });
+  await type(s.textarea("A"), b64("draft"));
+  await s.click(s.view.first(".async-action-button"));
+  assert.equal(s.view.all("textarea").length, 0);
+});
+test("manual refresh after a conflict keeps the local edit and blocks a stale write", async (t) => {
+  let version = 0;
+  const s = await secretTab(t, {
+    secretKeys: async () => ({ uid: "x", resourceVersion: String(++version), keys: [keyInfo("A", b64("remote" + version))] }),
+    updateSecret: async () => {
+      throw Error("Conflict");
+    },
+  });
+  await type(s.textarea("A"), b64("draft"));
+  await s.save("A");
+  await s.click(s.view.first(".async-action-button"));
+  assert.equal(s.textarea("A").value, b64("draft"));
+  assert.equal(s.button("A", "Save").disabled, true);
+  await s.click(s.row("A").querySelector(".secret-key-note button"));
+  assert.equal(s.textarea("A").value, b64("remote2"));
+});
+test("a key removed during another write remains copyable until discarded", async (t) => {
+  let version = 0;
+  const s = await secretTab(t, { secretKeys: async () => ({ uid: "x", resourceVersion: String(++version), keys: [keyInfo("A", b64("a")), ...(version === 1 ? [keyInfo("B", b64("b"))] : [])] }) });
+  for (const k of ["A", "B"]) await type(s.textarea(k), b64("draft"));
+  await s.save("A");
+  assert.equal(s.textarea("B").value, b64("draft"));
+  assert.ok(s.textarea("B").readOnly);
+  assert.equal(s.button("B", "Save").disabled, true);
+  assert.equal(s.button("B", translate("secret.copyBase64")).disabled, false);
+  await s.click(s.row("B").querySelector(".secret-key-note button"));
+  assert.equal(s.row("B"), undefined);
+});
+
+test("a read after saving B masks a rotated A until another audited decode", async (t) => {
+  let n = 0;
+  const s = await secretTab(t, {
+    revealSecret: async () => ({ key: "A", value: n === 1 ? "old" : "rotated", binary: false }),
+    secretKeys: async () => ({ uid: "x", resourceVersion: String(++n), keys: [keyInfo("A", b64(n === 1 ? "old" : "rotated")), keyInfo("B", b64(n === 1 ? "b" : "saved"))] }),
+  });
+  await s.decode("A");
+  await type(s.textarea("B"), b64("saved"));
+  await s.save("B");
+  assert.equal(s.textarea("A").value, b64("rotated"));
+  await s.decode("A");
+  assert.equal(s.named("revealSecret").length, 2);
+  assert.equal(s.textarea("A").value, "rotated");
+});
+test("discarding a decoded draft after refresh never reveals the replacement value", async (t) => {
+  let n = 0;
+  const s = await secretTab(t, {
+    revealSecret: async () => ({ key: "A", value: n === 1 ? "old" : "rotated", binary: false }),
+    secretKeys: async () => ({ uid: "x", resourceVersion: String(++n), keys: [keyInfo("A", b64(n === 1 ? "old" : "new"))] }),
+  });
+  await s.decode("A");
+  await type(s.textarea("A"), "draft");
+  await s.click(s.view.first(".async-action-button"));
+  await s.click(s.row("A").querySelector(".secret-key-note button"));
+  assert.equal(s.textarea("A").value, b64("new"));
+});
+test("post-write mismatch retains the draft without a success badge, including retry and removal", async (t) => {
+  for (const outcome of ["other", "original", null, "retry"]) {
+    let n = 0;
+    const s = await secretTab(t, {
+      secretKeys: async () => {
+        n++;
+        if (outcome === "retry" && n === 2) throw Error("timeout");
+        return { uid: "x", resourceVersion: String(n), keys: n > 1 && outcome === null ? [] : [keyInfo("A", b64(n === 1 ? "original" : outcome))] };
+      },
+    });
+    await type(s.textarea("A"), b64("mine"));
+    await s.save("A");
+    if (outcome === "retry") await s.click(s.view.first(".async-action-button"));
+    assert.equal(s.textarea("A").value, b64("mine"));
+    assert.ok(s.button("A", "Save").disabled);
+    assert.equal(s.row("A").querySelector(".is-success"), null);
+    assert.ok(s.row("A").textContent.includes(translate("secret.conflict")));
+  }
+});
+test("a matching live value finishes a draft so the next change has a fresh origin", async (t) => {
+  let n = 0;
+  const s = await secretTab(t, { secretKeys: async () => ({ uid: "x", resourceVersion: String(++n), keys: [keyInfo("A", b64(n === 1 ? "old" : "new"))] }) });
+  await type(s.textarea("A"), b64("new"));
+  await s.click(s.view.first(".async-action-button"));
+  assert.equal(s.row("A").querySelector(".secret-key-note"), null);
+  await type(s.textarea("A"), b64("next"));
+  assert.equal(s.button("A", "Save").disabled, false);
+  await s.save("A");
+  assert.equal(s.named("updateSecret")[0].args.at(-1).resourceVersion, "2");
+});
+test("a removed key does not clear drafts on unrelated keys", async (t) => {
+  const s = await secretTab(t, {
+    revealSecret: async () => {
+      throw { code: "SECRET_KEY_NOT_FOUND", message: "Secret key was not found" };
+    },
+  });
+  await type(s.textarea("keystore.p12"), "AAAA");
+  await s.decode("DATABASE_URL");
+  assert.equal(s.textarea("keystore.p12").value, "AAAA");
+  assert.equal(s.textarea("DATABASE_URL").value, b64(VALUE));
+});
+test("a mismatched reveal cannot display stale plaintext", async (t) => {
+  const s = await secretTab(t, { revealSecret: async () => ({ key: "DATABASE_URL", value: "rotated", binary: false }) });
+  await s.decode("DATABASE_URL");
+  assert.equal(s.textarea("DATABASE_URL").value, b64(VALUE));
+  assert.ok(s.view.container.textContent.includes(translate("secret.changedBeforeReveal")));
+});
+
+for (const eol of ["\r\n", "\r", "\n", "mixed"]) {
+  test("Secret text editing preserves " + JSON.stringify(eol), async (t) => {
+    const key = "DATABASE_URL",
+      text = eol === "mixed" ? "a\nb\r\nc" : "a" + eol + "b" + eol;
+    const s = await secretTab(t, { secretKeys: async () => ({ uid: "u", resourceVersion: "7", keys: [keyInfo(key, b64(text))] }), revealSecret: async () => ({ key, value: text }) });
+    await s.decode(key);
+    const input = s.textarea(key);
+    if (eol === "mixed") {
+      assert.ok(input.readOnly);
+      await s.click(s.button(key, "Show as base64"));
+      assert.equal(s.textarea(key).value, b64(text));
+      assert.equal(s.textarea(key).readOnly, false);
+      return;
+    }
+    await type(input, input.value + "c");
+    await s.save(key);
+    assert.equal(s.named("updateSecret")[0].args[4], b64(text + "c"));
+  });
+}
+
+test("refresh after UID replacement keeps only the detached user draft", async (t) => {
+  let n = 0;
+  const s = await secretTab(t, { secretKeys: async () => ({ uid: "uid" + ++n, resourceVersion: String(n), keys: [keyInfo("A", b64("remote" + n)), keyInfo("B", b64("other"))] }) });
+  await type(s.textarea("A"), b64("draft"));
+  await s.click(s.view.first(".async-action-button"));
+  assert.equal(s.textarea("A").value, b64("draft"));
+  assert.equal(s.view.all("textarea").length, 1);
+  assert.equal(s.button("A", "Save").disabled, true);
+});
+
+test("expired authentication clears revealed Secret data on refresh", async (t) => {
+  let reads = 0;
+  const s = await secretTab(t, {
+    secretKeys: async () => {
+      if (reads++) throw new Error("Unauthorized Secret access. Sign in again.");
+      return { uid: "x", resourceVersion: "1", keys: [keyInfo("DATABASE_URL", b64(VALUE))] };
+    },
+  });
+  await s.decode("DATABASE_URL");
+  assert.equal(s.textarea("DATABASE_URL").value, VALUE);
+  await s.click(s.view.first(".async-action-button"));
+  assert.equal(s.view.all("textarea").length, 0);
 });

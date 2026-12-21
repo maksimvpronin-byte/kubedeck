@@ -14,7 +14,7 @@ func (registry *clusterRegistry) operation(w http.ResponseWriter, r *http.Reques
 	registry.mu.Lock()
 	entry, ok := registry.clients[r.URL.Query().Get("generation")]
 	registry.mu.Unlock()
-	if !ok || entry.lifetime.Err() != nil {
+	if !ok || entry.lifetime.Err() != nil || !entry.current() {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
@@ -24,8 +24,8 @@ func (registry *clusterRegistry) operation(w http.ResponseWriter, r *http.Reques
 	defer stop()
 	w.Header().Set("Content-Type", "application/json")
 	if r.URL.Path == "/node-scheduling" {
-		var input struct{ Name, Action string }
-		if entry.client == nil || entry.lifetime.Err() != nil {
+		var input struct{ Name, Action, UID string }
+		if entry.client == nil || entry.lifetime.Err() != nil || !entry.current() {
 			w.WriteHeader(503)
 			return
 		}
@@ -35,7 +35,7 @@ func (registry *clusterRegistry) operation(w http.ResponseWriter, r *http.Reques
 		}
 		ctx, done := context.WithTimeout(ctx, 30*time.Second)
 		defer done()
-		_ = json.NewEncoder(w).Encode(entry.client.SetUnschedulable(ctx, input.Name, input.Action == "cordon"))
+		_ = json.NewEncoder(w).Encode(entry.client.SetUnschedulable(ctx, input.Name, input.UID, input.Action == "cordon"))
 		return
 	}
 	if r.URL.Path == "/bulk-plan" {
@@ -89,5 +89,9 @@ func runWrite(ctx context.Context, w http.ResponseWriter, r *http.Request, entry
 		return
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(335 * time.Second))
+	if !entry.current() {
+		w.WriteHeader(409)
+		return
+	}
 	_ = json.NewEncoder(w).Encode(kubectl.RunWrite(ctx, entry.kubeconfig, input))
 }

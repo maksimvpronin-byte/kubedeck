@@ -7,6 +7,7 @@ import { matchRanges, nextMatchIndex } from "../utils/searchMatches";
 import type { ResourceWorkspaceTab } from "../utils/workspaceTabs";
 import { yamlFoldRegions } from "../utils/yamlFolding";
 import { AsyncActionButton, reloadActionLabels } from "./AsyncActionButton";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { type YamlEditorHandle, YamlSourceEditor } from "./YamlSourceEditor";
 
 const ManifestCompare = lazy(() => import("./ManifestCompare").then((module) => ({ default: module.ManifestCompare })));
@@ -57,6 +58,9 @@ export function YamlTab({
   // reached, and neither the counter nor the highlight may point past the end.
   const currentMatch = matchIndex < matchCount ? matchIndex : -1;
   const reloadFeedback = useAsyncActionFeedback();
+  const [discardAction, setDiscardAction] = useState<"reload" | "reset" | null>(null);
+  const reload = () => void reloadFeedback.run(onReloadFromCluster);
+
   const [compareOpen, setCompareOpen] = useState(false);
   // CodeMirror owns the fold state; this is the mirror it reports back, and the
   // only thing the toolbar needs from it is whether its buttons would still do
@@ -100,6 +104,21 @@ export function YamlTab({
 
   return (
     <>
+      <ConfirmDialog
+        t={t}
+        onClose={() => setDiscardAction(null)}
+        request={
+          discardAction
+            ? {
+                danger: true,
+                title: t("drawer.modal.unsavedTitle"),
+                message: t(discardAction === "reload" ? "yaml.confirmReload" : "yaml.confirmReset"),
+                confirmLabel: t("drawer.modal.discard"),
+                onConfirm: discardAction === "reload" ? reload : onReset,
+              }
+            : null
+        }
+      />
       <div className="yaml-toolbar">
         <div className="yaml-search-row">
           <label className="yaml-search">
@@ -134,12 +153,18 @@ export function YamlTab({
         </div>
         <div className="yaml-action-row">
           <span className="yaml-action-tooltip" data-tooltip="Reset YAML">
-            <button className="icon-button yaml-icon-action" disabled={loading || !yamlChanged || readOnly} onClick={onReset} aria-label="Reset YAML">
+            <button className="icon-button yaml-icon-action" disabled={loading || !yamlChanged || readOnly} onClick={() => setDiscardAction("reset")} aria-label="Reset YAML">
               <RotateCcw size={18} />
             </button>
           </span>
           <span className="yaml-action-tooltip" data-tooltip-align="start" data-tooltip="Reload YAML from cluster">
-            <AsyncActionButton className="icon-button yaml-icon-action" phase={reloadFeedback.phase} labels={labels} disabled={loading} onClick={() => void reloadFeedback.run(onReloadFromCluster)} />
+            <AsyncActionButton
+              className="icon-button yaml-icon-action"
+              phase={reloadFeedback.phase}
+              labels={labels}
+              disabled={loading}
+              onClick={() => (yamlChanged ? setDiscardAction("reload") : reload())}
+            />
           </span>
           <span className="yaml-action-tooltip" data-tooltip="Dry-run YAML">
             <button className="icon-button yaml-icon-action" disabled={loading || yamlDraft.trim() === "" || readOnly} onClick={onDryRun} aria-label="Dry-run YAML">
@@ -186,6 +211,7 @@ export function YamlTab({
         </Suspense>
       ) : null}
       <YamlSourceEditor
+        key={readOnly && !yamlDraft ? "empty-readonly" : "document"}
         value={yamlDraft}
         onChange={setYamlDraft}
         readOnly={readOnly}

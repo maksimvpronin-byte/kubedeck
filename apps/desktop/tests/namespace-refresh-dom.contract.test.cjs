@@ -287,3 +287,12 @@ test("namespaces are not asked again right after an open, and not every table in
   });
   assert.deepEqual(calls, ["cluster-a", "cluster-b"]);
 });
+
+test("background namespace lists cannot silently narrow or widen an explicit scope", async (t) => {
+  const r = await refresher(t, { initialSelectedNamespaces: ["tools", "default"] });
+  for (const names of [["default"], ["new"]]) {
+    r.state.answer = async () => namespaceList(...names);
+    await r.act(() => r.hook().loadNamespaces("cluster-a", true, true));
+    assert.deepEqual(r.hook().selectedNamespaces, ["tools", "default"]);
+  }
+});

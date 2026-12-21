@@ -656,3 +656,66 @@ test("related route scans route CRDs that api-resources reports", async (t) => {
   assert.ok(Array.isArray(gatewayClass.items));
   assert.ok(!commands.some((args) => args[1] === "gatewayclasses.gateway.networking.k8s.io" && args.includes("-n")));
 });
+
+test("Related refuses a replacement PVC before reading its Pods", async (t) => {
+  const { ApiClient } = require("./helpers/renderer.cjs").loadTypeScript("api.ts");
+  let uid = "claim-new";
+  let podLists = 0;
+  const runner = {
+    async runJson({ args }) {
+      if (args[1] === "persistentvolumeclaims") return { metadata: { name: "data", namespace: "default", uid } };
+      podLists++;
+      return { items: [{ metadata: { name: "web", uid: "pod-new", namespace: "default" }, spec: { volumes: [{ persistentVolumeClaim: { claimName: "data" } }] } }] };
+    },
+  };
+  const server = http.createServer((request, response) => {
+    const pathname = new URL(request.url, "http://127.0.0.1").pathname;
+    handleRelatedResourcesRequest(request, response, pathname, fakeConfigStore(), runner, () => {});
+  });
+  const client = new ApiClient(await listen(server), "fixture");
+  t.after(() => close(server));
+  const read = (expected) => client.relatedResources("cluster-1", "persistentvolumeclaims", "default", "data", undefined, expected);
+  await assert.rejects(read("claim-old"), (error) => error.info.code === "UID_MISMATCH");
+  uid = undefined;
+  await assert.rejects(read("claim-old"), (error) => error.info.code === "UID_MISMATCH");
+  assert.equal(podLists, 0);
+  uid = "claim-new";
+  const body = await read(uid);
+  assert.equal(body.items[0].uid, "pod-new");
+  assert.equal(podLists, 1);
+});
+
+test("Related reports how many PVC links were omitted beyond the response limit", async () => {
+  const target = { clusterId: "cluster-1", resource: "persistentvolumeclaims", namespace: "default", name: "data" };
+  const items = Array.from({ length: 200 }, (_, index) => ({
+    metadata: { name: "web-" + index, uid: "pod-" + index, namespace: target.namespace },
+    spec: { volumes: [{ persistentVolumeClaim: { claimName: target.name } }] },
+  }));
+  const claim = { metadata: { name: target.name, namespace: target.namespace }, spec: { volumeName: "disk" } };
+  const runner = { runJson: async ({ args }) => (args[1] === "pods" ? { items } : claim) };
+  const partial = await buildRelatedResourcesResponse(fakeConfigStore(), runner, target);
+  assert.equal(partial.items.length, 200);
+  assert.equal(partial.items.filter((link) => link.resource === "pods").length, 199);
+  assert.equal(partial.omittedCount, 1);
+  items.pop();
+  const complete = await buildRelatedResourcesResponse(fakeConfigStore(), runner, target);
+  assert.equal(complete.items.length, 200);
+  assert.equal(complete.omittedCount, 0);
+});
+
+test("PVC links retain pod UIDs and isolate a namespace literally named all", async () => {
+  const result = await buildRelatedResources({
+    resource: "persistentvolumeclaims",
+    namespace: "all",
+    targetRaw: { metadata: { namespace: "all", name: "data" } },
+    loadItems: async (resource, ns) => {
+      assert.equal(ns, "=all");
+      return ["all", "other"].map((namespace) => ({ metadata: { name: "web", uid: namespace + "-1", namespace }, spec: { volumes: [{ persistentVolumeClaim: { claimName: "data" } }] } }));
+    },
+  });
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(
+    result.items.map((link) => link.uid),
+    ["all-1"],
+  );
+});

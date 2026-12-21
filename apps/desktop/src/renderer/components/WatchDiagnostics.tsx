@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useMemo, useState } from "react";
 import { namespaceRequestScope } from "../../shared/namespaceScope";
 import type { ApiClient } from "../api";
 import type { Cluster, ErrorInfo, WatchSession, WatchStatus } from "../types";
@@ -47,19 +47,22 @@ export function WatchDiagnostics({
   // Polled while Settings is open: a success takes down only an error this
   // panel raised; a failed settings save shown in the same banner stays.
   const ownedError = useOwnedError(onError);
+  const sequence = useRef(0);
   async function loadStatus(options: { quiet?: boolean } = {}) {
     if (!api) return false;
+    const id = ++sequence.current;
     if (!options.quiet) setLoading(true);
     try {
       const next = await api.watchStatus();
+      if (sequence.current !== id) return false;
       setStatus(next);
       ownedError.clear();
       return true;
     } catch (err) {
-      ownedError.report(asErrorInfo(err));
+      if (sequence.current === id) ownedError.report(asErrorInfo(err));
       return false;
     } finally {
-      if (!options.quiet) setLoading(false);
+      if (sequence.current === id) setLoading(false);
     }
   }
 
@@ -74,7 +77,6 @@ export function WatchDiagnostics({
       const result = await api.startWatch(activeCluster.id, resource, namespace);
       setMessage(result.alreadyRunning ? t("watch.alreadyRunning") : t("watch.started"));
       await loadStatus({ quiet: true });
-      ownedError.clear();
     } catch (err) {
       ownedError.report(asErrorInfo(err));
     } finally {
@@ -90,7 +92,6 @@ export function WatchDiagnostics({
       await api.stopWatch(watch.id);
       setMessage(t("watch.stopped"));
       await loadStatus({ quiet: true });
-      ownedError.clear();
     } catch (err) {
       ownedError.report(asErrorInfo(err));
     } finally {
@@ -103,10 +104,9 @@ export function WatchDiagnostics({
     setStoppingAll(true);
     setMessage("");
     try {
-      const result = await api.stopAllWatches();
+      const result = activeCluster ? { stopped: (await Promise.all(visibleWatches.filter((w) => w.status === "running").map((w) => api.stopWatch(w.id)))).length } : await api.stopAllWatches();
       setMessage(`${t("watch.stopped")}: ${result.stopped}`);
       await loadStatus({ quiet: true });
-      ownedError.clear();
     } catch (err) {
       ownedError.report(asErrorInfo(err));
     } finally {
@@ -120,14 +120,17 @@ export function WatchDiagnostics({
   }, [resourceTab]);
 
   useEffect(() => {
-    setNamespaceDraft(currentNamespaceHint);
+    setNamespaceDraft(currentNamespaceHint === "=all" ? "all" : currentNamespaceHint);
   }, [currentNamespaceHint]);
 
   useEffect(() => {
     void loadStatus({ quiet: true });
     if (!api) return undefined;
     const timer = window.setInterval(() => void loadStatus({ quiet: true }), WATCH_STATUS_REFRESH_MS);
-    return () => window.clearInterval(timer);
+    return () => {
+      sequence.current++;
+      window.clearInterval(timer);
+    };
   }, [api]);
 
   return (
@@ -144,7 +147,7 @@ export function WatchDiagnostics({
             onClick={() => void refreshFeedback.run(() => loadStatus())}
             disabled={!api || loading || starting || stoppingAll}
           />
-          <button onClick={() => void stopAllWatches()} disabled={!api || !visibleWatches.length || stoppingAll || starting}>
+          <button onClick={() => void stopAllWatches()} disabled={!api || !runningVisible || stoppingAll || starting}>
             {stoppingAll ? t("watch.stopping") : t("watch.stopAll")}
           </button>
         </div>

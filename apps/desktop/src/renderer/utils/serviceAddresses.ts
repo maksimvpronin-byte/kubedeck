@@ -51,6 +51,7 @@ export function serviceHost(row: ResourceRow): string {
 }
 
 function addressFor(host: string, port: ServicePort): string {
+  if (host.includes(":") && !host.startsWith("[")) host = "[" + host + "]";
   const scheme = portScheme(port);
   return scheme ? `${scheme}://${host}:${port.port}` : `${host}:${port.port}`;
 }
@@ -116,7 +117,7 @@ function mergeByAddress(addresses: ServiceAddress[]): ServiceAddress[] {
 // not their targetPorts or nodePorts, and only TCP ones - port-forward carries
 // nothing else. An ExternalName has no pods behind it to forward to.
 export function forwardableServicePorts(row: ResourceRow): ServicePort[] {
-  if (String(row.type ?? "") === "ExternalName") return [];
+  if (String(row.type ?? "") === "ExternalName" || (row.selector && Object.keys(row.selector).length === 0)) return [];
   const seen = new Set<number>();
   return servicePorts(row).filter((port) => {
     if (port.protocol.toUpperCase() !== "TCP" || !(port.port > 0) || seen.has(port.port)) return false;
@@ -128,7 +129,7 @@ export function forwardableServicePorts(row: ResourceRow): ServicePort[] {
 // What reaches the Service from the machine KubeDeck runs on, which none of the
 // addresses above do. The drawer's port-forward button does the same thing.
 export function portForwardCommand(row: ResourceRow): string {
-  const ports = servicePorts(row);
+  const ports = forwardableServicePorts(row);
   const port = ports[0]?.port;
   if (!port) return "";
   const namespace = String(row.namespace ?? "");

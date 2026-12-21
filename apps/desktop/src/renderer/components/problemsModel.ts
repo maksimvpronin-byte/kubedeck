@@ -70,7 +70,7 @@ export function problemOpenLocator(row: ResourceRow): ResourceRow {
   if (!targetResource || !targetName) return row;
   return {
     ...row,
-    uid: `${targetResource}:${targetNamespace || "_cluster"}:${targetName}`,
+    uid: readString(row, "targetUid") || `${targetResource}:${targetNamespace || "_cluster"}:${targetName}`,
     resource: targetResource,
     kind: targetKind,
     namespace: targetNamespace,

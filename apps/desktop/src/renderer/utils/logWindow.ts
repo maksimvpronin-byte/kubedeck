@@ -52,7 +52,19 @@ export function logSelection(output: HTMLElement) {
   if (start && end) return { start, end };
 }
 
+export function visibleLogText(blocks: VisibleBlock[]) {
+  return blocks.map(({ rows }) => rows.map(({ line }) => line.text).join("\n")).join("\n");
+}
+
 export function selectedLogText(output: HTMLElement, blocks: VisibleBlock[]) {
+  // A whole-pane range has no row endpoints. Native copy would skip unmounted rows.
+  const selected = output.ownerDocument.getSelection();
+  if (selected?.rangeCount === 1) {
+    const range = selected.getRangeAt(0);
+    if (range.startContainer === output && range.startOffset === 0 && range.endContainer === output && range.endOffset === output.childNodes.length) {
+      return visibleLogText(blocks);
+    }
+  }
   const selection = logSelection(output);
   if (!selection) return;
   const { start, end } = selection;

@@ -131,6 +131,8 @@ export function secretKeysPayload(secret: JsonObject, target: SecretRouteTarget)
 
   const metadata = isRecord(secret.metadata) ? secret.metadata : {};
   return {
+    uid: typeof metadata.uid === "string" ? metadata.uid : "",
+    resourceVersion: typeof metadata.resourceVersion === "string" ? metadata.resourceVersion : "",
     type: typeof secret.type === "string" && secret.type ? secret.type : "Opaque",
     immutable: Boolean(secret.immutable ?? false),
     namespace: typeof metadata.namespace === "string" ? metadata.namespace : target.namespace,
@@ -139,12 +141,12 @@ export function secretKeysPayload(secret: JsonObject, target: SecretRouteTarget)
   };
 }
 
-async function readSecretKey(request: IncomingMessage): Promise<string> {
+async function readSecretKey(request: IncomingMessage) {
   const body = await readJsonBody(request, SECRET_REQUEST_MAX_BYTES);
   if (!isRecord(body) || typeof body.key !== "string") {
     throw new RequestValidationError(422, "INVALID_REQUEST", "Request body must contain a secret key");
   }
-  return validateIdentifier(body.key, "secret key", 512);
+  return { key: validateIdentifier(body.key, "secret key", 512), uid: body.uid, resourceVersion: body.resourceVersion };
 }
 
 async function writeSecretKeys(response: ServerResponse, target: SecretRouteTarget, configStore: ConfigStore, runner: KubectlRunner): Promise<void> {
@@ -160,8 +162,14 @@ async function writeSecretReveal(
   auditStore: AuditStore,
   runner: KubectlRunner,
 ): Promise<void> {
-  const key = await readSecretKey(request);
+  const { key, uid, resourceVersion } = await readSecretKey(request);
   const secret = await loadSecretRaw(target, configStore, runner, key);
+  const metadata = isRecord(secret.metadata) ? secret.metadata : {};
+  if (uid !== undefined || resourceVersion !== undefined) {
+    if (typeof uid !== "string" || !uid || metadata.uid !== uid) throw new RequestValidationError(409, "SECRET_REPLACED", "This object has been replaced. Open it again.");
+    if (typeof resourceVersion !== "string" || !resourceVersion || metadata.resourceVersion !== resourceVersion)
+      throw new RequestValidationError(409, "SECRET_CONFLICT", "Data changed. Refresh before decoding.");
+  }
   const data = secretDataMap(secret);
 
   if (!Object.prototype.hasOwnProperty.call(data, key)) {
@@ -219,7 +227,7 @@ async function writeSecretReveal(
 }
 
 async function writeSecretCopy(request: IncomingMessage, response: ServerResponse, target: SecretRouteTarget, auditStore: AuditStore): Promise<void> {
-  const key = await readSecretKey(request);
+  const { key } = await readSecretKey(request);
   auditStore.append({
     action: "secret.copy",
     status: "success",
@@ -267,20 +275,19 @@ async function writeSecretUpdate(
   }
   if (bytes > SECRET_VALUE_MAX_BYTES) throw new RequestValidationError(413, "SECRET_VALUE_TOO_LARGE", "Secret value is too large");
   try {
+    const { uid, resourceVersion } = body;
+    if (typeof uid !== "string" || !uid.trim() || typeof resourceVersion !== "string" || !resourceVersion.trim())
+      throw new RequestValidationError(409, "SECRET_CONFLICT", "Reload the Secret before saving.");
     if (runner.helper) {
       configStore.getCluster(target.clusterId);
-      await runner.helper.secret(target, key, encoded);
+      await runner.helper.secret(target, key, encoded, { uid, resourceVersion });
     } else {
       const secret = await loadSecretRaw(target, configStore, runner);
+      const metadata = isRecord(secret.metadata) ? secret.metadata : {};
+      if (metadata.uid !== uid || metadata.resourceVersion !== resourceVersion) throw new RequestValidationError(409, "SECRET_CONFLICT", "Secret changed since it was opened. Reload before saving.");
       if (secret.immutable === true) throw new RequestValidationError(409, "SECRET_IMMUTABLE", "Immutable Secret cannot be updated");
       const data = secretDataMap(secret);
       if (!Object.hasOwn(data, key)) throw new RequestValidationError(404, "SECRET_KEY_NOT_FOUND", "Secret key was not found");
-      const metadata = isRecord(secret.metadata) ? secret.metadata : {};
-      const resourceVersion = String(metadata.resourceVersion || "");
-      // Without it the write has nothing to lose a race against, so refuse rather
-      // than overwrite whatever the cluster holds now.
-      if (!resourceVersion) throw new RequestValidationError(409, "SECRET_CONFLICT", "Secret was read without a resourceVersion; reload it and try again");
-
       // `kubectl patch --patch-file` opens the path it is given, and has no reading
       // of "-" as standard input, so the patch used to be looked for in a file
       // named "-" and the update always failed. `replace -f -` does read standard

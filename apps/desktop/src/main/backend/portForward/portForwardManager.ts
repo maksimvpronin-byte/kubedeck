@@ -22,6 +22,7 @@ const ERROR_MARKERS = ["unable to listen", "address already in use", "error forw
 export type PortForwardStatus = "starting" | "running" | "stopping" | "stopped" | "failed";
 
 export interface PortForwardStartInput {
+  uid?: string;
   resource: "pod" | "service" | "deployment";
   namespace: string;
   name: string;
@@ -30,6 +31,7 @@ export interface PortForwardStartInput {
 }
 
 interface PortForwardSession {
+  uid?: string;
   id: string;
   key: string;
   clusterId: string;
@@ -54,6 +56,7 @@ interface PortForwardSession {
 }
 
 export interface PortForwardView {
+  uid?: string;
   id: string;
   clusterId: string;
   namespace: string;
@@ -93,6 +96,7 @@ export class PortForwardError extends Error {
 export type PortProbe = (port: number) => Promise<boolean>;
 
 export interface PortForwardManagerOptions {
+  verify?: (id: string, input: PortForwardStartInput) => Promise<void>;
   helper?: import("../clusterClient/helper").ClusterHelper;
   spawnProcess?: SpawnProcess;
   portProbe?: PortProbe;
@@ -103,7 +107,7 @@ export interface PortForwardManagerOptions {
 }
 
 function sessionKey(clusterId: string, input: PortForwardStartInput): string {
-  return [clusterId, input.namespace, input.resource, input.name, input.localPort === 0 ? "auto" : String(input.localPort), String(input.remotePort)].join("\u0000");
+  return [clusterId, input.namespace, input.resource, input.name, input.uid ?? "", input.localPort === 0 ? "auto" : String(input.localPort), String(input.remotePort)].join("\u0000");
 }
 
 function tailPush(target: string[], text: string): void {
@@ -155,6 +159,7 @@ function waitForClose(session: PortForwardSession, timeoutMs: number): Promise<b
 export class PortForwardManager {
   private readonly sessions = new Map<string, PortForwardSession>();
   private readonly runningByKey = new Map<string, string>();
+  private readonly stopping = new Map<string, Promise<PortForwardView | null>>();
   private readonly pendingStarts = new Map<string, Promise<PortForwardStartResult>>();
   private closed = false;
   private readonly spawnProcess: SpawnProcess;
@@ -281,6 +286,12 @@ export class PortForwardManager {
     }
 
     const key = sessionKey(clusterId, input);
+    const previousStop = this.stopping.get(key);
+    if (previousStop) {
+      await previousStop;
+      if (this.closed) throw new PortForwardError(503, "PORT_FORWARD_MANAGER_STOPPED", "Port-forward manager is stopped");
+    }
+    if (input.uid && !this.options.helper) await this.options.verify?.(clusterId, input);
     const existingId = this.runningByKey.get(key);
     if (existingId) {
       const existing = this.sessions.get(existingId);
@@ -330,6 +341,7 @@ export class PortForwardManager {
       clusterId,
       namespace: input.namespace,
       resource: input.resource,
+      uid: input.uid,
       name: input.name,
       requestedLocalPort: input.localPort,
       localPort,
@@ -469,6 +481,19 @@ export class PortForwardManager {
   }
 
   async stop(id: string, stoppedByUser = true): Promise<PortForwardView | null> {
+    const key = this.sessions.get(id)?.key ?? this.native.get(id)?.key;
+    if (!key) return null;
+    const existing = this.stopping.get(key);
+    if (existing) return existing;
+    const operation = this.stopById(id, stoppedByUser);
+    this.stopping.set(key, operation);
+    try {
+      return await operation;
+    } finally {
+      this.stopping.delete(key);
+    }
+  }
+  private async stopById(id: string, stoppedByUser: boolean): Promise<PortForwardView | null> {
     const session = this.sessions.get(id);
     const native = this.native.get(id);
     if (native) {
@@ -547,7 +572,9 @@ export class PortForwardManager {
       } catch (error) {
         tailPush(session.errorTail, error instanceof Error ? error.message : String(error));
       }
-      await waitForClose(session, 1000);
+      if (!(await waitForClose(session, 1000)) && session.process.exitCode === null) {
+        throw new PortForwardError(504, "PORT_FORWARD_STOP_TIMEOUT", "Process has not exited. Check the port and retry.");
+      }
     }
     if (session.status === "stopping") {
       session.status = "stopped";
@@ -563,6 +590,7 @@ export class PortForwardManager {
       clusterId: session.clusterId,
       namespace: session.namespace,
       resource: session.resource,
+      uid: session.uid,
       name: session.name,
       localPort: session.localPort,
       remotePort: session.remotePort,

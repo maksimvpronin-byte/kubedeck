@@ -63,7 +63,9 @@ export function NamespaceSelector({
       : isExcluding
         ? excludedCountLabel.replace("{count}", String(excluded.size))
         : normalized.length === 1
-          ? normalized[0]
+          ? normalized[0] === "=all"
+            ? "all"
+            : normalized[0]
           : selectedCountLabel.replace("{count}", String(normalized.length));
 
   useEffect(() => {
@@ -84,10 +86,7 @@ export function NamespaceSelector({
   }, [open]);
 
   function toggleNamespace(namespace: string) {
-    if (namespace === "all") {
-      onChange(["all"]);
-      return;
-    }
+    if (namespace === "all") namespace = "=all";
     const current = explicitNamespaceNames(normalized);
     const next = current.includes(namespace) ? current.filter((item) => item !== namespace) : [...current, namespace];
     setPinned((currentPinned) => (currentPinned.includes(namespace) ? currentPinned : [...currentPinned, namespace]));
@@ -159,7 +158,7 @@ export function NamespaceSelector({
                     {index === pinnedVisible.length && index > 0 ? <div className="namespace-menu-divider" /> : null}
                     <div className={isExcluded ? "namespace-menu-row is-excluded" : "namespace-menu-row"}>
                       <label title={namespace}>
-                        <input type="checkbox" checked={!isAll && normalized.includes(namespace)} onChange={() => toggleNamespace(namespace)} />
+                        <input type="checkbox" checked={!isAll && normalized.includes(namespace === "all" ? "=all" : namespace)} onChange={() => toggleNamespace(namespace)} />
                         <span className="namespace-menu-label">{namespace}</span>
                       </label>
                       {isAll || isExcluding ? (

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { MAX_TERMINAL_SESSIONS } from "../../shared/detachedWindow";
 import type { BottomTerminalTarget } from "../components/BottomTerminalPanel";
@@ -6,13 +6,22 @@ import type { Cluster, ErrorInfo, ResourceRow } from "../types";
 
 interface Options {
   activeCluster: Cluster | null;
+  clusters?: Cluster[];
   t: (key: string) => string;
   setError: Dispatch<SetStateAction<ErrorInfo | null>>;
 }
 
-export function useBottomTerminals({ activeCluster, t, setError }: Options) {
+export function useBottomTerminals({ activeCluster, clusters, t, setError }: Options) {
   const limitReached = () => setError({ code: "LIMIT_REACHED", message: t("terminals.limitReached").replace("{max}", String(MAX_TERMINAL_SESSIONS)), rawStderr: "", commandPreview: "" });
   const [bottomTerminals, setBottomTerminals] = useState<BottomTerminalTarget[]>([]);
+  const terminalTargets = useMemo(
+    () =>
+      bottomTerminals.map((target) => {
+        const name = clusters?.find((cluster) => cluster.id === target.clusterId)?.displayName ?? (activeCluster?.id === target.clusterId ? activeCluster.displayName : undefined);
+        return name && name !== target.clusterName ? { ...target, clusterName: name } : target;
+      }),
+    [bottomTerminals, clusters, activeCluster],
+  );
   const [activeBottomTerminalId, setActiveBottomTerminalId] = useState<string | null>(null);
   const [bottomTerminalOpenToken, setBottomTerminalOpenToken] = useState(0);
   const nextPodTerminal = useRef(0);
@@ -71,14 +80,16 @@ export function useBottomTerminals({ activeCluster, t, setError }: Options) {
     setBottomTerminals((current) => current.map((target) => (target.id === id && target.kind === "pod" ? { ...target, container } : target)));
   }
 
+  const latest = useRef(bottomTerminals);
+  latest.current = bottomTerminals;
   function removeClusterTerminals(clusterId: string) {
-    const remaining = bottomTerminals.filter((target) => target.clusterId !== clusterId);
-    setBottomTerminals(remaining);
+    const remaining = latest.current.filter((target) => target.clusterId !== clusterId);
+    setBottomTerminals((current) => current.filter((t) => t.clusterId !== clusterId));
     setActiveBottomTerminalId((current) => (remaining.some((target) => target.id === current) ? current : (remaining[0]?.id ?? null)));
   }
 
   return {
-    bottomTerminals,
+    bottomTerminals: terminalTargets,
     activeBottomTerminalId,
     setActiveBottomTerminalId,
     bottomTerminalOpenToken,

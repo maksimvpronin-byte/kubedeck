@@ -77,7 +77,7 @@ test("the kubeconfig editor reuses the YAML editor and never persists credential
   assert.doesNotMatch(modal, /saveUiState|localStorage|uiState/);
   // Saving is confirmed by typing the cluster name.
   assert.match(modal, /typedName\.trim\(\) === cluster\.displayName/);
-  assert.match(api, /saveClusterKubeconfig\(clusterId: string, content: string, typedName: string, identity\?/);
+  assert.match(api, /saveClusterKubeconfig\(clusterId: string, content: string, typedName: string, revision: string, identity\?/);
 
   assert.match(clusterPanel, /clusters\.edit/);
 });

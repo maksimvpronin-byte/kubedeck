@@ -4,12 +4,13 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "r
 import { useControlledAsyncActionFeedback } from "../hooks/useAsyncActionFeedback";
 import { type AnsiLine } from "../utils/ansi";
 import { createLogSearch, type LogBlockView, type LogHistory, type LogMatch } from "../utils/logHistory";
-import { logSelection, matchRow, selectedLogText, windowRows } from "../utils/logWindow";
+import { logSelection, matchRow, selectedLogText, visibleLogText, windowRows } from "../utils/logWindow";
 import { horizontalShift, verticalShift } from "../utils/revealMatch";
 import { nextMatchIndex } from "../utils/searchMatches";
 import { AsyncActionButton, refreshActionLabels } from "./AsyncActionButton";
 
 interface LogsTabProps {
+  connected?: boolean;
   content: LogHistory;
   loading: boolean;
   query: string;
@@ -23,6 +24,7 @@ interface LogsTabProps {
   timestamps: boolean;
   onTimestampsChange: (value: boolean) => void;
   follow: boolean;
+  reconnecting?: boolean;
   onFollowChange: (value: boolean) => void;
   containers: string[];
   // Which of the containers are init containers; they are marked in the list.
@@ -46,6 +48,7 @@ interface LogsTabProps {
 }
 
 export function LogsTab({
+  connected = true,
   content,
   loading,
   query,
@@ -59,6 +62,7 @@ export function LogsTab({
   timestamps,
   onTimestampsChange,
   follow,
+  reconnecting,
   onFollowChange,
   containers,
   initContainers = [],
@@ -229,7 +233,7 @@ export function LogsTab({
   }
 
   function downloadVisibleAndClose() {
-    onDownloadVisible(blocks.map(({ rows }) => rows.map(({ line }) => line.text).join("\n")).join("\n"));
+    onDownloadVisible(visibleLogText(blocks));
     setDownloadMenuOpen(false);
   }
 
@@ -239,7 +243,7 @@ export function LogsTab({
         {targetPods.length > 1 ? (
           <label>
             {t("logs.pod")}
-            <select value={selectedTargetPod} onChange={(event) => onTargetPodChange?.(event.target.value)}>
+            <select disabled={!connected} value={selectedTargetPod} onChange={(event) => onTargetPodChange?.(event.target.value)}>
               <option value="">{t("logs.allPods")}</option>
               {targetPods.map((name) => (
                 <option value={name} key={name}>
@@ -252,7 +256,7 @@ export function LogsTab({
         {containers.length > 1 || allowAllContainers ? (
           <label>
             {t("logs.container")}
-            <select value={selectedContainer} onChange={(event) => onContainerChange(event.target.value)}>
+            <select disabled={!connected} value={selectedContainer} onChange={(event) => onContainerChange(event.target.value)}>
               {allowAllContainers ? <option value="">{t("logs.allContainers")}</option> : null}
               {containers.map((name) => (
                 <option value={name} key={name}>
@@ -264,7 +268,7 @@ export function LogsTab({
         ) : null}
         <label>
           {t("logs.tail")}
-          <select value={tail} onChange={(event) => onTailChange(Number(event.target.value))}>
+          <select disabled={!connected} value={tail} onChange={(event) => onTailChange(Number(event.target.value))}>
             {[100, 300, 500, 1000, 2000, 5000].map((value) => (
               <option value={value} key={value}>
                 {value}
@@ -273,15 +277,15 @@ export function LogsTab({
           </select>
         </label>
         <label className="logs-checkbox">
-          <input type="checkbox" checked={timestamps} onChange={(event) => onTimestampsChange(event.target.checked)} />
+          <input type="checkbox" disabled={!connected} checked={timestamps} onChange={(event) => onTimestampsChange(event.target.checked)} />
           {t("logs.timestamps")}
         </label>
         <label className="logs-checkbox">
-          <input type="checkbox" checked={previous} onChange={(event) => onPreviousChange(event.target.checked)} />
+          <input type="checkbox" disabled={!connected} checked={previous} onChange={(event) => onPreviousChange(event.target.checked)} />
           {t("logs.previous")}
         </label>
         <label className="logs-checkbox">
-          <input type="checkbox" checked={follow} onChange={(event) => onFollowChange(event.target.checked)} />
+          <input type="checkbox" disabled={!connected} checked={follow} onChange={(event) => onFollowChange(event.target.checked)} />
           {t("logs.follow")}
         </label>
         <span className="logs-action-tooltip" data-tooltip={t("logs.refresh")}>
@@ -290,7 +294,7 @@ export function LogsTab({
             phase={refreshFeedback.phase}
             labels={refreshActionLabels(t)}
             onClick={() => refreshFeedback.trigger(onRefresh)}
-            disabled={loading}
+            disabled={!connected || loading}
           />
         </span>
         <span className="logs-action-tooltip" data-tooltip={t("logs.copy")}>
@@ -321,7 +325,7 @@ export function LogsTab({
             <button onClick={downloadVisibleAndClose} disabled={!hasText || downloadLoading}>
               {t("logs.currentView")}
             </button>
-            <button onClick={downloadFullAndClose} disabled={downloadLoading}>
+            <button onClick={downloadFullAndClose} disabled={!connected || downloadLoading}>
               {downloadLoading ? t("logs.downloading") : t(deploymentLogs ? "logs.fullDeployment" : "logs.fullPod")}
             </button>
             <button onClick={() => setDownloadMenuOpen(false)} disabled={downloadLoading}>
@@ -381,7 +385,11 @@ export function LogsTab({
           {t("logs.evicted")} {content.removed.toLocaleString()}. {t("logs.retainedHint")}
         </p>
       )}
-      {follow ? <p className="terminal-muted">{t("logs.followHint")}</p> : null}
+      {follow ? (
+        <p className="terminal-muted" role="status">
+          {t(reconnecting ? "logs.reconnecting" : deploymentLogs ? "logs.deploymentFollowHint" : "logs.followHint")}
+        </p>
+      ) : null}
       <pre
         className="logs-output"
         ref={outputRef}

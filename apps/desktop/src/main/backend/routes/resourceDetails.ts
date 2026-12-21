@@ -1,5 +1,5 @@
-import type { ClusterHelper } from "../clusterClient/helper";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { ClusterHelper } from "../clusterClient/helper";
 import { type ConfigStore } from "../config/configStore";
 import { clusterCommand } from "../kubectl/clusterCommand";
 import type { KubectlCommand } from "../kubectl/command";
@@ -8,12 +8,14 @@ import { requestAbortSignal } from "../requestCancellation";
 import { loadNodeDiskMetrics } from "../resources/metrics";
 import { normalizeServiceEndpoints } from "../resources/serviceEndpoints";
 import type { UsageHistorySampler } from "../resources/usageHistorySampler";
-import { RequestValidationError, decodePathPart, normalizeTailLines, parseBooleanQuery, validateIdentifier } from "../validation";
+import { decodePathPart, normalizeTailLines, parseBooleanQuery, RequestValidationError, validateIdentifier } from "../validation";
 import { writeRouteError } from "./routeErrors";
 
 const TEXT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const LOGS_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const LOGS_FULL_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
+
+import { verifyLiveUid } from "./guardedDelete";
 
 type DetailOperation = "yaml" | "describe" | "logs" | "metrics" | "endpoints" | "usage-history";
 
@@ -194,8 +196,12 @@ async function executeResourceDetails(
   }
 
   if (target.operation === "metrics") {
-    writeJsonBody(response, await loadNodeDiskMetrics(configStore, runner, target.clusterId, target.name));
+    writeJsonBody(response, await loadNodeDiskMetrics(configStore, runner, target.clusterId, target.name, Date.now, new URL(request.url ?? "/", "http://localhost").searchParams.get("uid") ?? ""));
     return;
+  }
+  if (target.operation === "logs") {
+    const uid = new URL(request.url ?? "/", "http://localhost").searchParams.get("uid");
+    if (uid) await verifyLiveUid(configStore, runner, { ...target, resource: "pods", uid }, signal);
   }
   if (target.operation === "logs" && logHelper && configStore.load().settings.directApi) {
     const options = podLogOptions(request.url ?? "/");
@@ -211,12 +217,25 @@ async function executeResourceDetails(
     const payload = readEndpoints
       ? await readEndpoints(target, signal)
       : await runner.runJson(clusterCommand(configStore, target.clusterId, invocation.args, invocation.timeoutSeconds, invocation.maxOutputBytes), signal);
-    writeJsonBody(response, normalizeServiceEndpoints(payload));
+    const uid = new URL(request.url ?? "/", "http://localhost").searchParams.get("uid");
+    writeJsonBody(response, normalizeServiceEndpoints(payload, uid));
     return;
   }
   const command = clusterCommand(configStore, target.clusterId, invocation.args, invocation.timeoutSeconds, invocation.maxOutputBytes);
   const stdout = readText && (target.operation === "yaml" || target.operation === "describe") ? await readText(target.operation, target, command, signal) : (await runner.run(command, signal)).stdout;
   signal.throwIfAborted();
+  if (target.operation === "describe") {
+    // The describe printer omits the UID. Verify the name still belongs to
+    // the selected object after reading, including replacements during the read.
+    const uid = new URL(request.url ?? "/", "http://localhost").searchParams.get("uid");
+    if (uid) {
+      const scope = target.namespace === "_cluster" ? [] : ["-n", target.namespace];
+      const args = ["get", target.resource, target.name, ...scope, "-o", "jsonpath={.metadata.uid}"];
+      const result = await runner.run(clusterCommand(configStore, target.clusterId, args, 15, 4096), signal);
+      signal.throwIfAborted();
+      if (result.stdout.trim() !== uid) throw new RequestValidationError(409, "UID_MISMATCH", "Resource identity changed. Reopen the object.");
+    }
+  }
   if (target.operation === "yaml") response.setHeader("Cache-Control", "no-store");
   writePlainText(response, stdout);
 }

@@ -1,7 +1,9 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -62,7 +64,20 @@ func (c *Client) ObjectYAML(owner, ctx context.Context, resource, namespace, nam
 		return nil, err
 	}
 	item.SetManagedFields(nil)
-	data, err := yaml.Marshal(item.Object)
+	data, err := json.Marshal(item.Object)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Contains(data, []byte("\u0085")) {
+		// The YAML emitter folds NEXT LINE into a space. JSON is valid YAML
+		// and keeps this character escaped even when the editor normalizes lines.
+		data = bytes.ReplaceAll(data, []byte("\u0085"), []byte(`\u0085`))
+		var formatted bytes.Buffer
+		err = json.Indent(&formatted, data, "", "  ")
+		data = formatted.Bytes()
+	} else {
+		data, err = yaml.JSONToYAML(data)
+	}
 	if len(data) > 16<<20 {
 		return nil, ErrListTooLarge
 	}

@@ -442,6 +442,16 @@ test("the Metrics API response keeps the precision and the scrape time that kube
   assert.equal(undated.sampledAt, null);
 });
 
+test("partial container metrics cannot understate Pod totals", () => {
+  const { samplesFromMetricsApi } = require("../dist/main/backend/resources/usageHistorySampler.js");
+  const sample = (usage) => samplesFromMetricsApi(JSON.stringify({ items: [{ metadata: { name: "p" }, containers: [{ usage }, { usage: { cpu: "5m", memory: "1Mi" } }] }] }))[0];
+  assert.equal(sample({ memory: "2Mi" }).cpuMillicores, null);
+  assert.equal(sample({ memory: "2Mi" }).memoryBytes, 3 * 1024 ** 2);
+  assert.equal(sample({ cpu: "0" }).memoryBytes, null);
+  assert.equal(sample({ cpu: "0" }).cpuMillicores, 5);
+  assert.equal(sample({}), undefined);
+});
+
 test("polling faster than metrics-server scrapes records one sample per scrape, not one per poll", () => {
   const { samplesFromMetricsApi } = require("../dist/main/backend/resources/usageHistorySampler.js");
   const scrape = (iso, cpu) => samplesFromMetricsApi(JSON.stringify({ items: [{ metadata: { name: "api", namespace: "default" }, timestamp: iso, containers: [{ usage: { cpu, memory: "1Mi" } }] }] }));
@@ -559,4 +569,64 @@ test("expired buckets are cut from the front of both grids, not filtered out of 
   store.record("c1", [{ namespace: "default", pod: "other", cpuMillicores: 1, memoryBytes: 1 }]);
   assert.equal(store.history("c1", "default", "web").pod, null);
   assert.equal(store.seriesCount("c1"), 1);
+});
+test("a same-name Pod replacement drops old readings before backfill and rejects late scrapes", () => {
+  let now = 1700000000000;
+  const s = new UsageHistorySampler({ paths: { metrics: "" } }, {}, () => {}, { now: () => now, purgeOnStart: false });
+  const original = { uid: "old", name: "web", namespace: "shop" };
+  const sample = { namespace: "shop", pod: "web", cpuMillicores: 800, memoryBytes: 1024, sampledAt: now };
+  s.attributePods("c", [original]);
+  s.ingest("c", [sample]);
+  assert.equal(s.currentUsage("c", "shop")[0].uid, "old");
+  now += 5000;
+  const next = { ...original, uid: "new", createdAt: new Date(now).toISOString() };
+  const metrics = new Map();
+  s.backfillPodMetrics("c", metrics, [next], true, "all");
+  assert.equal(metrics.size, 0);
+  s.ingest("c", [sample]);
+  assert.deepEqual(s.currentUsage("c", "shop"), []);
+  assert.equal(s.history("c", "shop", "web", next).pod, null);
+  s.ingest("c", [{ ...sample, cpuMillicores: 30, sampledAt: now + 1 }]);
+  assert.equal(s.history("c", "shop", "web", next).pod.cpu.avg, 30);
+  s.attributePods("c", [original]);
+  s.attributePods("c", [{ ...original, uid: "older", createdAt: new Date(now - 5000).toISOString() }]);
+  assert.equal(s.history("c", "shop", "web", next).pod.cpu.avg, 30);
+  assert.equal(s.currentUsage("c", "shop")[0].uid, "new");
+  assert.equal(s.history("c", "shop", "web").uid, "new");
+  s.close();
+});
+
+test("a future scrape cannot block subsequent current measurements after clock correction", () => {
+  let now = 1700000000000;
+  const store = new UsageHistoryStore(() => now);
+  const record = (sampledAt, cpuMillicores) => store.record("c", [{ namespace: "n", pod: "p", sampledAt, cpuMillicores, memoryBytes: 1 }]);
+  record(now + 3600000, 900);
+  now += 30000;
+  record(now, 10);
+  assert.equal(store.latestSample("c", "n", "p", 120000)?.cpuMillicores, 10);
+});
+
+test("an old scrape cannot replace the latest or refresh its expiry", () => {
+  let n = 1700000000000;
+  const store = new UsageHistoryStore(() => n);
+  const record = (sampledAt, cpuMillicores) => store.record("c", [{ namespace: "n", pod: "p", sampledAt, cpuMillicores, memoryBytes: 1 }]);
+  record(n, 20);
+  n += 20000;
+  record(n - 30000, 900);
+  assert.equal(store.recentSamples("c", "all", 120000)[0].cpuMillicores, 20);
+  n += 115000;
+  record(n - 600000, 100);
+  assert.deepEqual(store.recentSamples("c", "all", 120000), []);
+});
+
+test("late first sample belongs to the scrape interval on both grids", () => {
+  const now = 1800000000000,
+    sampledAt = now - 180000;
+  const store = new UsageHistoryStore(() => now);
+  store.record("c", [{ namespace: "n", pod: "p", sampledAt, cpuMillicores: 1, memoryBytes: 2 }]);
+  const h = store.history("c", "n", "p");
+  assert.equal(h.pod.firstSampleAt, sampledAt);
+  assert.equal(h.pod.lastSampleAt, sampledAt);
+  assert.equal(h.points[0].start, Math.floor(sampledAt / h.bucketMs) * h.bucketMs);
+  assert.equal(h.finePoints[0].start, Math.floor(sampledAt / h.fineBucketMs) * h.fineBucketMs);
 });

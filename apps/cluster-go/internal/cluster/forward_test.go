@@ -20,7 +20,7 @@ func TestForwardService(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/namespaces/shop/services/web":
-			fmt.Fprint(w, `{"kind":"Service","apiVersion":"v1","spec":{"selector":{"app":"web"},"ports":[{"port":80,"targetPort":"http"}]}}`)
+			fmt.Fprint(w, `{"kind":"Service","apiVersion":"v1","metadata":{"uid":"svc-1"},"spec":{"selector":{"app":"web"},"ports":[{"port":80,"targetPort":"http"}]}}`)
 		case "/api/v1/namespaces/shop/pods":
 			if r.URL.Query().Get("labelSelector") != "app=web" {
 				t.Error("wrong selector")
@@ -64,7 +64,12 @@ func TestForwardService(t *testing.T) {
 	defer cancel()
 	ready := make(chan uint16)
 	done := make(chan error, 1)
-	go func() { done <- c.Forward(ctx, Forward{"service", "web", "shop", 0, 80}, ready) }()
+	target := Forward{Resource: "service", Name: "web", Namespace: "shop", UID: "old", RemotePort: 80}
+	if _, _, err := c.destination(ctx, target); err == nil {
+		t.Fatal("accepted replacement Service")
+	}
+	target.UID = "svc-1"
+	go func() { done <- c.Forward(ctx, target, ready) }()
 	select {
 	case port := <-ready:
 		addr = fmt.Sprintf("127.0.0.1:%d", port)

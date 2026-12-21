@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ApiClient } from "../api";
-import type { ErrorInfo, RelatedLink, ResourceRow, ServiceEndpointsResponse, UsageHistoryResponse } from "../types";
 import type { DrawerTab } from "../components/PodDrawerChrome";
 import { isAbortError } from "../components/podDrawerHelpers";
+import type { ErrorInfo, RelatedLink, ResourceRow, ServiceEndpointsResponse, UsageHistoryResponse } from "../types";
 import { setAlignedInterval } from "../utils/alignedInterval";
 import { toErrorInfo } from "../utils/errors";
+import { hasResourceUid } from "../utils/kubeResources";
+import { ManifestIdentityError, verifyManifestUid } from "../utils/manifestIdentity";
 
 // Matches the sampling interval: refreshing faster only re-reads the same
 // numbers, refreshing slower leaves a visible lag behind the recorded data.
@@ -75,7 +77,7 @@ export function usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, t
   const [yamlDraft, setYamlDraft] = useState("");
   const [yamlObjectKey, setYamlObjectKey] = useState("");
   const [events, setEvents] = useState<ResourceRow[]>([]);
-  const [relatedLinks, setRelatedLinks] = useState<RelatedLink[]>([]);
+  const [related, setRelated] = useState({ items: [] as RelatedLink[], omittedCount: 0 });
   const [relatedSources, setRelatedSources] = useState<Record<string, number>>({});
   const [relatedErrors, setRelatedErrors] = useState<Array<ErrorInfo & { resource?: string; namespace?: string }>>([]);
   const [relatedLoading, setRelatedLoading] = useState(false);
@@ -84,9 +86,11 @@ export function usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, t
   const [usageHistory, setUsageHistory] = useState<UsageHistoryResponse | null>(null);
   const [usageHistoryTick, setUsageHistoryTick] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [reading, setReading] = useState(false);
   const [error, setError] = useState<ErrorInfo | null>(null);
   const [snapshotObjectKey, setSnapshotObjectKey] = useState(currentObjectKey);
 
+  const podUid = pod?.uid;
   const podName = pod?.name ?? "";
   const podNamespace = pod ? String(pod.namespace || "_cluster") : "";
 
@@ -103,7 +107,7 @@ export function usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, t
     setYamlDraft(reset.yamlDraft);
     setYamlObjectKey(reset.yamlObjectKey);
     setEvents(reset.events);
-    setRelatedLinks(reset.relatedLinks);
+    setRelated({ items: reset.relatedLinks, omittedCount: 0 });
     setRelatedSources(reset.relatedSources);
     setRelatedErrors(reset.relatedErrors);
     setMetrics(reset.metrics);
@@ -124,16 +128,21 @@ export function usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, t
       setError(null);
       return;
     }
+    if (tab === "describe") {
+      setContent("");
+      setDescribeContent("");
+    }
 
     const controller = new AbortController();
     const requestGeneration = requestGuardRef.current.next();
-    setLoading(true);
+    setReading(true);
     setError(null);
     api
-      .resourceText(clusterId, resource, podNamespace, podName, tab, controller.signal)
+      .resourceText(clusterId, resource, podNamespace, podName, tab, controller.signal, podUid)
       .then((text) => {
         if (controller.signal.aborted || !requestGuardRef.current.isCurrent(requestGeneration)) return;
         if (tab === "yaml") {
+          verifyManifestUid(podUid, text);
           setYamlBaseline(text);
           setYamlDraft(text);
           setYamlObjectKey(currentObjectKey);
@@ -143,40 +152,49 @@ export function usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, t
         }
       })
       .catch((cause) => {
-        if (!isAbortError(cause)) setError(drawerError(cause));
+        if (!controller.signal.aborted && requestGuardRef.current.isCurrent(requestGeneration) && !isAbortError(cause)) setError(drawerError(cause));
       })
       .finally(() => {
-        if (!controller.signal.aborted && requestGuardRef.current.isCurrent(requestGeneration)) setLoading(false);
+        if (!controller.signal.aborted && requestGuardRef.current.isCurrent(requestGeneration)) setReading(false);
       });
-    return () => controller.abort();
-  }, [api, clusterId, podName, podNamespace, resource, tab, currentObjectKey, yamlObjectKey]);
+    return () => {
+      controller.abort();
+      setReading(false);
+    };
+  }, [api, clusterId, podName, podNamespace, podUid, resource, tab, currentObjectKey, yamlObjectKey]);
 
   useEffect(() => {
     if (!currentObjectKey || (tab !== "summary" && tab !== "llm")) return;
+    setEvents([]);
     const controller = new AbortController();
     const requestGeneration = requestGuardRef.current.next();
-    setLoading(true);
+    setReading(true);
     setError(null);
     api
       .resourceEvents(clusterId, resource, podNamespace, podName, controller.signal)
       .then((response) => {
-        if (!controller.signal.aborted && requestGuardRef.current.isCurrent(requestGeneration)) setEvents(response.items);
+        if (controller.signal.aborted || !requestGuardRef.current.isCurrent(requestGeneration)) return;
+        if (response.targetUid && hasResourceUid(podUid) && response.targetUid !== podUid) throw new ManifestIdentityError();
+        setEvents(response.items);
       })
       .catch((cause) => {
-        if (!isAbortError(cause)) setError(drawerError(cause));
+        if (!controller.signal.aborted && requestGuardRef.current.isCurrent(requestGeneration) && !isAbortError(cause)) setError(drawerError(cause));
       })
       .finally(() => {
-        if (!controller.signal.aborted && requestGuardRef.current.isCurrent(requestGeneration)) setLoading(false);
+        if (!controller.signal.aborted && requestGuardRef.current.isCurrent(requestGeneration)) setReading(false);
       });
-    return () => controller.abort();
-  }, [api, clusterId, podName, podNamespace, resource, tab, currentObjectKey]);
+    return () => {
+      controller.abort();
+      setReading(false);
+    };
+  }, [api, clusterId, podName, podNamespace, podUid, resource, tab, currentObjectKey]);
 
   useEffect(() => {
     if (!currentObjectKey || tab !== "summary" || !["node", "nodes"].includes(resource)) return;
     const controller = new AbortController();
     const requestGeneration = ++metricsRequestRef.current;
     api
-      .resourceMetrics(clusterId, resource, podNamespace, podName, controller.signal)
+      .resourceMetrics(clusterId, resource, podNamespace, podName, controller.signal, podUid)
       .then((response) => {
         if (!controller.signal.aborted && requestGeneration === metricsRequestRef.current) setMetrics(response);
       })
@@ -186,8 +204,9 @@ export function usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, t
     return () => {
       controller.abort();
       metricsRequestRef.current += 1;
+      setMetrics({ uid: "", name: "" });
     };
-  }, [api, clusterId, podName, podNamespace, resource, tab, currentObjectKey]);
+  }, [api, clusterId, podName, podNamespace, podUid, resource, tab, currentObjectKey]);
 
   // Endpoints live in EndpointSlices rather than on the Service itself, so the
   // summary asks for them separately. A cluster that refuses the lookup (RBAC,
@@ -197,7 +216,7 @@ export function usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, t
     const controller = new AbortController();
     const requestGeneration = ++endpointsRequestRef.current;
     api
-      .serviceEndpoints(clusterId, resource, podNamespace, podName, controller.signal)
+      .serviceEndpoints(clusterId, resource, podNamespace, podName, controller.signal, podUid)
       .then((response) => {
         if (!controller.signal.aborted && requestGeneration === endpointsRequestRef.current) setServiceEndpoints(response);
       })
@@ -205,8 +224,10 @@ export function usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, t
     return () => {
       controller.abort();
       endpointsRequestRef.current += 1;
+      // A later lookup can fail even for the same Service UID.
+      setServiceEndpoints(null);
     };
-  }, [api, clusterId, podName, podNamespace, resource, tab, currentObjectKey]);
+  }, [api, clusterId, podName, podNamespace, podUid, resource, tab, currentObjectKey]);
 
   // History grows while the drawer stays open, and none of the fetch's other
   // dependencies ever change, so without this tick the panel would keep
@@ -230,14 +251,23 @@ export function usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, t
     api
       .usageHistory(clusterId, resource, podNamespace, podName, controller.signal)
       .then((response) => {
-        if (!controller.signal.aborted && requestGeneration === usageHistoryRequestRef.current) setUsageHistory(response);
+        if (controller.signal.aborted || requestGeneration !== usageHistoryRequestRef.current) return;
+        setUsageHistory(response.uid && hasResourceUid(podUid) && response.uid !== podUid ? null : response);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!controller.signal.aborted && requestGeneration === usageHistoryRequestRef.current) setUsageHistory(null);
+      });
     return () => {
       controller.abort();
       usageHistoryRequestRef.current += 1;
     };
-  }, [api, clusterId, podName, podNamespace, resource, tab, currentObjectKey, usageHistoryTick]);
+  }, [api, clusterId, podName, podNamespace, podUid, resource, tab, currentObjectKey, usageHistoryTick]);
+
+  // A cached list may feed the LLM tab, but it must never supply deletion
+  // targets on the first paint when the user returns to Related.
+  useLayoutEffect(() => {
+    if (tab === "related") setRelated({ items: [], omittedCount: 0 });
+  }, [tab]);
 
   useEffect(() => {
     if (!currentObjectKey || tab !== "related") return;
@@ -248,21 +278,21 @@ export function usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, t
     setRelatedSources({});
     setRelatedErrors([]);
     api
-      .relatedResources(clusterId, resource, podNamespace, podName, controller.signal)
+      .relatedResources(clusterId, resource, podNamespace, podName, controller.signal, podUid)
       .then((response) => {
         if (controller.signal.aborted || !requestGuardRef.current.isCurrent(requestGeneration)) return;
-        setRelatedLinks(response.items);
+        setRelated({ items: response.items, omittedCount: response.omittedCount ?? 0 });
         setRelatedSources(response.sources || {});
         setRelatedErrors(response.errors || []);
       })
       .catch((cause) => {
-        if (!isAbortError(cause)) setError(drawerError(cause));
+        if (!controller.signal.aborted && requestGuardRef.current.isCurrent(requestGeneration) && !isAbortError(cause)) setError(drawerError(cause));
       })
       .finally(() => {
         if (!controller.signal.aborted && requestGuardRef.current.isCurrent(requestGeneration)) setRelatedLoading(false);
       });
     return () => controller.abort();
-  }, [api, clusterId, podName, podNamespace, resource, tab, currentObjectKey]);
+  }, [api, clusterId, podName, podNamespace, podUid, resource, tab, currentObjectKey]);
 
   const snapshotIsCurrent = snapshotObjectKey === currentObjectKey;
 
@@ -279,8 +309,8 @@ export function usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, t
     setYamlObjectKey,
     events: snapshotIsCurrent ? events : [],
     setEvents,
-    relatedLinks: snapshotIsCurrent ? relatedLinks : [],
-    setRelatedLinks,
+    relatedLinks: snapshotIsCurrent ? related.items : [],
+    relatedOmittedCount: snapshotIsCurrent ? related.omittedCount : 0,
     relatedSources: snapshotIsCurrent ? relatedSources : {},
     setRelatedSources,
     relatedErrors: snapshotIsCurrent ? relatedErrors : [],
@@ -290,7 +320,7 @@ export function usePodDrawerResourceLifecycle({ api, clusterId, pod, resource, t
     metrics: snapshotIsCurrent ? metrics : { uid: "", name: "" },
     serviceEndpoints: snapshotIsCurrent ? serviceEndpoints : null,
     usageHistory: snapshotIsCurrent ? usageHistory : null,
-    loading: snapshotIsCurrent && loading,
+    loading: snapshotIsCurrent && (loading || reading),
     setLoading,
     error: snapshotIsCurrent ? error : null,
     setError,

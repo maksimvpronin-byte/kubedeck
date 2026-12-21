@@ -37,6 +37,7 @@ interface Props {
   llm: PodDrawerLlmState;
   isCrdDefinitionResource: boolean;
   isCrdInstanceResource: boolean;
+  onSecretDirty: (value: boolean) => void;
   yamlChanged: boolean;
   yamlReadOnly: boolean;
   yamlStatus: string;
@@ -130,6 +131,7 @@ export function PodDrawerTabBody(props: Props) {
         <RelatedTab
           pod={pod}
           relatedLinks={relatedLinks}
+          omittedCount={lifecycle.relatedOmittedCount}
           loading={relatedLoading}
           error={error}
           copyLabel={copyLabel}
@@ -143,7 +145,7 @@ export function PodDrawerTabBody(props: Props) {
           sourceResource={resource}
         />
       ) : tab === "secret" ? (
-        <SecretTab api={api} clusterId={clusterId} row={pod} copyLabel={copyLabel} t={t} />
+        <SecretTab onDirtyChange={props.onSecretDirty} api={api} clusterId={clusterId} row={pod} copyLabel={copyLabel} t={t} />
       ) : tab === "logs" ? (
         <div className="log-dock" ref={props.logDockRef} />
       ) : (
@@ -152,6 +154,7 @@ export function PodDrawerTabBody(props: Props) {
           <ErrorPanel error={error} copyLabel={copyLabel} t={t} />
           {tab === "yaml" ? (
             <YamlTab
+              key={props.currentWorkspaceTabId}
               yamlDraft={yamlDraft}
               setYamlDraft={(value) => {
                 setYamlDraft(value);
@@ -165,8 +168,8 @@ export function PodDrawerTabBody(props: Props) {
               onReloadFromCluster={yamlActions.reloadYamlFromCluster}
               onDryRun={() => void yamlActions.runYamlDryRun()}
               onRequestApply={props.onRequestYamlApply}
-              readOnly={props.yamlReadOnly}
-              readOnlyReason={props.yamlReadOnly ? "view-only CRD definition" : ""}
+              readOnly={props.yamlReadOnly || Boolean(yamlActions.readOnlyReason) || !lifecycle.yamlObjectKey}
+              readOnlyReason={yamlActions.readOnlyReason || (props.yamlReadOnly ? "view-only CRD definition" : "")}
               t={t}
               api={api}
               current={{ clusterId, resource, namespace: props.namespaceText, name: pod.name, label: `${clusterId} · ${props.namespaceText}/${pod.name}` }}

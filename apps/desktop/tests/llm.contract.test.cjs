@@ -252,9 +252,11 @@ test("LLM settings validation and public status do not expose the API key", () =
 });
 
 test("LLM HTTP routes keep status, test, preview, and analyze contracts", async (t) => {
+  const auth = [];
   const llmBodies = [];
   const llm = http.createServer(async (request, response) => {
     const body = await readBody(request);
+    auth.push(request.headers.authorization);
     llmBodies.push(body);
     response.setHeader("Content-Type", "application/json");
     response.end(
@@ -309,6 +311,9 @@ test("LLM HTTP routes keep status, test, preview, and analyze contracts", async 
   assert.equal(tested.ok, true);
   assert.equal(tested.model, "test-model");
 
+  const changed = await fetch(apiUrl + "/llm/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings: { baseUrl: llmUrl + "/other" } }) });
+  assert.equal((await changed.json()).ok, true);
+  assert.deepEqual(auth, ["Bearer test-api-key", undefined]);
   const candidateResponse = await fetch(`${apiUrl}/llm/test`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -413,6 +418,42 @@ test("MemorySecretStore behaves like the real SecretStore contract", () => {
   assert.throws(() => unavailable.write("llm-api-key", "x"), /unavailable/);
 });
 
+test("migratePlaintextLlmSecret resumes after the main config was scrubbed without restoring a stale backup key", (t) => {
+  const root = tempAppDataRoot("kubedeck-llm-resume-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new MemorySecretStore();
+  store.write("llm-api-key", "current-key");
+  fs.writeFileSync(path.join(root, "config.json"), JSON.stringify({ settings: { llm: { apiKeyConfigured: true } } }));
+  const backup = path.join(root, "config.backup.json");
+  fs.writeFileSync(backup, JSON.stringify({ settings: { llm: { apiKey: "obsolete-key" } } }));
+
+  assert.deepEqual(migratePlaintextLlmSecret(root, store), { migrated: true, blocked: false });
+  assert.equal(store.read("llm-api-key"), "current-key");
+  assert.equal("apiKey" in JSON.parse(fs.readFileSync(backup, "utf8")).settings.llm, false);
+  assert.deepEqual(migratePlaintextLlmSecret(root, store), { migrated: false, blocked: false });
+});
+
+test("migratePlaintextLlmSecret keeps recovery data until the existing key can be read", (t) => {
+  const root = tempAppDataRoot("kubedeck-llm-retry-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new MemorySecretStore();
+  store.write("llm-api-key", "current-key");
+  const backup = path.join(root, "config.backup.json");
+  const original = JSON.stringify({ settings: { llm: { apiKey: "obsolete-key" } } });
+  fs.writeFileSync(backup, original);
+  const read = store.read.bind(store);
+  store.read = () => {
+    throw new Error("unavailable");
+  };
+  assert.deepEqual(migratePlaintextLlmSecret(root, store), { migrated: false, blocked: true });
+  assert.equal(read("llm-api-key"), "current-key");
+  assert.equal(fs.readFileSync(backup, "utf8"), original);
+  assert.equal(fs.existsSync(path.join(root, "secrets", "migration-v1.json")), false);
+  store.read = read;
+  assert.equal(migratePlaintextLlmSecret(root, store).migrated, true);
+  assert.equal(read("llm-api-key"), "current-key");
+});
+
 test("migratePlaintextLlmSecret moves an available plaintext key into secret storage and scrubs files", () => {
   const appDataRoot = tempAppDataRoot("kubedeck-llm-migrate-available-");
   const configPath = path.join(appDataRoot, "config.json");
@@ -499,6 +540,13 @@ test("PUT /settings applies apiKeyUpdate and never echoes the raw key", async (t
   assert.equal(JSON.stringify(afterReplace).includes("brand-new-key"), false);
   assert.equal(secretStore.read("llm-api-key"), "brand-new-key");
 
+  const changed = await fetch(url + "/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ settings: { ...afterReplace.settings, llm: { ...afterReplace.settings.llm, baseUrl: "https://new.invalid" } } }),
+  });
+  assert.equal(changed.status, 400);
+  assert.equal(secretStore.read("llm-api-key"), "brand-new-key");
   const keepResponse = await fetch(`${url}/settings`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -519,6 +567,36 @@ test("PUT /settings applies apiKeyUpdate and never echoes the raw key", async (t
 
   const onDisk = JSON.parse(fs.readFileSync(configStore.paths.config, "utf8"));
   assert.equal("apiKey" in onDisk.settings.llm, false);
+});
+
+test("PUT /settings keeps an unreadable key intact when a clear cannot be rolled back", async (t) => {
+  const root = tempAppDataRoot("kubedeck-settings-locked-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const config = new ConfigStore(root);
+  const settings = config.load().settings;
+  settings.llm.apiKeyConfigured = true;
+  config.updateSettings(settings);
+  const store = new MemorySecretStore();
+  store.write("llm-api-key", "original");
+  const read = store.read.bind(store);
+  store.isAvailable = () => false;
+  store.read = () => "";
+  store.write = () => {
+    throw new Error("locked");
+  };
+  config.updateSettings = () => {
+    throw new Error("disk full");
+  };
+  const { server, url } = await startSettingsServer(config, { append() {} }, store);
+  t.after(() => close(server));
+  const response = await fetch(url + "/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ settings, apiKeyUpdate: { action: "clear" } }),
+  });
+  assert.equal(read("llm-api-key"), "original");
+  assert.equal((await response.json()).detail.code, "SECRET_STORAGE_UNAVAILABLE");
+  assert.equal(config.load().settings.llm.apiKeyConfigured, true);
 });
 
 test("PUT /settings rejects a replace when secret storage is unavailable, without persisting", async (t) => {
@@ -821,4 +899,225 @@ test("a thin observation window is disclosed by KubeDeck, because four prompt re
   assert.doesNotMatch(noVerdict.answer, /Наблюдения покрывают/);
 
   assert.match(SYSTEM_PROMPT, /Do not write the coverage caveat yourself/, "the model must not add a second copy");
+});
+
+test("LLM privacy: migration never activates a retired provider key from backup", (t) => {
+  const root = tempAppDataRoot("kubedeck-retired-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new MemorySecretStore();
+  fs.writeFileSync(path.join(root, "config.json"), JSON.stringify({ settings: { llm: { baseUrl: "https://new.invalid" } } }));
+  const backup = path.join(root, "config.backup.json");
+  fs.writeFileSync(backup, JSON.stringify({ settings: { llm: { baseUrl: "https://old.invalid", apiKey: "retired" } } }));
+  migratePlaintextLlmSecret(root, store);
+  assert.equal(store.has("llm-api-key"), false);
+  assert.doesNotMatch(fs.readFileSync(backup, "utf8"), /retired/);
+});
+
+test("LLM privacy: restored plaintext after migration is scrubbed without replacing the current key", (t) => {
+  const root = tempAppDataRoot("kubedeck-restored-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new MemorySecretStore();
+  const file = path.join(root, "config.json");
+  const save = (apiKey) => fs.writeFileSync(file, JSON.stringify({ settings: { llm: { apiKey } } }));
+  save("current");
+  migratePlaintextLlmSecret(root, store);
+  save("obsolete");
+  migratePlaintextLlmSecret(root, store);
+  assert.equal(store.read("llm-api-key"), "current");
+  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /obsolete/);
+});
+
+test("LLM privacy: restored provider URL cannot receive a key saved for a different endpoint", async (t) => {
+  const store = new MemorySecretStore();
+  store.write("llm-api-key", "fixture", "https://previous.invalid");
+  let calls = 0;
+  const provider = http.createServer((_req, res) => {
+    calls++;
+    res.end("{}");
+  });
+  const baseUrl = await listen(provider);
+  t.after(() => close(provider));
+  const config = { load: () => ({ settings: { llm: llmSettings(baseUrl) } }) };
+  const api = http.createServer((req, res) => handleLlmRequest(req, res, req.url, config, store, () => {}));
+  const url = await listen(api);
+  t.after(() => close(api));
+  for (const route of ["test", "analyze-resource"]) {
+    const response = await fetch(url + "/llm/" + route, { method: "POST", body: JSON.stringify(route === "test" ? {} : resourceRequest()) });
+    assert.equal((await response.json()).detail.code, "LLM_KEY_ENDPOINT_MISMATCH");
+  }
+  assert.equal(calls, 0);
+});
+
+test("LLM privacy: connection credentials in Pod environment", () => {
+  const built = buildResourceContext(resourceRequest({ yaml: "kind: Pod\nspec:\n  containers:\n  - env:\n    - name: DATABASE_URL\n      value: postgres://db:fixtureLeak@db.local/app" }), 60000);
+  assert.doesNotMatch(built.context, /fixtureLeak/);
+  assert.match(built.context, /api-0/);
+});
+
+test("LLM privacy: container argument values split across YAML and describe", () => {
+  const built = buildResourceContext(
+    resourceRequest({
+      yaml: "kind: Pod\nspec:\n  containers:\n  - args: [--password, fixtureLeak]",
+      describe: "Containers:\n  app:\n    Args:\n      --password\n      fixtureLeak\n    State: Running",
+    }),
+    60000,
+  );
+  assert.doesNotMatch(built.context, /fixtureLeak/);
+  assert.match(built.context, /api-0/);
+});
+
+test("LLM privacy: last applied annotation inside describe and diagnostic snippets", () => {
+  const built = buildResourceContext(
+    resourceRequest({ describe: 'Annotations: kubectl.kubernetes.io/last-applied-configuration:\n  {"kind":"Secret","data":{"error":"fixtureLeak"}}\nStatus: Running' }),
+    60000,
+  );
+  assert.doesNotMatch(built.context, /fixtureLeak/);
+  assert.match(built.context, /api-0/);
+});
+
+test("LLM privacy: HTTP Basic credentials in warning events", () => {
+  const built = buildResourceContext(resourceRequest({ events: [{ message: "Probe failed: Authorization: Basic fixtureLeak" }] }), 60000);
+  assert.doesNotMatch(built.context, /fixtureLeak/);
+  assert.match(built.context, /api-0/);
+});
+
+test("LLM privacy: credentials in embedded JSON application config", () => {
+  const built = buildResourceContext(resourceRequest({ yaml: 'kind: ConfigMap\ndata:\n  config.json: |\n    {"db":{"password":"fixtureLeak"}}' }), 60000);
+  assert.doesNotMatch(built.context, /fixtureLeak/);
+  assert.match(built.context, /api-0/);
+});
+
+test("LLM privacy: unparseable Secret YAML cannot fall back to raw data", () => {
+  const built = buildResourceContext(resourceRequest({ yaml: "kind: Secret\ndata:\n  config: fixtureLeak\nmetadata: [", kind: "Secret", resource: "secrets" }), 60000);
+  assert.doesNotMatch(built.context, /fixtureLeak/);
+  assert.match(built.context, /api-0/);
+});
+
+test("LLM privacy: LLM redirect never forwards the prompt to another provider", async (t) => {
+  let forwarded = 0;
+  const other = http.createServer((_req, res) => {
+    forwarded++;
+    res.writeHead(400).end();
+  });
+  const location = await listen(other);
+  t.after(() => close(other));
+  const provider = http.createServer((_req, res) => res.writeHead(307, { location }).end());
+  const url = await listen(provider);
+  t.after(() => close(provider));
+  await assert.rejects(chatCompletion(resolvedSettings(url), [{ role: "user", content: "private fixture" }]), LlmClientError);
+  assert.equal(forwarded, 0);
+});
+
+test("blocked migration retains the active key across profile saves until storage recovers", (t) => {
+  const root = tempAppDataRoot("kubedeck-locked-saves-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "config.json");
+  fs.writeFileSync(file, JSON.stringify({ settings: { llm: { baseUrl: "https://provider.invalid", apiKey: "pending" } } }));
+  assert.equal(migratePlaintextLlmSecret(root, new MemorySecretStore(false)).blocked, true);
+  const config = new ConfigStore(root);
+  config.save(config.load());
+  config.save(config.load());
+  const store = new MemorySecretStore();
+  migratePlaintextLlmSecret(root, store);
+  assert.deepEqual(store.entry("llm-api-key"), { value: "pending", endpoint: "https://provider.invalid" });
+  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /pending/);
+});
+
+test("malformed legacy snapshots with plaintext keys are private even after migration", { skip: process.platform === "win32" }, (t) => {
+  const root = tempAppDataRoot("kubedeck-damaged-legacy-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new MemorySecretStore();
+  migratePlaintextLlmSecret(root, store);
+  const bytes = '{"settings":{"llm":{"apiKey":"private-fixture"';
+  for (const name of ["config.broken.json", "config.backup.json", "config.json.12.34.tmp"]) {
+    const file = path.join(root, name);
+    fs.writeFileSync(file, bytes);
+    fs.chmodSync(file, 0o644);
+    migratePlaintextLlmSecret(root, store);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal(fs.readFileSync(file, "utf8"), bytes);
+  }
+});
+
+test("a replacement saved during blocked migration wins over the staged legacy key", (t) => {
+  const root = tempAppDataRoot("kubedeck-locked-replaced-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "config.json"), JSON.stringify({ settings: { llm: { apiKey: "old" } } }));
+  migratePlaintextLlmSecret(root, new MemorySecretStore(false));
+  const pending = path.join(root, "secrets", "pending-llm.json");
+  if (process.platform !== "win32") assert.equal(fs.statSync(pending).mode & 0o777, 0o600);
+  const store = new MemorySecretStore();
+  store.write("llm-api-key", "new", "https://new.invalid");
+  migratePlaintextLlmSecret(root, store);
+  assert.equal(store.read("llm-api-key"), "new");
+  assert.equal(fs.existsSync(pending), false);
+});
+
+test("credential lifecycle: restoring an old profile after clearing the key cannot reactivate it", (t) => {
+  const root = tempAppDataRoot("kubedeck-cleared-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "config.json");
+  const old = JSON.stringify({ settings: { llm: { baseUrl: "https://provider.invalid", apiKey: "retired" } } });
+  const store = new MemorySecretStore();
+  fs.writeFileSync(file, old);
+  migratePlaintextLlmSecret(root, store);
+  store.delete("llm-api-key");
+  fs.writeFileSync(file, old);
+  migratePlaintextLlmSecret(root, store);
+  assert.equal(store.has("llm-api-key"), false);
+  assert.equal(JSON.parse(fs.readFileSync(file)).settings.llm.apiKeyConfigured, false);
+});
+
+test("credential lifecycle: clearing a pending key through settings survives restart", async (t) => {
+  const root = tempAppDataRoot("kubedeck-clear-pending-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "config.json"), JSON.stringify({ settings: { llm: { apiKeyConfigured: true, apiKey: "retired" } } }));
+  const locked = new MemorySecretStore(false);
+  migratePlaintextLlmSecret(root, locked);
+  const config = new ConfigStore(root);
+  const { server, url } = await startSettingsServer(config, { append() {} }, locked);
+  t.after(() => close(server));
+  const result = await fetch(url + "/settings", {
+    method: "PUT",
+    body: JSON.stringify({ settings: config.load().settings, apiKeyUpdate: { action: "clear" } }),
+  });
+  assert.equal(result.status, 200);
+  const store = new MemorySecretStore();
+  migratePlaintextLlmSecret(root, store);
+  assert.equal(store.has("llm-api-key"), false);
+  assert.equal(fs.existsSync(path.join(root, "secrets", "pending-llm.json")), false);
+  assert.doesNotMatch(fs.readFileSync(path.join(root, "config.backup.json"), "utf8"), /retired/);
+});
+
+test("credential lifecycle: a missing migration marker cannot overwrite an encrypted key", (t) => {
+  const root = tempAppDataRoot("kubedeck-lost-marker-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new MemorySecretStore();
+  store.write("llm-api-key", "current", "https://current.invalid");
+  const file = path.join(root, "config.json");
+  fs.writeFileSync(file, JSON.stringify({ settings: { llm: { apiKey: "obsolete", baseUrl: "https://previous.invalid" } } }));
+  migratePlaintextLlmSecret(root, store);
+  assert.deepEqual(store.entry("llm-api-key"), { value: "current", endpoint: "https://current.invalid" });
+  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /obsolete/);
+});
+
+test("credential lifecycle: locked storage cannot bypass the provider binding and send cluster data", async (t) => {
+  const store = new MemorySecretStore();
+  store.write("llm-api-key", "current", "https://current.invalid");
+  store.isAvailable = () => false;
+  store.entry = () => ({ value: "", endpoint: "" });
+  let calls = 0;
+  const provider = http.createServer((_req, res) => {
+    calls++;
+    res.writeHead(401).end();
+  });
+  const baseUrl = await listen(provider);
+  t.after(() => close(provider));
+  const config = { load: () => ({ settings: { llm: llmSettings(baseUrl) } }) };
+  const api = http.createServer((req, res) => handleLlmRequest(req, res, req.url, config, store, () => {}));
+  const url = await listen(api);
+  t.after(() => close(api));
+  const result = await fetch(url + "/llm/analyze-resource", { method: "POST", body: JSON.stringify(resourceRequest()) });
+  assert.equal(calls, 0);
+  assert.equal((await result.json()).detail.code, "SECRET_STORAGE_UNAVAILABLE");
 });

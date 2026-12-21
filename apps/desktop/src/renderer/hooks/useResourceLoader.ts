@@ -54,6 +54,7 @@ function isPermissionError(info: ErrorInfo) {
 }
 
 interface UseResourceLoaderOptions {
+  drawerDirtyRef?: { current: boolean };
   api: ApiClient | null;
   activeCluster: Cluster | null;
   resource: string;
@@ -85,6 +86,7 @@ export function useResourceLoader({
   setLoading,
   setError,
   setLoadFailure,
+  drawerDirtyRef,
 }: UseResourceLoaderOptions) {
   const viewKey = resourceScopeKey(activeCluster?.id ?? "", resource, namespaces);
   const view = useRef({ key: viewKey });
@@ -202,9 +204,17 @@ export function useResourceLoader({
         if (isClusterUnavailableError(info)) {
           void api.clearResourceCache(clusterId).catch(() => undefined);
           setRows({});
-          setNamespaces([]);
           loadedScopeRef.current.clear();
           loadedAtRef.current.clear();
+          // Auto-reopening a disconnected cluster resets its namespace and unmounts
+          // the editor. Leave the failed table empty and let normal refresh retry.
+          if (drawerDirtyRef?.current) {
+            clearPendingActions();
+            setLoadFailure?.({ clusterId, resource: nextResource, error: info });
+            setError(info);
+            return false;
+          }
+          setNamespaces([]);
           setUnavailableCluster((current) => current ?? activeCluster ?? null);
           setActiveCluster((current) => (current?.id === clusterId ? null : current));
         } else {
@@ -247,7 +257,23 @@ export function useResourceLoader({
         }
       }
     },
-    [owner, api, activeCluster, resource, namespaces, setRows, setNamespaces, setActiveCluster, setUnavailableCluster, setSelectedRow, clearPendingActions, setLoading, setError, setLoadFailure],
+    [
+      owner,
+      drawerDirtyRef,
+      api,
+      activeCluster,
+      resource,
+      namespaces,
+      setRows,
+      setNamespaces,
+      setActiveCluster,
+      setUnavailableCluster,
+      setSelectedRow,
+      clearPendingActions,
+      setLoading,
+      setError,
+      setLoadFailure,
+    ],
   );
   loadRef.current = load;
   return load;

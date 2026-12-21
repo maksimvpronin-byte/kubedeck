@@ -23,7 +23,12 @@ export function ensureAppPaths(rootOverride?: string): AppPaths {
   const metrics = path.join(root, "metrics");
 
   for (const directory of [root, kubeconfigs, logs, metrics]) {
-    fs.mkdirSync(directory, { recursive: true });
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    // Older versions copied the source mode, including on credential backups.
+    // Protect the directory without modifying user-owned symlink destinations.
+    if (directory === kubeconfigs && process.platform !== "win32" && fs.lstatSync(directory).isDirectory()) {
+      fs.chmodSync(directory, 0o700);
+    }
   }
 
   return {

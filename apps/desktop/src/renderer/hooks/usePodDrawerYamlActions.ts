@@ -1,7 +1,10 @@
 import type { Dispatch, SetStateAction } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { parseDocument } from "yaml";
 import type { ApiClient } from "../api";
 import type { ErrorInfo, ResourceRow } from "../types";
 import { toErrorInfo } from "../utils/errors";
+import { ManifestIdentityError, verifyManifestUid } from "../utils/manifestIdentity";
 
 interface Options {
   api: ApiClient;
@@ -42,55 +45,112 @@ export function usePodDrawerYamlActions({
   setYamlApplyConfirmOpen,
   onActionComplete,
 }: Options) {
-  async function runYamlDryRun() {
-    if (!pod) return;
+  const pending = useRef<AbortController | null>(null);
+  const [readOnlyReason, setReadOnlyReason] = useState<"yaml.replaced" | "yaml.reloadAfterApply" | "yaml.secretAccessDenied" | null>(null);
+  const draft = useRef(yamlDraft);
+  useLayoutEffect(() => {
+    draft.current = yamlDraft;
+  }, [yamlDraft]);
+  useLayoutEffect(
+    () => () => {
+      pending.current?.abort();
+      pending.current = null;
+    },
+    [currentObjectKey],
+  );
+
+  useLayoutEffect(() => setReadOnlyReason(null), [currentObjectKey]);
+
+  function verifyReload(text: string, afterApply: boolean) {
+    const document = verifyManifestUid(pod?.uid, text);
+    if (!afterApply || !document) return;
+    const version = document.getIn(["metadata", "resourceVersion"]);
+    if (typeof version !== "string" || !version.trim()) throw new Error(t("yaml.missingVersion"));
+  }
+
+  function handleReadFailure(err: unknown, afterApply: boolean) {
+    const info = toErrorInfo(err);
+    if ((resource === "secrets" || resource === "secret") && (info.code === "UNAUTHORIZED" || info.code === "FORBIDDEN")) {
+      setYamlDraft("");
+      setYamlBaseline("");
+      setYamlApplyConfirmOpen(false);
+      setReadOnlyReason("yaml.secretAccessDenied");
+    } else if (err instanceof ManifestIdentityError) setReadOnlyReason("yaml.replaced");
+    else if (afterApply) setReadOnlyReason("yaml.reloadAfterApply");
+    setError(info);
+  }
+
+  function begin() {
+    pending.current?.abort();
+    const request = new AbortController();
+    pending.current = request;
     setLoading(true);
     setError(null);
     setApplyResult("");
     setYamlStatus("");
+    return request;
+  }
+
+  function finish(request: AbortController) {
+    if (pending.current !== request) return;
+    pending.current = null;
+    setLoading(false);
+  }
+
+  async function runYamlDryRun() {
+    if (!pod || readOnlyReason) return;
+    const request = begin();
     try {
-      await api.dryRunYaml(clusterId, yamlDraft);
-      setYamlStatus(t("yaml.dryRunPassed"));
+      await api.dryRunYaml(clusterId, yamlDraft, request.signal);
+      if (!request.signal.aborted && draft.current === yamlDraft) setYamlStatus(t("yaml.dryRunPassed"));
     } catch (err) {
-      const info = toErrorInfo(err);
-      setYamlStatus("");
-      setError(info);
+      if (!request.signal.aborted && draft.current === yamlDraft) setError(toErrorInfo(err));
     } finally {
-      setLoading(false);
+      finish(request);
     }
   }
 
   async function applyYaml(typedName: string) {
-    if (!pod) return;
+    if (!pod || readOnlyReason) return;
     const namespace = String(pod.namespace || "_cluster");
-    const submittedYaml = yamlDraft;
-    setLoading(true);
-    setError(null);
-    setApplyResult("");
-    setYamlStatus("");
+    const request = begin();
     try {
-      await api.applyYaml(clusterId, submittedYaml, namespace, pod.name, typedName);
-      setYamlStatus(t("yaml.applied"));
-      setYamlBaseline(submittedYaml);
-      setYamlDraft(submittedYaml);
+      verifyManifestUid(pod.uid, yamlBaseline);
+      verifyManifestUid(pod.uid, yamlDraft);
+      const original = parseDocument(yamlBaseline, { uniqueKeys: true });
+      const version = original.getIn(["metadata", "resourceVersion"]);
+      if (version !== parseDocument(yamlDraft).getIn(["metadata", "resourceVersion"])) throw new ManifestIdentityError();
+      const kind = original.get("kind");
+      const apiVersion = original.get("apiVersion");
+      if (original.errors.length || typeof kind !== "string" || !kind || typeof apiVersion !== "string" || !apiVersion) throw new Error(t("yaml.missingIdentity"));
+      // Leaving the drawer must not cancel an already submitted mutation.
+      await api.applyYaml(clusterId, yamlDraft, namespace, pod.name, typedName, { kind, apiVersion, ...(pod.uid ? { uid: pod.uid } : {}) });
+      if (request.signal.aborted) return;
+      setYamlBaseline(yamlDraft);
       setYamlObjectKey(currentObjectKey);
       onActionComplete();
-
       try {
-        const refreshed = await api.resourceText(clusterId, resource, namespace, pod.name, "yaml");
+        const refreshed = await api.resourceText(clusterId, resource, namespace, pod.name, "yaml", request.signal);
+        if (request.signal.aborted) return;
+        verifyReload(refreshed, true);
         setYamlBaseline(refreshed);
-        setYamlDraft(refreshed);
-        setYamlObjectKey(currentObjectKey);
-      } catch {
-        // Keep the submitted YAML as the new clean baseline if refresh fails.
+        setYamlDraft((current) => (current === yamlDraft ? refreshed : current));
+        if (draft.current === yamlDraft) setYamlStatus(t("yaml.applied"));
+      } catch (err) {
+        if (request.signal.aborted) return;
+        // The write succeeded, but the submitted version predates it. Keep the
+        // draft for copying and only allow another write after a verified read.
+        handleReadFailure(err, true);
       }
     } catch (err) {
-      const info = toErrorInfo(err);
-      setYamlStatus("");
-      setError(info);
+      if (!request.signal.aborted) {
+        const info = toErrorInfo(err);
+        if (info.code === "UID_MISMATCH") setReadOnlyReason("yaml.replaced");
+        setError(info);
+      }
     } finally {
-      setYamlApplyConfirmOpen(false);
-      setLoading(false);
+      if (!request.signal.aborted) setYamlApplyConfirmOpen(false);
+      finish(request);
     }
   }
 
@@ -103,25 +163,23 @@ export function usePodDrawerYamlActions({
 
   async function reloadYamlFromCluster() {
     if (!pod) return false;
-    const namespace = String(pod.namespace || "_cluster");
-    setLoading(true);
-    setError(null);
-    setApplyResult("");
-    setYamlStatus("");
+    const request = begin();
     try {
-      const text = await api.resourceText(clusterId, resource, namespace, pod.name, "yaml");
+      const text = await api.resourceText(clusterId, resource, String(pod.namespace || "_cluster"), pod.name, "yaml", request.signal);
+      if (request.signal.aborted || draft.current !== yamlDraft) return false;
+      verifyReload(text, readOnlyReason === "yaml.reloadAfterApply" || readOnlyReason === "yaml.secretAccessDenied");
+      setReadOnlyReason(null);
       setYamlBaseline(text);
-      setYamlDraft(text);
+      setYamlDraft((current) => (current === yamlDraft ? text : current));
       setYamlObjectKey(currentObjectKey);
       return true;
     } catch (err) {
-      const info = toErrorInfo(err);
-      setError(info);
+      if (!request.signal.aborted) handleReadFailure(err, false);
       return false;
     } finally {
-      setLoading(false);
+      finish(request);
     }
   }
 
-  return { runYamlDryRun, applyYaml, resetYamlDraft, reloadYamlFromCluster };
+  return { readOnlyReason: readOnlyReason ? t(readOnlyReason) : "", runYamlDryRun, applyYaml, resetYamlDraft, reloadYamlFromCluster };
 }

@@ -44,7 +44,6 @@ export function useCommandPaletteItems({
   keepCurrentSelection,
   cancelResourceNavigation,
   setSelectedTarget,
-  setNamespaceSelection,
   openResourceLocator,
 }: Options): CommandPaletteItem[] {
   return useMemo<CommandPaletteItem[]>(() => {
@@ -116,7 +115,6 @@ export function useCommandPaletteItems({
             cancelResourceNavigation();
             keepCurrentSelection();
             if (activeCluster) setSelectedTarget({ clusterId: activeCluster.id, resource: resourceTab, row });
-            if (rowNamespace && rowNamespace !== "_cluster" && namespace !== "_cluster" && !namespace.startsWith("!")) setNamespaceSelection(rowNamespace);
           });
         },
       });

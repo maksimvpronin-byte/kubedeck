@@ -178,6 +178,57 @@ test("applyNodeDiskMetrics reuses the per-node cache across a bulk overview poll
   assert.equal(calls, 2, "a second poll within the TTL must not spawn new kubectl calls per node");
 });
 
+test("partial PodMetrics never masquerade as complete Pod or namespace totals", async () => {
+  const pods = [{ name: "api", namespace: "tools" }];
+  const namespaces = [{ name: "tools" }];
+  const items = [{ metadata: pods[0], containers: [{ usage: { cpu: "5m", memory: "4Mi" } }, { usage: { memory: "2Mi" } }] }];
+  const runner = { runJson: async (command) => ({ items: isMetricsApi(command) ? items : [] }) };
+  await applyPodMetrics(fakeConfigStore(), runner, "demo", "all", pods);
+  await applyNamespaceMetrics(fakeConfigStore(), runner, "demo", namespaces);
+  assert.equal(pods[0].podCpuUsageValue, undefined);
+  assert.equal(pods[0].podMemoryUsageValue, 6 * 1024 ** 2);
+  assert.equal(namespaces[0].namespaceCpuUsedValue, null);
+  assert.equal(namespaces[0].namespaceMemoryUsedValue, 6 * 1024 ** 2);
+});
+
+test("namespace totals retain sub-millicore CPU and sub-MiB memory until after summation", async () => {
+  const rows = [{ name: "tools" }];
+  const items = Array.from({ length: 100 }, (_, i) => ({ metadata: { namespace: "tools", name: "pod-" + i }, containers: [{ usage: { cpu: "10u", memory: "512Ki" } }] }));
+  const runner = { runJson: async (command) => ({ items: isMetricsApi(command) ? items : [] }) };
+  await applyNamespaceMetrics(fakeConfigStore(), runner, "demo", rows);
+  assert.equal(rows[0].namespaceCpuUsedValue, 1);
+  assert.equal(rows[0].namespaceMemoryUsedValue, 50 * 1024 ** 2);
+});
+
+test("namespace storage distinguishes absent usage, partial usage and measured zero", async () => {
+  const rows = ["none", "partial", "zero"].map((name) => ({ name }));
+  const quota = (namespace, used) => ({ metadata: { namespace }, status: { hard: { "requests.storage": "10Gi", "limits.ephemeral-storage": "1Gi" }, used } });
+  const items = [quota("partial", { "requests.storage": "1Gi" }), quota("zero", { "requests.storage": "0", "limits.ephemeral-storage": "0" })];
+  const runner = { runJson: async (command) => ({ items: isMetricsApi(command) ? [] : items }) };
+  await applyNamespaceMetrics(fakeConfigStore(), runner, "demo", rows);
+  assert.equal(rows[0].namespaceStorageUsedValue, null);
+  assert.equal(rows[1].namespaceStorageUsagePercent, null);
+  assert.equal(rows[2].namespaceStorageUsedValue, 0);
+  assert.equal(rows[2].namespaceStorageUsagePercent, 0);
+});
+
+test("Pod and Node tables reject metrics scraped before the current object existed", async () => {
+  const createdAt = "2026-01-01T01:00:00Z";
+  const usage = { cpu: "900m", memory: "20Mi" };
+  for (const node of [false, true]) {
+    const metadata = { name: "web", namespace: "tools" };
+    const item = { metadata, timestamp: "2026-01-01T00:59:55Z", usage, containers: [{ usage }] };
+    const runner = { runJson: async () => ({ items: [item] }) };
+    const rows = [{ ...metadata, uid: "replacement", createdAt }];
+    const read = () => (node ? applyNodeMetrics(fakeConfigStore(), runner, "demo", rows) : applyPodMetrics(fakeConfigStore(), runner, "demo", "all", rows));
+    await read();
+    assert.ok(!rows[0].cpuUsage, "old sample must be discarded");
+    item.timestamp = createdAt;
+    await read();
+    assert.equal(rows[0].cpuUsage, "900m");
+  }
+});
+
 test("namespace usage aggregates quota without double-counting ephemeral storage", async () => {
   const rows = [{ uid: "n1", name: "tools" }];
   const runner = {
@@ -1497,4 +1548,34 @@ test("Events use the last repeat for display and chronological sorting", () => {
   assert.equal(series.lastTimestamp, repeat);
   assert.equal(legacy.lastTimestamp, repeat);
   assert.equal(single.lastTimestamp, first);
+});
+
+test("Pod budgets override container resources independently and include overhead", () => {
+  const pod = podSummary({ spec: { resources: { requests: { cpu: "1" }, limits: { memory: "1Gi" } }, overhead: { cpu: "5m" }, containers: [{ name: "a" }] } });
+  assert.equal(pod.podCpuRequestValue, 1005);
+  assert.equal(pod.podMemoryLimitValue, 1024 ** 3);
+});
+test("ConfigMap binary keys count without disclosing their content", () => {
+  const summary = keyValueSummary({ kind: "ConfigMap", data: { text: "hello" }, binaryData: { file: "AA==" } });
+  assert.equal(summary.keyNames, "file, text");
+  assert.equal(summary.keyCount, 2);
+  assert.ok(!JSON.stringify(summary).includes("AA=="));
+});
+test("node disk samples follow UID and clearing cancels outstanding workers", async () => {
+  const store = fakeConfigStore();
+  let calls = 0;
+  const id = "disk-generation";
+  const runner = { runJson: async () => ({ node: { fs: { usedBytes: ++calls } } }) };
+  const rows = [{ uid: "old", name: "worker" }];
+  await applyNodeDiskMetrics(store, runner, id, rows);
+  rows[0].uid = "new";
+  await applyNodeDiskMetrics(store, runner, id, rows);
+  assert.equal(rows[0].diskUsageRaw, 2);
+  const batch = Array.from({ length: 45 }, (_, i) => ({ name: "w" + i, uid: "n" + i }));
+  const pending = applyNodeDiskMetrics(store, runner, id, batch);
+  clearNodeDiskMetricsCache(id);
+  const launched = calls;
+  await pending;
+  assert.equal(calls, launched);
+  assert.ok(!batch.some((row) => row.diskUsageRaw));
 });

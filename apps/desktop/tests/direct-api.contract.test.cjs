@@ -623,3 +623,108 @@ test("a server without aggregated discovery leaves api-resources to kubectl", as
   await runner.run(createKubectlCommand({ clusterId: "c1", kubeconfigPath: kubeconfig, args: ["api-resources", "--verbs=list", "-o", "wide"], directApi: true }));
   assert.equal(kubectlCalls.length, 1);
 });
+
+test("atomic profile rotation cannot reuse a previous server and token with matching size and mtime", (t) => {
+  const file = writeKubeconfig(tempDir(t), { server: "https://one.invalid", user: { token: "first" } });
+  const timestamp = 1700000000;
+  fs.utimesSync(file, timestamp, timestamp);
+  const { kubeconfigFileServer } = require("../dist/main/backend/config/kubeconfigName.js");
+  assert.equal(kubeconfigFileServer(file), "https://one.invalid");
+  const old = connectionProfile(file).profile;
+  assert.equal(old.token, "first");
+  const next = file + ".next";
+  fs.writeFileSync(next, fs.readFileSync(file, "utf8").replace("one.invalid", "two.invalid").replace("first", "other"));
+  fs.utimesSync(next, timestamp, timestamp);
+  fs.renameSync(next, file);
+  const current = connectionProfile(file).profile;
+  assert.equal(current.server.hostname, "two.invalid");
+  assert.equal(kubeconfigFileServer(file), "https://two.invalid");
+  assert.equal(current.token, "other");
+  assert.notEqual(current.stamp, old.stamp);
+});
+
+test("direct API cannot ignore impersonation inherited through a kubeconfig YAML merge", (t) => {
+  const file = path.join(tempDir(t), "config");
+  fs.writeFileSync(
+    file,
+    [
+      "apiVersion: v1",
+      "kind: Config",
+      "current-context: ctx",
+      "contexts: [{name: ctx, context: {cluster: c, user: u}}]",
+      "clusters: [{name: c, cluster: {server: https://one.invalid}}]",
+      "users:",
+      "- name: u",
+      "  user:",
+      "    token: fixture",
+      "    <<: {as: readonly}",
+    ].join("\n"),
+  );
+  assert.equal(connectionProfile(file).profile, null);
+});
+
+test("credential routing: HTTP must never receive the kubeconfig bearer token", async (t) => {
+  const received = [];
+  const server = http.createServer((request, response) => {
+    received.push(request.headers.authorization);
+    json(response, 200, {});
+  });
+  closeServer(t, server);
+  const port = await listen(server);
+  const file = writeKubeconfig(tempDir(t), { server: `http://127.0.0.1:${port}`, user: { token: "fixture" } });
+  const { runner, kubectlCalls } = setup(t);
+  await runner.runJson(rawCommand(file, "/api"));
+  assert.deepEqual(received, []);
+  assert.equal(kubectlCalls.length, 1);
+});
+
+test("credential routing: a rotated tokenFile takes precedence over the bootstrap token", async (t) => {
+  const dir = tempDir(t);
+  const server = await tlsServer(t, (_request, response) => json(response, 200, {}));
+  const file = writeKubeconfig(dir, {
+    server: `https://127.0.0.1:${server.port}`,
+    cluster: { "certificate-authority-data": b64(pem("ca.crt")) },
+    user: { token: "bootstrap", tokenFile: "current-token" },
+  });
+  const { runner } = setup(t);
+  for (const token of ["first", "second"]) {
+    fs.writeFileSync(path.join(dir, "current-token"), token + "\n");
+    await runner.runJson(rawCommand(file, "/api"));
+    assert.equal(server.requests.at(-1).headers.authorization, "Bearer " + token);
+  }
+});
+
+test("credential routing: conflicting CA and insecure flags cannot disable server verification", async (t) => {
+  const server = await tlsServer(t, (_request, response) => json(response, 200, {}));
+  const file = writeKubeconfig(tempDir(t), {
+    server: `https://127.0.0.1:${server.port}`,
+    cluster: { "certificate-authority-data": b64(pem("ca.crt")), "insecure-skip-tls-verify": true },
+    user: { token: "fixture" },
+  });
+  const { runner, kubectlCalls } = setup(t);
+  await runner.runJson(rawCommand(file, "/api"));
+  assert.equal(server.requests.length, 0);
+  assert.equal(kubectlCalls.length, 1);
+});
+
+test("credential routing: duplicate names cannot silently select the first server or user", async (t) => {
+  const dir = tempDir(t);
+  const server = await tlsServer(t, (_request, response) => json(response, 200, {}));
+  const { runner, kubectlCalls } = setup(t);
+  for (const section of ["clusters", "users", "contexts"]) {
+    const file = writeKubeconfig(dir, {
+      name: section,
+      server: `https://127.0.0.1:${server.port}`,
+      cluster: { "certificate-authority-data": b64(pem("ca.crt")) },
+      user: { token: "fixture" },
+    });
+    const doc = JSON.parse(fs.readFileSync(file, "utf8"));
+    doc[section].push(
+      { clusters: { name: "c", cluster: { server: "https://other.invalid" } }, users: { name: "u", user: { token: "other" } }, contexts: { name: "ctx", context: { cluster: "other" } } }[section],
+    );
+    fs.writeFileSync(file, JSON.stringify(doc));
+    await runner.runJson(rawCommand(file, "/api"));
+    assert.equal(server.requests.length, 0, section);
+  }
+  assert.equal(kubectlCalls.length, 3);
+});

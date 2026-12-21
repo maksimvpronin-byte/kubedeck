@@ -19,7 +19,7 @@ function normalizeNamespaceSelectionForTest(value) {
   return normalized;
 }
 
-function createResourceLoaderHarness() {
+function createResourceLoaderHarness(drawerDirtyRef) {
   const batches = [];
   const state = {
     rows: {},
@@ -54,6 +54,7 @@ function createResourceLoaderHarness() {
   // through a plain alias and not as a React hook.
   const buildLoader = model.useResourceLoader;
   const load = buildLoader({
+    drawerDirtyRef,
     api: {
       clearResourceCache: async () => {
         state.cacheClears += 1;
@@ -431,7 +432,7 @@ test("a disconnected cluster is left alone, including by the polling fallback", 
   // Saving settings replaces the whole config from the PUT response. An absent
   // connection list means "not reported", not "nothing connected" - conflating
   // them turned the entire rail grey while the backend kept talking.
-  assert.match(app, /connectedClusterIds: updated\.connectedClusterIds \?\? current\?\.connectedClusterIds \?\? \[\]/);
+  assert.match(app, /connectedClusterIds: current\?\.connectedClusterIds \?\? updated\.connectedClusterIds \?\? \[\]/);
 
   // Left click connects, right click offers the menu.
   assert.match(rail, /onContextMenu=\{\(event\) => \{/);
@@ -461,9 +462,7 @@ test("a disconnected cluster is left alone, including by the polling fallback", 
   assert.match(controller, /api\.disconnectCluster\(cluster\.id, force\)/);
   assert.match(controller, /setDisconnectTarget\(\{ cluster, sessions: result\.sessions \}\)/);
 
-  // Rows loaded before the disconnect are stale by definition, and an open
-  // drawer would keep offering actions the gateway now refuses.
-  assert.match(controller, /if \(cluster\.id === activeCluster\?\.id\) \{\s*setRows\(\{\}\);\s*setSelectedRow\(null\);/);
+  // Table and drawer cleanup on disconnect are exercised in cluster-open-dom.contract.test.cjs.
 });
 
 test("a silent refresh steps aside for the walk already running", () => {
@@ -587,5 +586,24 @@ test("a slow watch load keeps one trailing request including the last change", a
     }
   } finally {
     global.window = saved;
+  }
+});
+
+test("network failure clears the table but preserves the editor scope until the draft is safe", async () => {
+  const previous = global.window;
+  global.window = { setTimeout: () => 0, clearTimeout: () => undefined };
+  try {
+    const dirty = { current: true };
+    const { load, batches, state } = createResourceLoaderHarness(dirty);
+    const failed = load();
+    batches[0].reject(Error("Unable to connect to the server: connection refused"));
+    assert.equal(await failed, false);
+    assert.deepEqual(state.rows, {});
+    assert.equal(state.activeCluster.id, "cluster-a");
+    assert.equal(state.unavailableCluster, null);
+    assert.deepEqual(state.namespaces, ["default"]);
+    assert.ok(state.loadFailure);
+  } finally {
+    global.window = previous;
   }
 });

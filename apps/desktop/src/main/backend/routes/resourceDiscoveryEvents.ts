@@ -3,9 +3,9 @@ import { type ConfigStore } from "../config/configStore";
 import { writeJson } from "../http";
 import { clusterCommand } from "../kubectl/clusterCommand";
 import type { KubectlRunner } from "../kubectl/runner";
+import { requestAbortSignal } from "../requestCancellation";
 import { clearApiResourcesCache, getApiResourcesOutput } from "../resources/apiResourcesCache";
 import { eventLastObservedTime } from "../resources/normalizers/eventTime";
-import { requestAbortSignal } from "../requestCancellation";
 import { decodePathPart, validateIdentifier } from "../validation";
 import { writeRouteError } from "./routeErrors";
 
@@ -207,6 +207,7 @@ export function summarizeEvent(event: JsonObject): JsonObject {
     object: `${asString(involved.kind)}/${asString(involved.name)}`,
     involvedKind: asString(involved.kind),
     involvedName: asString(involved.name),
+    involvedUid: asString(involved.uid),
     involvedNamespace: asString(involved.namespace) || asString(metadata.namespace),
     involvedApiVersion: asString(involved.apiVersion),
     count,
@@ -263,6 +264,7 @@ async function writeResourceEvents(
   const filtered = filterEventsForTarget(asObjectArray(payload.items), target, asObject(payload.target));
 
   writeJson(response, {
+    targetUid: asString(asObject(asObject(payload.target).metadata).uid),
     items: filtered.slice(0, MAX_RETURNED_EVENTS).map(summarizeEvent),
     rawCount: filtered.length,
   });

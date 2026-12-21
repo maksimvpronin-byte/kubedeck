@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptionsWithoutStdio } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, type SpawnOptionsWithoutStdio, spawn } from "node:child_process";
 import type { DirectApiTransport } from "../api/directApi";
 import { buildKubectlCommand, type KubectlCommand } from "./command";
 import { classifyKubectlError, KubectlError, sanitizeKubectlText, truncateKubectlText } from "./errors";
@@ -31,12 +31,20 @@ export class KubectlRunner {
     private readonly goMetrics?: GoMetricsReader,
     readonly helper?: import("../clusterClient/helper").ClusterHelper,
     readonly tableSource?: import("../watch/watchManager").WatchManager["tableSource"],
+    private readonly profileChanged?: (clusterId: string) => boolean,
   ) {}
+
+  private verifyProfile(command: KubectlCommand) {
+    if (command.clusterId && this.profileChanged?.(command.clusterId)) {
+      throw new KubectlError({ code: "KUBECONFIG_CHANGED", message: "Kubeconfig changed. Disconnect and reconnect.", rawStderr: "", commandPreview: "" });
+    }
+  }
 
   // Cluster commands stay with the selected backend. Only local diagnostics
   // (no cluster ID) run in Node when Go owns the cluster.
   async run(command: KubectlCommand, signal?: AbortSignal): Promise<CommandResult> {
-    if (!this.closed && this.helper && ["apply", "scale", "create", "delete", "rollout", "drain", "cordon", "uncordon", "label"].includes(command.args[0])) return this.helper.write(command);
+    this.verifyProfile(command);
+    if (!this.closed && this.helper && ["patch", "replace", "scale", "create", "delete"].includes(command.args[0])) return this.helper.write(command);
     if (!this.closed && this.goMetrics) {
       const stdout = await this.goMetrics(command, signal);
       if (stdout !== null) return { ok: true, stdout, stderr: "", commandPreview: "Go Kubernetes Metrics API", returnCode: 0 };
@@ -44,6 +52,7 @@ export class KubectlRunner {
     if (!this.closed && this.helper && command.clusterId) return this.helper.cliRead(command, signal);
     if (this.direct && !this.closed) {
       const answered = await this.direct.run(command, signal);
+      this.verifyProfile(command);
       if (answered) return answered;
     }
     return this.spawn(command, signal);
@@ -64,7 +73,9 @@ export class KubectlRunner {
     const built = buildKubectlCommand(command);
     const stdinBytes = typeof command.stdinText === "string" ? Buffer.byteLength(command.stdinText, "utf8") : 0;
 
-    this.log(`node kubectl preview=${built.preview} timeout=${command.timeoutSeconds}s maxOutput=${command.maxOutputBytes} stdinBytes=${stdinBytes}`);
+    // Arbitrary shell arguments can contain credentials without recognizable markers.
+    const logPreview = command.args[0] === "exec" ? "kubectl exec [redacted]" : built.preview;
+    this.log(`node kubectl preview=${logPreview} timeout=${command.timeoutSeconds}s maxOutput=${command.maxOutputBytes} stdinBytes=${stdinBytes}`);
 
     return new Promise<CommandResult>((resolve, reject) => {
       let child: ChildProcessWithoutNullStreams;
@@ -256,9 +267,11 @@ export class KubectlRunner {
   }
 
   async runJson(command: KubectlCommand, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    this.verifyProfile(command);
     // The rollback API client can return parsed objects directly.
     if (this.direct && !this.helper && !this.closed) {
       const answered = await this.direct.runJson(command, signal);
+      this.verifyProfile(command);
       if (answered) return answered;
     }
     const result = this.helper ? await this.run(command, signal) : await this.spawn(command, signal);

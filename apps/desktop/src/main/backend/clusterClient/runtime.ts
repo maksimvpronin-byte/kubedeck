@@ -41,7 +41,7 @@ export function operationRegistry(directApi: boolean) {
       reason: "Kubernetes subresources and versioned writes",
       test: "cluster-helper.integration",
     },
-    { operations: ["describe", "dry-run", "apply"], transport: "kubectl", reason: "CLI printers and client-side apply", test: "yaml" },
+    { operations: ["describe", "dry-run", "apply"], transport: "kubectl", reason: "CLI printers and version-checked updates", test: "yaml" },
     {
       operations: ["scale", "label", "restart", "redeploy", "trigger", "delete", "drain", "bulk"],
       transport: "kubectl",

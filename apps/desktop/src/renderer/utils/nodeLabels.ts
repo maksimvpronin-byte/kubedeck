@@ -124,8 +124,7 @@ export function nodeLabelArgs(changes: NodeLabelChanges): string[] {
   return [...setArgs, ...changes.remove.map((key) => `${key}-`), ...(setArgs.length ? ["--overwrite"] : [])];
 }
 
-// The same commands the gateway builds, so the preview is what runs: nodes that
-// get the same changes share one command.
+// Group equivalent CLI examples. The gateway checks each node separately.
 export function nodeLabelCommandPreview(plan: NodeLabelPlanEntry[]): string {
   const groups = new Map<string, string[]>();
   for (const entry of plan) {

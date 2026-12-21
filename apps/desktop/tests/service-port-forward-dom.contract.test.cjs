@@ -65,3 +65,55 @@ test("a Service with nothing to forward to does not offer port forwarding", () =
   assert.equal(modal.supportsPortForward("services", { name: "vendor", namespace: "shop", type: "ExternalName", externalName: "api.vendor.example.com" }), false);
   assert.equal(modal.supportsPortForward("services", { name: "dns", namespace: "kube-system", servicePortItems: [port({ port: 53, protocol: "UDP" })] }), false);
 });
+test("starting a forward locks the entire dialog and restores controls after failure", (t) => {
+  const events = [];
+  const el = (loading) =>
+    React.createElement(modal.PortForwardModal, {
+      clusterId: "c",
+      clusterName: "test",
+      draft: { resource: "service", name: "web", namespace: "shop", localPort: 8888, remotePort: 80 },
+      row: service,
+      loading,
+      onCancel: () => events.push("cancel"),
+      onStart: () => events.push("start"),
+      onDraftChange: () => events.push("edit"),
+    });
+  const v = mount(el(true));
+  t.after(() => v.unmount());
+  for (const control of v.all("button,input")) assert.equal(control.disabled, true, control.outerHTML);
+  v.click(v.first("header button"));
+  assert.deepEqual(events, []);
+  v.update(el(false));
+  for (const control of v.all("button,input")) assert.equal(control.disabled, false);
+  v.click(v.first("header button"));
+  assert.deepEqual(events, ["cancel"]);
+});
+test("clearing a manual port keeps it editable and cannot start an automatic forward", async (t) => {
+  const { window } = require("./helpers/dom.cjs");
+  function Dialog() {
+    const [draft, setDraft] = React.useState(modal.defaultPortForwardDraft("services", service));
+    return React.createElement(modal.PortForwardModal, { clusterId: "c", clusterName: "test", draft, row: service, loading: false, onCancel() {}, onDraftChange: setDraft, onStart() {} });
+  }
+  const v = mount(React.createElement(Dialog));
+  t.after(() => v.unmount());
+  const [, input, automatic] = v.all("input");
+  const start = v.first("footer .primary");
+  const type = async (value) =>
+    React.act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, value);
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  v.click(automatic);
+  await type("");
+  assert.equal(automatic.checked, false);
+  assert.equal(input.disabled, false);
+  assert.equal(start.disabled, true);
+  await type("8123");
+  assert.equal(start.disabled, false);
+  assert.match(v.text("code"), /8123:80/);
+  await type("0");
+  assert.equal(start.disabled, true);
+  v.click(automatic);
+  assert.equal(input.disabled, true);
+  assert.equal(start.disabled, false);
+});

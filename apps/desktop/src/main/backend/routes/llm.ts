@@ -1,13 +1,13 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ConfigStore } from "../config/configStore";
 import type { ApiKeyUpdate, LlmSettings } from "../config/types";
-import type { SecretStore } from "../security/secretStore";
 import { writeError } from "../errors";
 import { writeJson } from "../http";
-import { chatCompletion, LlmClientError, validateLlmSettings, type ResolvedLlmSettings } from "../llm/client";
+import { chatCompletion, LlmClientError, type ResolvedLlmSettings, validateLlmSettings } from "../llm/client";
 import { buildResourceContext } from "../llm/context";
 import { buildUserPrompt, SYSTEM_PROMPT } from "../llm/prompts";
 import type { LlmAnalyzeResourceRequest, LlmMessage, LlmPromptBuildResult, LlmTestRequest } from "../llm/types";
+import type { SecretStore } from "../security/secretStore";
 import { isRecord, RequestValidationError } from "../validation";
 
 const SECRET_NAME = "llm-api-key" as const;
@@ -142,10 +142,24 @@ function apiKeyUpdateFromRequest(value: unknown): ApiKeyUpdate {
   throw new RequestValidationError(400, "INVALID_LLM_REQUEST", "apiKeyUpdate.action must be keep, replace or clear");
 }
 
-function resolveApiKey(secretStore: SecretStore, update: ApiKeyUpdate): string {
+function resolveApiKey(secretStore: SecretStore, update: ApiKeyUpdate, settings: LlmSettings): string {
   if (update.action === "replace") return update.value;
   if (update.action === "clear") return "";
-  return secretStore.read(SECRET_NAME);
+  if (!settings.apiKeyConfigured && !secretStore.has(SECRET_NAME)) return "";
+  const unavailable = () => new RequestValidationError(503, "SECRET_STORAGE_UNAVAILABLE", "Unlock system secret storage before contacting the LLM provider.");
+  if (!secretStore.isAvailable()) throw unavailable();
+  let entry: ReturnType<SecretStore["entry"]>;
+  try {
+    entry = secretStore.entry(SECRET_NAME);
+  } catch {
+    throw unavailable();
+  }
+  const { value: key, endpoint } = entry;
+  if (!key.trim()) throw unavailable();
+  if (endpoint !== undefined && endpoint !== settings.baseUrl.trim()) {
+    throw new RequestValidationError(400, "LLM_KEY_ENDPOINT_MISMATCH", "Re-enter or clear the API key for this LLM URL.");
+  }
+  return key;
 }
 
 export function buildLlmPrompt(settings: LlmSettings, request: LlmAnalyzeResourceRequest): LlmPromptBuildResult {
@@ -171,7 +185,8 @@ async function handleTest(request: IncomingMessage, response: ServerResponse, co
   const body = (await readJsonBody(request)) as LlmTestRequest;
   const base = configStore.load().settings.llm;
   const settings = mergeSettings(base, isRecord(body) && isRecord(body.settings) ? (body.settings as Partial<LlmSettings>) : undefined);
-  const apiKey = resolveApiKey(secretStore, apiKeyUpdateFromRequest(body));
+  const update = apiKeyUpdateFromRequest(body);
+  const apiKey = update.action === "keep" && base.baseUrl.trim() !== settings.baseUrl.trim() ? "" : resolveApiKey(secretStore, update, settings);
   const resolved: ResolvedLlmSettings = { ...settings, apiKey, enabled: true };
   try {
     validateLlmSettings(resolved, false);
@@ -210,7 +225,7 @@ async function handleAnalyze(request: IncomingMessage, response: ServerResponse,
   const input = normalizeAnalyzeRequest(await readJsonBody(request));
   const settings = configStore.load().settings.llm;
   const prompt = buildLlmPrompt(settings, input);
-  const resolved: ResolvedLlmSettings = { ...settings, apiKey: secretStore.read(SECRET_NAME) };
+  const resolved: ResolvedLlmSettings = { ...settings, apiKey: resolveApiKey(secretStore, { action: "keep" }, settings) };
   const completion = await chatCompletion(resolved, prompt.messages);
   writeJson(response, {
     answer: completion.answer,

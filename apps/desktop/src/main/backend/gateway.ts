@@ -2,70 +2,62 @@ import { spawn } from "node:child_process";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
-import { isAllowedOrigin, isAuthorized, requestOrigin, requestToken, websocketToken, writePolicyViolation } from "./auth";
+import { DirectApiTransport } from "./api/directApi";
 import { AuditStore } from "./audit/auditStore";
+import { isAllowedOrigin, isAuthorized, requestOrigin, requestToken, websocketToken, writePolicyViolation } from "./auth";
 import { clearAggregateSourceCache } from "./cache/aggregateSourceCache";
 import { ResourceSnapshotCache } from "./cache/resourceSnapshotCache";
-import { ResourceWatchEventHub } from "./watch/eventHub";
-import { ResourceWatchWebSocketServer } from "./watch/webSocket";
-import { type ApiWatchSource, WatchManager } from "./watch/watchManager";
-import { PortForwardManager } from "./portForward/portForwardManager";
-import { PodTerminalWebSocketServer } from "./terminal/podTerminalWebSocket";
-import { PodLogsWebSocketServer, podLogsArgs } from "./logs/podLogsWebSocket";
-import { NodeSshWebSocketServer } from "./ssh/nodeSshWebSocket";
-import { SshHostKeyStore } from "./ssh/sshHostKeyStore";
-import { ClusterNotFoundError, ConfigStore } from "./config/configStore";
-import { MemorySecretStore } from "./security/memorySecretStore";
-import type { SecretStore } from "./security/secretStore";
+import { ClusterHelper, kubeconfigRevision } from "./clusterClient/helper";
+import { goMetricsReader } from "./clusterClient/metrics";
+import { ClusterConnectionRegistry } from "./clusterConnections";
+import { ConfigStore } from "./config/configStore";
 import { writeError } from "./errors";
-import { KubectlRunner, type SpawnProcess } from "./kubectl/runner";
-import { writeAppInfo } from "./routes/appInfo";
-import { writeAudit } from "./routes/audit";
-import {
-  writeClusters,
-  writeImportCluster,
-  writeNamespaces,
-  writeOpenCluster,
-  writeOpenLastCluster,
-  writeRemoveCluster,
-  writeReorderClusters,
-  writeRenameCluster,
-  type NamespaceReader,
-} from "./routes/clusters";
-import { handleClusterKubeconfigRequest } from "./routes/clusterKubeconfig";
-import { writeConfig, writeSettings } from "./routes/config";
-import { writeHealth } from "./routes/health";
-import { writeKubectlStatus } from "./routes/kubectl";
-import { writeMigrationStatus } from "./routes/migrationStatus";
-import { handleResourceDetailsRequest } from "./routes/resourceDetails";
-import { clearResourceDefinitionCache, handleResourceDiscoveryEventsRequest } from "./routes/resourceDiscoveryEvents";
-import { DirectApiTransport } from "./api/directApi";
+import { writeJson } from "./http";
 import { clusterCommand } from "./kubectl/clusterCommand";
+import { KubectlRunner, type SpawnProcess } from "./kubectl/runner";
+import { PodLogsWebSocketServer, podLogsArgs } from "./logs/podLogsWebSocket";
+import { PortForwardManager } from "./portForward/portForwardManager";
+import { requestAbortSignal } from "./requestCancellation";
 import { clearCustomListEndpoints } from "./resources/customListPaths";
 import { clearNodeDiskMetricsCache } from "./resources/metrics";
 import { UsageHistorySampler } from "./resources/usageHistorySampler";
-import { handleDeploymentLogsRequest } from "./routes/deploymentLogs";
-import { handleYamlRequest } from "./routes/yaml";
-import { handleSecretRequest } from "./routes/secrets";
+import { writeAppInfo } from "./routes/appInfo";
+import { writeAudit } from "./routes/audit";
 import { handleBulkResourceActionRequest } from "./routes/bulkResourceActions";
-import { handleResourceActionRequest } from "./routes/resourceActions";
-import { handlePodExecRequest } from "./routes/podExec";
-import { handleResourceListRequest } from "./routes/resourceLists";
-import { handleWatchRequest, watchArgs } from "./routes/watch";
-import { handlePortForwardRequest } from "./routes/portForward";
-import { ClusterConnectionRegistry } from "./clusterConnections";
-import { handleClusterDisconnectRequest, type ClusterLiveSessions } from "./routes/clusterConnection";
-import { handlePodUsageRequest } from "./routes/podUsage";
-import { handleProblemsRequest } from "./routes/problems";
-import { handleOverviewRequest } from "./routes/overview";
-import { handleSearchRequest } from "./routes/search";
-import { handleRelatedResourcesRequest } from "./routes/relatedResources";
+import { type ClusterLiveSessions, handleClusterDisconnectRequest } from "./routes/clusterConnection";
+import { handleClusterKubeconfigRequest } from "./routes/clusterKubeconfig";
+import { type NamespaceReader, writeClusters, writeImportCluster, writeNamespaces, writeOpenCluster, writeRemoveCluster, writeRenameCluster, writeReorderClusters } from "./routes/clusters";
+import { writeConfig, writeSettings } from "./routes/config";
+import { handleDeploymentLogsRequest } from "./routes/deploymentLogs";
+import { verifyLiveUid } from "./routes/guardedDelete";
+import { writeHealth } from "./routes/health";
+import { writeKubectlStatus } from "./routes/kubectl";
 import { handleLlmRequest } from "./routes/llm";
+import { writeMigrationStatus } from "./routes/migrationStatus";
+import { handleOverviewRequest } from "./routes/overview";
+import { handlePodExecRequest } from "./routes/podExec";
+import { handlePodUsageRequest } from "./routes/podUsage";
+import { handlePortForwardRequest } from "./routes/portForward";
+import { handleProblemsRequest } from "./routes/problems";
+import { handleRelatedResourcesRequest } from "./routes/relatedResources";
+import { handleResourceActionRequest } from "./routes/resourceActions";
+import { handleResourceDetailsRequest } from "./routes/resourceDetails";
+import { clearResourceDefinitionCache, handleResourceDiscoveryEventsRequest } from "./routes/resourceDiscoveryEvents";
+import { handleResourceListRequest } from "./routes/resourceLists";
+import { handleSearchRequest } from "./routes/search";
+import { handleSecretRequest } from "./routes/secrets";
 import { handleSshHostKeyRequest } from "./routes/sshHostKeys";
+import { handleWatchRequest, watchArgs } from "./routes/watch";
+import { handleYamlRequest } from "./routes/yaml";
+import { MemorySecretStore } from "./security/memorySecretStore";
+import type { SecretStore } from "./security/secretStore";
+import { NodeSshWebSocketServer } from "./ssh/nodeSshWebSocket";
+import { SshHostKeyStore } from "./ssh/sshHostKeyStore";
+import { PodTerminalWebSocketServer } from "./terminal/podTerminalWebSocket";
 import type { GatewayHandle, GatewayOptions } from "./types";
-import { requestAbortSignal } from "./requestCancellation";
-import { goMetricsReader } from "./clusterClient/metrics";
-import { ClusterHelper } from "./clusterClient/helper";
+import { ResourceWatchEventHub } from "./watch/eventHub";
+import { type ApiWatchSource, WatchManager } from "./watch/watchManager";
+import { ResourceWatchWebSocketServer } from "./watch/webSocket";
 
 const ALLOWED_METHODS = "GET,POST,PUT,PATCH,DELETE,OPTIONS";
 const ALLOWED_HEADERS = "Content-Type,X-KubeDeck-Token";
@@ -140,14 +132,33 @@ function clusterLiveSessions(services: GatewayServices, clusterId: string): Clus
   };
 }
 
-function connectCluster(services: GatewayServices, clusterId: string): void {
-  services.connections.connect(clusterId);
-  if (!services.clusterHelper) return;
+async function openCluster(services: GatewayServices, requestedId: string | null, request: IncomingMessage, response: ServerResponse) {
+  const { connections, configStore, clusterHelper } = services;
+  const clusterId = requestedId ?? configStore.lastOpenedCluster()?.id;
+  if (!clusterId) {
+    writeJson(response, { cluster: null });
+    return;
+  }
+  const path = configStore.listClusters().find((item) => item.id === clusterId)?.kubeconfigPath;
+  if (connections.profileChanged(clusterId)) {
+    writeError(response, 409, "KUBECONFIG_CHANGED", "Kubeconfig changed. Disconnect and reconnect.");
+    return;
+  }
+  const revision = path && kubeconfigRevision(path);
+  const profileChanged = () => !path || !revision || configStore.listClusters().find((item) => item.id === clusterId)?.kubeconfigPath !== path || kubeconfigRevision(path) !== revision;
+  const attempt = connections.beginOpen(clusterId, profileChanged);
   try {
-    const profile = services.configStore.getCluster(clusterId);
-    services.clusterHelper.connectCluster(clusterId, profile.kubeconfigPath);
-  } catch (error) {
-    if (!(error instanceof ClusterNotFoundError)) throw error;
+    // The helper needs a profile to check reachability. Public cluster routes
+    // remain closed until the namespace read has succeeded.
+    if (clusterHelper && clusterExists(services, clusterId)) clusterHelper.connectCluster(clusterId, configStore.getCluster(clusterId).kubeconfigPath);
+    await writeOpenCluster(response, clusterId, configStore, services.kubectlRunner, services.readNamespaces, requestAbortSignal(request, response), () => {
+      if (profileChanged()) {
+        throw new DOMException("Profile changed during connection", "AbortError");
+      }
+      return attempt.commit((remember) => (remember ? configStore.markOpened(clusterId) : configStore.getCluster(clusterId)));
+    });
+  } finally {
+    if (attempt.release()) clusterHelper?.disconnectCluster(clusterId);
   }
 }
 
@@ -156,17 +167,20 @@ async function releaseClusterRuntime(services: GatewayServices, clusterId: strin
   // cannot start a fresh sampler behind it.
   services.connections.disconnect(clusterId);
   services.clusterHelper?.disconnectCluster(clusterId);
-  services.logsWebSocket.stopCluster(clusterId);
-  await Promise.all([
-    services.watchManager.stopCluster(clusterId),
-    services.usageHistory.forgetCluster(clusterId),
-    services.portForwardManager.stopCluster(clusterId),
-    services.terminalWebSocket.stopCluster(clusterId),
-    services.sshWebSocket.stopCluster(clusterId),
-  ]);
+  const results = await Promise.allSettled(
+    [
+      async () => services.logsWebSocket.stopCluster(clusterId),
+      async () => services.watchManager.stopCluster(clusterId),
+      async () => services.usageHistory.forgetCluster(clusterId),
+      async () => services.portForwardManager.stopCluster(clusterId),
+      async () => services.terminalWebSocket.stopCluster(clusterId),
+      async () => services.sshWebSocket.stopCluster(clusterId),
+    ].map((stop) => stop()),
+  );
   services.resourceCache.clear(clusterId, reason);
   clearClusterReadCaches(clusterId);
   clearNodeDiskMetricsCache(clusterId);
+  if (results.some((result) => result.status === "rejected")) throw new Error("Cluster session cleanup incomplete");
 }
 
 // A disconnected cluster must be unreachable, not merely unwatched. Gating
@@ -227,8 +241,16 @@ function handleRequest(request: IncomingMessage, response: ServerResponse, optio
     return;
   }
 
-  if (guardedCluster && services.clusterHelper && ["POST", "PUT", "DELETE"].includes(request.method ?? "")) {
-    services.clusterHelper.withGeneration(guardedCluster, () => dispatch(request, response, options, services, pathname));
+  if (guardedCluster && services.connections.profileChanged(guardedCluster)) {
+    writeError(response, 409, "KUBECONFIG_CHANGED", "Kubeconfig changed. Disconnect and reconnect.");
+    return;
+  }
+  if (guardedCluster && ["POST", "PUT", "DELETE"].includes(request.method ?? "")) {
+    const run = () => dispatch(request, response, options, services, pathname);
+    services.connections.withSession(guardedCluster, () => {
+      if (services.clusterHelper) services.clusterHelper.withGeneration(guardedCluster, run);
+      else run();
+    });
     return;
   }
   dispatch(request, response, options, services, pathname);
@@ -275,7 +297,23 @@ function dispatch(request: IncomingMessage, response: ServerResponse, options: G
   }
 
   if (request.method === "PUT" && pathname === "/settings") {
-    void writeSettings(request, response, services.configStore, services.auditStore, services.secretStore, services.connections.list()).catch((error) => {
+    void writeSettings(
+      request,
+      response,
+      services.configStore,
+      services.auditStore,
+      services.secretStore,
+      () => services.connections.list(),
+      async () => {
+        const stopped = services.watchManager.stopAll(false);
+        services.resourceCache.clear(undefined, "settings.directApi");
+        for (const id of services.connections.list()) {
+          clearClusterReadCaches(id);
+          clearNodeDiskMetricsCache(id);
+        }
+        await stopped;
+      },
+    ).catch((error) => {
       options.log(`gateway settings update failed: ${String(error)}`);
       writeError(response, 500, "SETTINGS_UPDATE_FAILED", "Unable to update settings");
     });
@@ -326,14 +364,7 @@ function dispatch(request: IncomingMessage, response: ServerResponse, options: G
   }
 
   if (request.method === "POST" && pathname === "/clusters/last/open") {
-    void writeOpenLastCluster(
-      response,
-      services.configStore,
-      services.kubectlRunner,
-      (clusterId) => connectCluster(services, clusterId),
-      services.readNamespaces,
-      requestAbortSignal(request, response),
-    ).catch((error) => {
+    void openCluster(services, null, request, response).catch((error) => {
       options.log(`gateway last cluster open failed: ${String(error)}`);
       writeError(response, 500, "CLUSTER_OPEN_FAILED", "Unable to open last cluster");
     });
@@ -345,8 +376,7 @@ function dispatch(request: IncomingMessage, response: ServerResponse, options: G
     const clusterId = decodePathPart(openClusterMatch[1], response);
     if (clusterId === null) return;
 
-    connectCluster(services, clusterId);
-    void writeOpenCluster(response, clusterId, services.configStore, services.kubectlRunner, services.readNamespaces, requestAbortSignal(request, response)).catch((error) => {
+    void openCluster(services, clusterId, request, response).catch((error) => {
       options.log(`gateway cluster open failed cluster=${clusterId}: ${String(error)}`);
       writeError(response, 500, "CLUSTER_OPEN_FAILED", "Unable to open cluster");
     });
@@ -608,7 +638,9 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
   const resourceCache = new ResourceSnapshotCache();
   const watchEvents = new ResourceWatchEventHub();
   const directApi = options.directApi && options.clusterBackend !== "go" ? new DirectApiTransport(options.log) : null;
-  const clusterHelper = options.clusterHelperPath ? new ClusterHelper(options.clusterHelperPath, options.spawnClusterHelper) : null;
+  const clusterHelper = options.clusterHelperPath
+    ? new ClusterHelper(options.clusterHelperPath, options.spawnClusterHelper, (id) => configStore.listClusters().find((item) => item.id === id)?.kubeconfigPath)
+    : null;
   const helper = options.clusterBackend === "go" ? (clusterHelper ?? undefined) : undefined;
   const watchSource: ApiWatchSource | null = helper
     ? {
@@ -620,6 +652,7 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
   const watchWebSocket = new ResourceWatchWebSocketServer(watchEvents, options.log);
   const configStore = new ConfigStore(options.appDataRoot);
   const auditStore = new AuditStore(options.appDataRoot, options.log);
+  const connections = new ClusterConnectionRegistry();
   const kubectlRunner = new KubectlRunner(
     options.log,
     options.spawnKubectl,
@@ -627,8 +660,10 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
     helper ? goMetricsReader(helper) : undefined,
     helper,
     helper ? watchManager.tableSource.bind(watchManager) : undefined,
+    helper ? undefined : (id) => connections.profileChanged(id),
   );
   const portForwardManager = new PortForwardManager(options.log, {
+    verify: (clusterId, input) => verifyLiveUid(configStore, kubectlRunner, { ...input, clusterId }, AbortSignal.timeout(15000)),
     helper,
     spawnProcess: options.spawnKubectl,
   });
@@ -651,10 +686,10 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
           return helper.followPodLogs(target, signal);
         }
       : undefined,
+    (target, signal) => verifyLiveUid(configStore, kubectlRunner, { ...target, name: target.pod, resource: "pods" }, signal),
   );
   const secretStore = options.secretStore ?? new MemorySecretStore();
   const usageHistory = new UsageHistorySampler(configStore, kubectlRunner, options.log);
-  const connections = new ClusterConnectionRegistry();
   const services: GatewayServices = {
     clusterHelper,
     readNamespaces: helper
@@ -700,7 +735,17 @@ export async function startGateway(options: GatewayOptions): Promise<GatewayHand
 
   server.on("upgrade", (request, socket, head) => {
     try {
-      handleUpgrade(request, socket, head, options, watchWebSocket, terminalWebSocket, sshWebSocket, logsWebSocket, (clusterId) => connections.isConnected(clusterId));
+      handleUpgrade(
+        request,
+        socket,
+        head,
+        options,
+        watchWebSocket,
+        terminalWebSocket,
+        sshWebSocket,
+        logsWebSocket,
+        (clusterId) => connections.isConnected(clusterId) && !connections.profileChanged(clusterId),
+      );
     } catch (error) {
       options.log(`gateway upgrade rejected url=${JSON.stringify(request.url ?? "")} error=${error instanceof Error ? error.message : String(error)}`);
       socket.destroy();

@@ -38,7 +38,7 @@ async function readStartInput(request: IncomingMessage): Promise<PortForwardStar
   }
 
   const namespace = validateIdentifier(String(body.namespace ?? ""), "namespace");
-  if (namespace === "all" || namespace === "_cluster") {
+  if (namespace === "_cluster" || (namespace === "all" && !body.uid)) {
     throw new RequestValidationError(400, "INVALID_NAMESPACE", "Port-forward requires a concrete namespace");
   }
 
@@ -49,7 +49,7 @@ async function readStartInput(request: IncomingMessage): Promise<PortForwardStar
     throw new RequestValidationError(400, "INVALID_PORT", "Local port must be 0..65535 and remote port must be 1..65535");
   }
 
-  return { resource, namespace, name, localPort, remotePort };
+  return { ...(typeof body.uid === "string" ? { uid: body.uid } : {}), resource, namespace, name, localPort, remotePort };
 }
 
 function writeRouteError(response: ServerResponse, error: unknown, log: (message: string) => void): void {

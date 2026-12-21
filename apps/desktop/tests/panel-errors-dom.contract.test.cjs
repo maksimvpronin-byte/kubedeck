@@ -148,3 +148,62 @@ test("cache diagnostics filter counters by cluster and stop reading when closed"
   assert.doesNotMatch(text, /services/);
   assert.equal(reads, 1);
 });
+
+test("port forwards group identical targets by cluster and ignore superseded reads", async (ctx) => {
+  const gates = [];
+  const api = { portForwards: (signal) => new Promise((resolve, reject) => gates.push({ resolve, reject, signal })) };
+  const clusters = [
+    { id: "a", displayName: "Production" },
+    { id: "b", displayName: "Development" },
+  ];
+  const render = (cluster) => React.createElement(PortForwardsPanel, { api, cluster, clusters, t, copyLabel: "copy" });
+  const view = mount(render(clusters[0]));
+  ctx.after(() => view.unmount());
+  view.update(render(clusters[1]));
+  view.update(render(clusters[0]));
+  assert.equal(gates[0].signal.aborted, true);
+  const session = (id, port) => ({
+    id: id + "-" + port,
+    clusterId: id,
+    resource: "services",
+    namespace: "default",
+    name: "web",
+    localPort: port,
+    remotePort: 80,
+    stoppable: true,
+    status: "running",
+    url: "http://localhost:" + port,
+  });
+  await React.act(async () => gates[2].resolve({ items: [session("a", 8011), session("b", 8012), session("a", 8013)] }));
+  await React.act(async () => gates[0].resolve({ items: [] }));
+  await React.act(async () => gates[1].reject(new Error("old failure")));
+  assert.equal(view.all(".error-panel").length, 0);
+  const groups = view.all(".port-forward-group");
+  assert.equal(groups.length, 2);
+  assert.match(groups[0].textContent, /Production \(a\).*8011.*8013/);
+  assert.match(groups[1].textContent, /Development \(b\).*8012/);
+});
+test("a failed restart removes the stopped forward and retains the failure", async (ctx) => {
+  let live = true,
+    reads = 0;
+  const api = {
+    portForwards: async () => {
+      reads++;
+      return { items: live ? [{ id: "a", clusterId: CLUSTER.id, namespace: "default", resource: "svc", name: "api", stoppable: true, status: "running", url: "http://localhost:8080" }] : [] };
+    },
+    stopPortForward: async () => {
+      live = false;
+    },
+    startPortForward: async () => {
+      throw Error("busy");
+    },
+  };
+  const v = mount(React.createElement(PortForwardsPanel, { api, cluster: CLUSTER, copyLabel: "copy", t }));
+  ctx.after(() => v.unmount());
+  await settle();
+  v.click(v.all("button").find((b) => b.textContent === "portForwards.restart"));
+  await settle();
+  assert.equal(reads, 2);
+  assert.equal(v.all(".port-forward-card").length, 0);
+  assert.match(v.container.textContent, /busy/);
+});

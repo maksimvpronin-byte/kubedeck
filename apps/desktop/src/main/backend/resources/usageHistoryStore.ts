@@ -84,6 +84,7 @@ export interface UsageAggregate {
 }
 
 export interface UsageHistoryResult {
+  uid?: string;
   pod: UsageAggregate | null;
   workload: UsageAggregate | null;
   workloadKey: string;
@@ -104,6 +105,7 @@ interface ClusterHistory {
   // Workloads learned from a pod list before the pod's first sample, applied
   // when its series is created. Bounded: an entry only waits for one sample.
   pendingWorkloads: Map<string, string>;
+  identities: Map<string, { uid: string; createdAt: number; previous?: string }>;
 }
 
 const MAX_PENDING_WORKLOADS = 20_000;
@@ -254,28 +256,58 @@ export class UsageHistoryStore {
   private cluster(clusterId: string): ClusterHistory {
     let entry = this.clusters.get(clusterId);
     if (!entry) {
-      entry = { series: new Map(), pendingWorkloads: new Map() };
+      entry = { series: new Map(), pendingWorkloads: new Map(), identities: new Map() };
       this.clusters.set(clusterId, entry);
     }
     return entry;
   }
 
+  // Metrics Server keys samples by name. A new Pod with that name cannot
+  // inherit either the prior samples or the previous workload attribution.
+  observePod(clusterId: string, namespace: string, pod: string, uid: string, createdAt: number) {
+    if (!uid || !pod) return false;
+    const cluster = this.cluster(clusterId);
+    const key = seriesKey(namespace, pod);
+    const prior = cluster.identities.get(key);
+    if (prior?.uid === uid) return false;
+    if (prior && (prior.previous === uid || (createdAt > 0 && createdAt < prior.createdAt))) return "stale";
+    const series = cluster.series.get(key);
+    const changed = Boolean(prior || (series && (series.lastSampledAt || series.updatedAt) < createdAt));
+    if (changed) {
+      cluster.series.delete(key);
+      cluster.pendingWorkloads.delete(key);
+    }
+    if (!prior && cluster.identities.size >= MAX_PENDING_WORKLOADS) {
+      const oldest = cluster.identities.keys().next().value;
+      if (oldest !== undefined) {
+        cluster.identities.delete(oldest);
+        cluster.series.delete(oldest);
+        cluster.pendingWorkloads.delete(oldest);
+      }
+    }
+    cluster.identities.set(key, { uid, previous: prior?.uid, createdAt: createdAt || (changed ? this.now() : 0) });
+    return changed;
+  }
+
   record(clusterId: string, samples: UsageSample[]): void {
     if (samples.length === 0) return;
     const timestamp = this.now();
-    const start = bucketStart(timestamp);
-    const fineStart = fineBucketStart(timestamp);
+
     const cluster = this.cluster(clusterId);
 
     for (const sample of samples) {
       if (!sample.pod) continue;
+      const measured = Math.min(timestamp, sample.sampledAt ?? timestamp);
+      if (!Number.isFinite(measured) || measured < timestamp - USAGE_RETENTION_MS) continue;
       if (sample.cpuMillicores === null && sample.memoryBytes === null) continue;
       const key = seriesKey(sample.namespace, sample.pod);
+      const identity = cluster.identities.get(key);
+      if (identity && sample.sampledAt != null && sample.sampledAt < identity.createdAt) continue;
       let series = cluster.series.get(key);
       if (!series) {
         const workload = cluster.pendingWorkloads.get(key) ?? "";
         cluster.pendingWorkloads.delete(key);
-        series = { namespace: sample.namespace, pod: sample.pod, workload, firstSampleAt: timestamp, updatedAt: timestamp, buckets: [], fineBuckets: [], lastSampledAt: 0 };
+        series = { namespace: sample.namespace, pod: sample.pod, workload, firstSampleAt: measured, updatedAt: measured, buckets: [], fineBuckets: [], lastSampledAt: 0 };
         cluster.series.set(key, series);
       }
 
@@ -283,12 +315,14 @@ export class UsageHistoryStore {
       // more than once. Dropping it here keeps one scrape worth exactly one
       // sample, whatever the phase between our timer and theirs.
       const sampledAt = sample.sampledAt ?? null;
-      if (sampledAt !== null && sampledAt === series.lastSampledAt) continue;
+      // Order by the clamped observation time. A raw timestamp ahead of
+      // our clock is useful for deduplication but must not freeze the series.
+      if (measured < series.updatedAt || (sampledAt !== null && (sampledAt === series.lastSampledAt || sampledAt <= Math.min(series.lastSampledAt, series.updatedAt)))) continue;
       if (sampledAt !== null) series.lastSampledAt = sampledAt;
 
-      series.updatedAt = timestamp;
-      addSample(series.buckets, start, sample);
-      addSample(series.fineBuckets, fineStart, sample);
+      series.updatedAt = measured;
+      addSample(series.buckets, bucketStart(measured), sample);
+      addSample(series.fineBuckets, fineBucketStart(measured), sample);
     }
 
     this.prune(clusterId);
@@ -344,6 +378,7 @@ export class UsageHistoryStore {
     const cluster = this.clusters.get(clusterId);
     const windowEnd = this.now();
     const windowStart = windowEnd - USAGE_RETENTION_MS;
+    const uid = cluster?.identities.get(seriesKey(namespace, pod))?.uid;
     const own = cluster?.series.get(seriesKey(namespace, pod));
     const workloadKey = override?.key || own?.workload || "";
     const workloadExact = override?.key ? override.exact : Boolean(own?.workload);
@@ -353,6 +388,7 @@ export class UsageHistoryStore {
     const finePoints = pointsFrom(own?.fineBuckets, windowEnd - USAGE_FINE_RETENTION_MS);
 
     return {
+      ...(uid ? { uid } : {}),
       finePoints,
       fineBucketMs: USAGE_FINE_BUCKET_MS,
       fineRetentionMs: USAGE_FINE_RETENTION_MS,
@@ -386,17 +422,19 @@ export class UsageHistoryStore {
 
   // Every pod in scope with a recent reading. Serves the table, which would
   // otherwise keep whatever usage its last list load happened to catch.
-  recentSamples(clusterId: string, namespace: string, maxAgeMs: number): Array<{ namespace: string; pod: string; cpuMillicores: number | null; memoryBytes: number | null }> {
+  recentSamples(clusterId: string, namespace: string, maxAgeMs: number): Array<{ uid?: string; namespace: string; pod: string; cpuMillicores: number | null; memoryBytes: number | null }> {
     const cluster = this.clusters.get(clusterId);
     if (!cluster) return [];
     const cutoff = this.now() - maxAgeMs;
-    const entries: Array<{ namespace: string; pod: string; cpuMillicores: number | null; memoryBytes: number | null }> = [];
+    const entries: Array<{ uid?: string; namespace: string; pod: string; cpuMillicores: number | null; memoryBytes: number | null }> = [];
     for (const series of cluster.series.values()) {
       if (namespace !== "all" && series.namespace !== namespace) continue;
       if (series.updatedAt < cutoff) continue;
       const bucket = series.fineBuckets.at(-1) ?? series.buckets.at(-1);
       if (!bucket || bucket.samples === 0) continue;
+      const uid = cluster.identities.get(seriesKey(series.namespace, series.pod))?.uid;
       entries.push({
+        ...(uid ? { uid } : {}),
         namespace: series.namespace,
         pod: series.pod,
         cpuMillicores: bucket.cpuSamples > 0 ? bucket.cpuSum / bucket.cpuSamples : null,

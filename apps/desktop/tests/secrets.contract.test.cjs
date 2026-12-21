@@ -154,7 +154,7 @@ test("Secret HTTP handler does not log or audit decoded values", async (t) => {
       if (name === "large-secret") {
         return {
           type: "Opaque",
-          metadata: { namespace: "default", name },
+          metadata: { namespace: "default", name, uid: "live", resourceVersion: "10" },
           data: { huge: largeEncoded },
         };
       }
@@ -162,7 +162,7 @@ test("Secret HTTP handler does not log or audit decoded values", async (t) => {
       return {
         type: "Opaque",
         immutable: false,
-        metadata: { namespace: "default", name },
+        metadata: { namespace: "default", name, uid: "live", resourceVersion: "10" },
         data: {
           text: Buffer.from(secretValue, "utf8").toString("base64"),
           binary: Buffer.from([0, 1, 2]).toString("base64"),
@@ -199,6 +199,13 @@ test("Secret HTTP handler does not log or audit decoded values", async (t) => {
   assert.equal(commands.at(-1).timeoutSeconds, 30);
   assert.equal(commands.at(-1).maxOutputBytes, 8 * 1024 * 1024);
 
+  const before = auditEvents.length;
+  for (const changed of [{ uid: "old" }, { resourceVersion: "9" }]) {
+    const stale = await fetch(baseUrl + "/clusters/demo/secrets/default/app-secret/reveal", { method: "POST", body: JSON.stringify({ key: "text", uid: "live", resourceVersion: "10", ...changed }) });
+    assert.equal(stale.status, 409);
+    assert.equal((await stale.text()).includes(secretValue), false);
+  }
+  assert.equal(auditEvents.length, before);
   const revealResponse = await fetch(`${baseUrl}/clusters/demo/secrets/default/app-secret/reveal`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -319,6 +326,7 @@ test("Secret update contract", async (t) => {
         metadata: {
           namespace: "default",
           name,
+          uid: "original",
           ...(name === "unversioned-secret" ? {} : { resourceVersion: "4711" }),
         },
         data: {
@@ -358,9 +366,18 @@ test("Secret update contract", async (t) => {
     fetch(`${baseUrl}/clusters/demo/secrets/default/${name}/update`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ uid: "original", resourceVersion: "4711", ...payload }),
     });
 
+  for (const changed of [{ uid: "recreated" }, { resourceVersion: "4710" }, { uid: undefined }, { resourceVersion: undefined }]) {
+    const rejected = await update("app-secret", { key: "AWX_PASS", value: newValue, ...changed });
+    assert.equal(rejected.status, 409);
+    assert.equal((await rejected.json()).detail.code, "SECRET_CONFLICT");
+  }
+  assert.equal(
+    commands.some((c) => c.args[0] === "replace"),
+    false,
+  );
   const okResponse = await update("app-secret", { key: "AWX_PASS", value: newValue });
   assert.equal(okResponse.status, 200);
   assert.deepEqual(await okResponse.json(), { ok: true });

@@ -19,6 +19,7 @@ type JsonObject = Record<string, unknown>;
 type DeploymentLogOperation = "log-targets" | "logs";
 
 export interface DeploymentLogTarget {
+  uid?: string;
   clusterId: string;
   namespace: string;
   name: string;
@@ -240,6 +241,7 @@ async function loadDeploymentAndPods(target: DeploymentLogTarget, configStore: C
     signal,
   );
 
+  if (target.uid && asObject(deployment.metadata).uid !== target.uid) throw new RequestValidationError(409, "UID_MISMATCH", "Deployment was replaced. Reopen it.");
   deploymentSelector(deployment);
 
   const podList = await runner.runJson(clusterCommand(configStore, target.clusterId, ["get", "pods", "-n", target.namespace, "-o", "json"], 30, POD_LIST_MAX_OUTPUT_BYTES), signal);
@@ -298,8 +300,20 @@ async function writeDeploymentLogs(
     return;
   }
 
+  let remainingBytes = options.allLogs ? LOGS_FULL_MAX_OUTPUT_BYTES : LOGS_MAX_OUTPUT_BYTES;
+  let truncated = false;
+  function takeBlock(block: string) {
+    const size = Buffer.byteLength(block) + 1;
+    if (size > remainingBytes) {
+      truncated = true;
+      return "";
+    }
+    remainingBytes -= size;
+    return block;
+  }
   const blocks = await mapWithConcurrency(pods, LOG_LOAD_CONCURRENCY, async (pod): Promise<string> => {
     signal.throwIfAborted();
+    if (truncated) return "";
     const invocation = buildDeploymentPodLogInvocation(target.namespace, pod, options);
 
     try {
@@ -307,16 +321,17 @@ async function writeDeploymentLogs(
         ? await helper.getPodLogs({ ...target, name: pod.name }, { ...options, allContainers: !options.container && pod.containers.length > 1 }, signal)
         : (await runner.run(clusterCommand(configStore, target.clusterId, invocation.args, invocation.timeoutSeconds, invocation.maxOutputBytes), signal)).stdout;
       const output = stdout.trimEnd() || "<no log lines>";
-      return `${invocation.header}\n${output}`;
+      const block = `${invocation.header}\n${output}`;
+      return takeBlock(block);
     } catch (error) {
       if (error instanceof KubectlError) {
-        return `${invocation.header}\n<failed to load logs: ${error.info.message}>`;
+        return takeBlock(`${invocation.header}\n<failed to load logs: ${error.info.message}>`);
       }
       throw error;
     }
   });
 
-  writePlainText(response, `${blocks.join("\n").trimEnd()}\n`);
+  writePlainText(response, `${blocks.filter(Boolean).join("\n").trimEnd()}${truncated ? "\n[Deployment logs truncated at aggregate size limit]" : ""}\n`);
 }
 
 export function handleDeploymentLogsRequest(
@@ -332,6 +347,8 @@ export function handleDeploymentLogsRequest(
   let target: DeploymentLogTarget | null;
   try {
     target = matchDeploymentLogsPath(pathname);
+    const uid = new URL(request.url ?? "/", "http://127.0.0.1").searchParams.get("uid");
+    if (target && uid !== null) target.uid = validateIdentifier(uid, "uid", 128);
   } catch (error) {
     writeRouteError(response, error, log, { label: "deployment logs", fallbackCode: "DEPLOYMENT_LOGS_FAILED", fallbackMessage: "Unable to load deployment logs" });
     return true;

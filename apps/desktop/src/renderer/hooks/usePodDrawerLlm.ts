@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ErrorInfo } from "../types";
 
 export interface LlmAnswer {
@@ -30,29 +30,36 @@ export function usePodDrawerLlm(currentObjectKey: string): PodDrawerLlmState {
   // unmounted (another tab opened, another object selected) while this state
   // lives on, so the check that the answer still belongs here is made here:
   // an answer, error or end of loading for another object is dropped.
-  const keyRef = useRef(currentObjectKey);
-  keyRef.current = currentObjectKey;
-  const requestKeyRef = useRef(currentObjectKey);
-
-  useEffect(() => {
+  const owner = useMemo(() => ({ currentObjectKey }), [currentObjectKey]);
+  const active = useRef(owner);
+  useLayoutEffect(() => {
+    active.current = owner;
     setLoadingState(false);
     setErrorState(null);
     setResult(EMPTY);
-  }, [currentObjectKey]);
+  }, [owner]);
 
-  const setLoading = useCallback((value: boolean) => {
-    if (value) requestKeyRef.current = keyRef.current;
-    else if (requestKeyRef.current !== keyRef.current) return;
-    setLoadingState(value);
-  }, []);
-  const setError = useCallback((value: ErrorInfo | null) => {
-    if (value && requestKeyRef.current !== keyRef.current) return;
-    setErrorState(value);
-  }, []);
-  const setAnswer = useCallback((value: LlmAnswer) => {
-    if (requestKeyRef.current !== keyRef.current) return;
-    setResult(value);
-  }, []);
+  const setLoading = useCallback(
+    (value: boolean) => {
+      if (active.current !== owner) return;
+      setLoadingState(value);
+    },
+    [owner],
+  );
+  const setError = useCallback(
+    (value: ErrorInfo | null) => {
+      if (active.current !== owner) return;
+      setErrorState(value);
+    },
+    [owner],
+  );
+  const setAnswer = useCallback(
+    (value: LlmAnswer) => {
+      if (active.current !== owner) return;
+      setResult(value);
+    },
+    [owner],
+  );
 
   return { ...result, loading, error, setLoading, setError, setAnswer };
 }

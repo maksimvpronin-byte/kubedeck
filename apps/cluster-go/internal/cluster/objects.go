@@ -147,6 +147,8 @@ func (c *Client) objectScope(gvr schema.GroupVersionResource, definition metav1.
 	switch namespace {
 	case "", "_cluster":
 		namespace = c.namespace
+	case "=all":
+		namespace = "all"
 	case "all":
 		namespace = ""
 	}

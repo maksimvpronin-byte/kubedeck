@@ -179,3 +179,59 @@ test("general settings apply history defaults and save valid per-window and tota
   await React.act(async () => saveButton(view).click());
   assert.deepEqual(saved.logHistory, { lines: 25000, sessionMiB: 64, totalMiB: 64 });
 });
+test("the entire settings form is locked until the save settles", async (t) => {
+  let finish;
+  const v = mount(panel([], { save: () => new Promise((resolve) => (finish = resolve)) }));
+  t.after(() => v.unmount());
+  v.click(v.all(".settings-nav button")[0]);
+  const input = v.first("input:not([type])");
+  v.type(input, "/opt/kubectl");
+  v.click(saveButton(v));
+  assert.ok(input.matches(":disabled"));
+  await React.act(async () => finish());
+  assert.ok(!input.matches(":disabled"));
+});
+test("a failed save cannot publish SSH defaults to new sessions", async (t) => {
+  const v = mount(
+    panel([], {
+      save: async () => {
+        throw Error("fixture refused save");
+      },
+    }),
+  );
+  t.after(() => v.unmount());
+  const { resolveSshDefaults } = loadComponent("utils/sshDefaults.ts");
+  const initial = resolveSshDefaults(SETTINGS);
+  v.click(v.all(".settings-nav button")[2]);
+  v.type(v.first('input[placeholder="pronin.mv_adm"]'), "fixture-user");
+  await React.act(async () => v.click(saveButton(v)));
+  assert.deepEqual(resolveSshDefaults(SETTINGS), initial);
+});
+
+test("LLM test result is discarded after URL changes", async (t) => {
+  let done;
+  const v = mount(panel([], { api: { knownSshHosts: async () => ({ items: [] }), llmStatus: async () => ({ secretStorageAvailable: true }), testLlm: () => new Promise((r) => (done = r)) } }));
+  t.after(() => v.unmount());
+  v.click(v.all(".settings-nav button")[3]);
+  const field = v.all(".settings-llm-card input")[1];
+  v.type(field, "https://old.invalid");
+  v.click(v.all("button").find((b) => b.textContent.includes("llm.testConnection")));
+  v.type(field, "https://new.invalid");
+  await React.act(async () => {
+    done({ ok: true });
+  });
+  assert.equal(v.first(".settings-llm-card .success"), null);
+});
+
+test("an unsaved LLM credential cannot follow a provider URL edit", (t) => {
+  const v = mount(panel([]));
+  t.after(() => v.unmount());
+  v.click(v.all(".settings-nav button")[3]);
+  const url = v.all(".settings-llm-card input")[1];
+  const key = v.first('.settings-llm-card input[type="password"]');
+  v.type(url, "https://one.invalid");
+  v.type(key, "first-provider-key");
+  assert.equal(key.value, "first-provider-key");
+  v.type(url, "https://two.invalid");
+  assert.equal(key.value, "");
+});

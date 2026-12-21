@@ -1,18 +1,19 @@
+import type { Dispatch, MutableRefObject, MouseEvent as ReactMouseEvent, SetStateAction } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Dispatch, MouseEvent as ReactMouseEvent, MutableRefObject, SetStateAction } from "react";
 import type { ApiClient } from "../api";
-import type { SelectedResourceTarget } from "./useResourceNavigation";
 import type { Cluster, ErrorInfo, NavigationGuard, ResourceRow, Section } from "../types";
 import { asErrorInfo } from "../utils/errors";
+import { matchesResourceUid } from "../utils/kubeResources";
 import {
   closeResourceWorkspaceTab,
   type DrawerTabMemory,
   drawerTabForResource,
+  type ResourceWorkspaceTab,
   rememberDrawerTab,
   resourceWorkspaceTabId,
   upsertResourceWorkspaceTab,
-  type ResourceWorkspaceTab,
 } from "../utils/workspaceTabs";
+import type { SelectedResourceTarget } from "./useResourceNavigation";
 
 interface Options {
   api: ApiClient | null;
@@ -29,8 +30,10 @@ interface Options {
   confirmDrawerNavigation: NavigationGuard;
   keepCurrentSelection: () => void;
   cancelLookup?: () => void;
+  disconnectCluster: (cluster: Cluster) => Promise<void> | void;
   openCluster: (cluster: Cluster) => Promise<void> | void;
   drawerDirtyRef: MutableRefObject<boolean>;
+  drawerEditRevision?: MutableRefObject<number>;
   pinNextSelectionRef: MutableRefObject<boolean>;
 }
 
@@ -50,7 +53,9 @@ export function useResourceWorkspaceTabs({
   keepCurrentSelection,
   cancelLookup,
   openCluster,
+  disconnectCluster,
   drawerDirtyRef,
+  drawerEditRevision,
   pinNextSelectionRef,
 }: Options) {
   const [savedTabs, setResourceWorkspaceTabs] = useState<ResourceWorkspaceTab[]>([]);
@@ -71,6 +76,10 @@ export function useResourceWorkspaceTabs({
     pendingActivation.current?.abort();
     pendingActivation.current = null;
   }, []);
+  const leaveActiveTab = useCallback(() => {
+    cancelTabActivation();
+    setActiveResourceTabId(null);
+  }, [cancelTabActivation]);
   useEffect(() => cancelTabActivation, [cancelTabActivation]);
   const latestTabs = useRef(resourceWorkspaceTabs);
   latestTabs.current = resourceWorkspaceTabs;
@@ -129,9 +138,19 @@ export function useResourceWorkspaceTabs({
         return false;
       }
       const requestId = resourceActivationRef.current;
+      const discardApproved = drawerDirtyRef.current;
+      const editRevision = drawerEditRevision?.current;
       const controller = new AbortController();
       pendingActivation.current = controller;
       if (!returningLogs) {
+        const previous = tab.status === "loading" ? "ready" : tab.status;
+        controller.signal.addEventListener(
+          "abort",
+          () => {
+            setResourceWorkspaceTabs((current) => current.map((item) => (item.id === tab.id && item.status === "loading" ? { ...item, status: previous } : item)));
+          },
+          { once: true },
+        );
         drawerDirtyRef.current = false;
         setActiveResourceTabId(tab.id);
         setResourceWorkspaceTabs((current) => current.map((item) => (item.id === tab.id ? { ...item, status: "loading" } : item)));
@@ -159,14 +178,15 @@ export function useResourceWorkspaceTabs({
         const response = await api.resources(tab.clusterId, tab.resource, tab.namespace, returningLogs ? AbortSignal.any([controller.signal, returningLogs]) : controller.signal);
         if (returningLogs?.aborted || resourceActivationRef.current !== requestId) return false;
         // Only locators without a Kubernetes UID may resolve by name.
-        const hasUid = Boolean(tab.row.uid && !tab.row.uid.includes(":"));
         const row = response.items.find((item) =>
           returningLogs
             ? resourceWorkspaceTabId(tab.clusterId, tab.resource, item) === tab.id
-            : item.name === tab.row.name && String(item.namespace || "_cluster") === tab.namespace && (!hasUid || item.uid === tab.row.uid),
+            : item.name === tab.row.name && String(item.namespace || "_cluster") === tab.namespace && matchesResourceUid(tab.row.uid, item.uid),
         );
         if (returningLogs) {
-          if (!row) return false;
+          // Returning a detached viewer leaves the old editor usable during the read.
+          // An earlier discard decision cannot cover edits made in the meantime.
+          if (!row || (drawerDirtyRef.current && (!discardApproved || editRevision !== drawerEditRevision?.current))) return false;
           drawerDirtyRef.current = false;
           pinNextSelectionRef.current = false;
           keepCurrentSelection();
@@ -187,7 +207,7 @@ export function useResourceWorkspaceTabs({
         return false;
       }
     },
-    [api, activeCluster?.id, clusters, keepCurrentSelection, openCluster, cancelLookup, cancelTabActivation],
+    [api, activeCluster?.id, clusters, keepCurrentSelection, openCluster, cancelLookup, cancelTabActivation, drawerDirtyRef, drawerEditRevision],
   );
 
   const activateResourceTab = useCallback((tab: ResourceWorkspaceTab) => confirmDrawerNavigation(() => showResourceTab(tab), tab.section), [confirmDrawerNavigation, showResourceTab]);
@@ -200,6 +220,25 @@ export function useResourceWorkspaceTabs({
       }, target.section),
     [confirmDrawerNavigation, showResourceTab],
   );
+
+  function showStartedForward() {
+    // Forwarding is already active. Keep a pending edit visible until the user leaves.
+    if (drawerDirtyRef.current) return;
+    leaveActiveTab();
+    cancelLookup?.();
+    setSection("port-forwards");
+    setResourceTab("port-forwards");
+  }
+
+  function requestDisconnect(cluster: Cluster) {
+    if (cluster.id !== activeCluster?.id) return void disconnectCluster(cluster);
+    confirmDrawerNavigation(() => {
+      leaveActiveTab();
+      cancelLookup?.();
+      if (drawerDirtyRef.current) setSelectedTarget(null);
+      void disconnectCluster(cluster);
+    });
+  }
 
   function closeResourceTab(id: string) {
     if (id === activeResourceTabId) confirmDrawerNavigation(() => removeResourceTab(id));
@@ -240,9 +279,9 @@ export function useResourceWorkspaceTabs({
 
   function removeClusterResourceTabs(clusterId: string) {
     if (activeResourceWorkspaceTab?.clusterId === clusterId) cancelTabActivation();
-    const remaining = resourceWorkspaceTabs.filter((tab) => tab.clusterId !== clusterId);
-    setResourceWorkspaceTabs(remaining);
-    setActiveResourceTabId((current) => (remaining.some((tab) => tab.id === current) ? current : (remaining[0]?.id ?? null)));
+    const remaining = latestTabs.current.filter((tab) => tab.clusterId !== clusterId);
+    setResourceWorkspaceTabs((current) => current.filter((t) => t.clusterId !== clusterId));
+    setActiveResourceTabId((current) => (remaining.some((tab) => tab.id === current) ? current : null));
   }
 
   const rememberResourceDrawerTab = useCallback((resource: string, drawerTab: string) => {
@@ -250,7 +289,7 @@ export function useResourceWorkspaceTabs({
   }, []);
 
   return {
-    cancelTabActivation,
+    leaveActiveTab,
     resourceWorkspaceTabs,
     setResourceWorkspaceTabs,
     activeResourceTabId,
@@ -261,6 +300,8 @@ export function useResourceWorkspaceTabs({
     openLogsResource,
     closeResourceTab,
     closeDisplayedResource,
+    showStartedForward,
+    requestDisconnect,
     closeTransientDrawerFromBackground,
     removeClusterResourceTabs,
     rememberResourceDrawerTab,

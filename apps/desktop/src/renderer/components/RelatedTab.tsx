@@ -4,6 +4,7 @@ import { ErrorPanel } from "./ErrorPanel";
 interface RelatedTabProps {
   pod: ResourceRow;
   relatedLinks: RelatedLink[];
+  omittedCount: number;
   loading: boolean;
   error: ErrorInfo | null;
   copyLabel: string;
@@ -11,16 +12,32 @@ interface RelatedTabProps {
   errors: Array<ErrorInfo & { resource?: string; namespace?: string }>;
   resourceFilter: string;
   onResourceFilterChange: (value: string) => void;
-  onOpenRelated: (resource: string, namespace: string, name: string) => void;
+  onOpenRelated: (resource: string, namespace: string, name: string, uid?: string) => void;
   onDeletePods: (rows: ResourceRow[]) => void;
   sourceResource: string;
   t?: (key: string) => string;
 }
 
-export function RelatedTab({ pod, relatedLinks, loading, error, copyLabel, sources, errors, resourceFilter, onResourceFilterChange, onOpenRelated, onDeletePods, sourceResource, t }: RelatedTabProps) {
+export function RelatedTab({
+  pod,
+  relatedLinks,
+  omittedCount,
+  loading,
+  error,
+  copyLabel,
+  sources,
+  errors,
+  resourceFilter,
+  onResourceFilterChange,
+  onOpenRelated,
+  onDeletePods,
+  sourceResource,
+  t,
+}: RelatedTabProps) {
   const ownerLinks = ownerReferences(pod).map((owner) => {
     const resource = resourceForKind(owner.kind) || "";
     return {
+      uid: owner.uid || undefined,
       key: `owner:${owner.kind}:${owner.name}:${owner.uid || ""}`,
       resource,
       namespace: String(pod.namespace || "_cluster"),
@@ -36,7 +53,8 @@ export function RelatedTab({ pod, relatedLinks, loading, error, copyLabel, sourc
   const visibleLinks = resourceFilter === "all" ? allLinks : allLinks.filter((link) => (link.resource || link.kind) === resourceFilter);
   const groups = groupRelatedLinks(visibleLinks);
   const relationSummary = summarizeRelationGroups(allLinks);
-  const pvcPods = sourceResource.startsWith("persistentvolumeclaim") ? allLinks.filter((link) => link.resource === "pods" && link.relation === "mounts this PVC") : [];
+  const limitNotice = omittedCount > 0 ? (t?.("related.omitted") ?? "Related list incomplete. Links omitted: {count}").replace("{count}", String(omittedCount)) : "";
+  const pvcPods = sourceResource.startsWith("persistentvolumeclaim") ? visibleLinks.filter((link) => link.resource === "pods" && link.relation === "mounts this PVC") : [];
 
   return (
     <section className="drawer-panel-stack">
@@ -52,15 +70,20 @@ export function RelatedTab({ pod, relatedLinks, loading, error, copyLabel, sourc
             ))}
           </select>
         </label>
-        <button className="icon-text" disabled={allLinks.length === 0} onClick={() => copyRelatedMap(pod, allLinks)}>
+        <button className="icon-text" disabled={allLinks.length === 0} onClick={() => copyRelatedMap(pod, allLinks, limitNotice)}>
           Copy map
         </button>
-        {pvcPods.length ? (
-          <button className="danger" onClick={() => onDeletePods(pvcPods.map((link) => ({ uid: link.key, name: link.name, namespace: link.namespace, kind: "Pod" })))}>
+        {pvcPods.length && omittedCount === 0 && !loading && !error ? (
+          <button
+            className="danger"
+            disabled={pvcPods.some((link) => !link.uid)}
+            onClick={() => onDeletePods(pvcPods.map((link) => ({ uid: link.uid!, name: link.name, namespace: link.namespace, kind: "Pod" })))}
+          >
             Delete all listed Pods ({pvcPods.length})
           </button>
         ) : null}
       </div>
+      {limitNotice ? <p role="status">{limitNotice}</p> : null}
       {relationSummary.length ? <RelationSummaryChips items={relationSummary} /> : null}
       {loading ? <div className="muted">Loading...</div> : null}
       <ErrorPanel error={error} copyLabel={copyLabel} t={t} />
@@ -132,12 +155,13 @@ function relationGroupLabel(group: string) {
   return labels[group] || group;
 }
 
-function copyRelatedMap(row: ResourceRow, links: RelatedLink[]) {
+function copyRelatedMap(row: ResourceRow, links: RelatedLink[], limitNotice: string) {
   if (!navigator.clipboard) return;
   const title = `${row.namespace && row.namespace !== "_cluster" ? `${row.namespace}/` : ""}${row.name}`;
   const lines = [
     `Resource: ${title}`,
     `Related resources: ${links.length}`,
+    ...(limitNotice ? [limitNotice] : []),
     "",
     ...links.map((link) => {
       const namespace = link.namespace && link.namespace !== "_cluster" ? `${link.namespace}/` : "cluster/";
@@ -148,10 +172,10 @@ function copyRelatedMap(row: ResourceRow, links: RelatedLink[]) {
   void navigator.clipboard.writeText(lines.join("\n"));
 }
 
-function RelatedResourceCard({ link, onOpenRelated }: { link: RelatedLink; onOpenRelated: (resource: string, namespace: string, name: string) => void }) {
+function RelatedResourceCard({ link, onOpenRelated }: { link: RelatedLink; onOpenRelated: (resource: string, namespace: string, name: string, uid?: string) => void }) {
   const canOpen = Boolean(link.resource && link.name);
   return (
-    <button className="related-card related-card-polished" disabled={!canOpen} onClick={() => onOpenRelated(link.resource, link.namespace || "_cluster", link.name)}>
+    <button className="related-card related-card-polished" disabled={!canOpen} onClick={() => onOpenRelated(link.resource, link.namespace || "_cluster", link.name, link.uid)}>
       <div className="related-card-main">
         <strong>
           {link.kind}/{link.name}

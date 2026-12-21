@@ -169,7 +169,7 @@ test("overview bounds how many lists it starts at once, filters events, and shar
   };
 
   await buildOverviewResponse(configStore, runner, "cluster-1", ["all"]);
-  assert.equal(commands.length, 9);
+  assert.equal(commands.length, 10);
   // Nine at once was a burst of kubectl processes every ten seconds, on top of
   // the per-node kubelet requests the node source starts.
   assert.ok(maximum <= 3, `expected at most 3 concurrent lists, saw ${maximum}`);
@@ -181,7 +181,7 @@ test("overview bounds how many lists it starts at once, filters events, and shar
 
   // Switching to the Problems panel asks for five kinds Overview just read.
   await buildProblemsResponse(configStore, runner, "cluster-1");
-  assert.equal(commands.length, 9, "Problems reuses the lists Overview just fetched");
+  assert.equal(commands.length, 10, "Problems reuses the lists Overview just fetched");
 });
 
 test("overview aggregates only the namespaces left in an exclusion scope", async () => {
@@ -199,6 +199,7 @@ test("overview aggregates only the namespaces left in an exclusion scope", async
           items: ["tools", "default", "new"].map((namespace) => ({ metadata: { name: "api", namespace }, status: { phase: "Running" } })),
         };
       }
+      if (command.args[1] === "namespaces") return { items: ["tools", "default", "new", "empty"].map((name) => ({ metadata: { name } })) };
       if (command.args[1] === "nodes") return { items: [{ metadata: { name: "node" } }] };
       return { items: [] };
     },
@@ -206,7 +207,7 @@ test("overview aggregates only the namespaces left in an exclusion scope", async
   const response = await buildOverviewResponse(configStore, runner, "cluster-1", ["!tools", "!default"]);
   assert.equal(response.summary.podsTotal, 1);
   assert.equal(response.summary.nodesTotal, 1);
-  assert.equal(response.clusterProfile.namespaces, 1);
+  assert.equal(response.clusterProfile.namespaces, 2, "includes empty namespaces");
   const podCalls = commands.filter((args) => args[1] === "pods");
   assert.equal(podCalls.length, 1);
   assert.ok(podCalls[0].includes("-A"));
@@ -314,4 +315,61 @@ test("Overview distinguishes ready old DaemonSet pods from a complete rollout", 
     assert.equal(summary.pending, progressing ? 1 : 0);
     assert.equal(overview.verdict.tone, progressing ? "pending" : "success");
   }
+});
+
+test("cordoned nodes count consistently in every capacity view", () => {
+  const nodes = ["Ready, SchedulingDisabled", "NotReady, SchedulingDisabled", "Ready"].map((status, i) => ({ status, uid: String(i), labels: { "example.com/pool": String(i) } }));
+  const snapshot = buildOverviewSnapshot("demo", ["all"], { nodes }, []);
+  assert.equal(snapshot.summary.nodesReady, 2);
+  assert.equal(snapshot.capacity.views.length, 2);
+  for (const view of snapshot.capacity.views)
+    assert.equal(
+      view.groups.reduce((n, g) => n + g.readyNodes, 0),
+      2,
+    );
+});
+
+test("old ready replicas cannot mask a failed Deployment rollout in Overview or Problems", () => {
+  const { deploymentSummary } = require("../dist/main/backend/resources/normalizers/workload.js");
+  const { buildProblemRows } = require("../dist/main/backend/problems/problemEngine.js");
+  for (const [type, status, reason, tone] of [
+    ["Progressing", "False", "ProgressDeadlineExceeded", "danger"],
+    ["ReplicaFailure", "True", "FailedCreate", "danger"],
+    ["Progressing", "True", "ReplicaSetUpdated", "pending"],
+    ["Progressing", "True", "NewReplicaSetAvailable", "success"],
+    ["ReplicaFailure", "False", "FailedCreate", "success"],
+  ]) {
+    const deployment = deploymentSummary({
+      metadata: { name: "web", uid: "web-1", namespace: "test", generation: 2 },
+      spec: { replicas: 3 },
+      status: {
+        observedGeneration: 2,
+        replicas: 3,
+        readyReplicas: 3,
+        availableReplicas: 3,
+        updatedReplicas: tone === "success" ? 3 : 0,
+        conditions: [
+          { type: "Available", status: "True" },
+          { type, status, reason, message: "fixture" },
+        ],
+      },
+    });
+    const snapshot = buildOverviewSnapshot("demo", ["all"], { deployments: [deployment] }, []);
+    assert.equal(snapshot.verdict.tone, tone, reason);
+    assert.equal(snapshot.workloads.find((y) => y.resource === "deployments")[tone === "success" ? "healthy" : tone], 1);
+    const problems = buildProblemRows([], [deployment], [], [], [], 3);
+    assert.deepEqual(
+      problems.map((p) => [p.reason, p.severity, p.message]),
+      tone === "danger" ? [[reason, "Critical", "fixture"]] : [],
+    );
+  }
+});
+
+test("Ready counts exclude completed pods and unsatisfied readiness gates", () => {
+  const pods = [
+    { phase: "Running", ready: "1/1", podReady: false },
+    { phase: "Succeeded", ready: "0/1" },
+    { phase: "Running", ready: "1/1", podReady: true },
+  ];
+  assert.equal(buildOverviewSnapshot("ready", ["all"], { pods }, []).summary.podsReady, 1);
 });

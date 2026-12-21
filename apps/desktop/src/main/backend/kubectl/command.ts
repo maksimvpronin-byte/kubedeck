@@ -62,11 +62,14 @@ function mergeNoProxy(existing: string, additions: string[]): string {
   return values.join(",");
 }
 
+import { kubeconfigCluster } from "../config/kubeconfigName";
 function kubeconfigServerHost(kubeconfigPath?: string | null): string {
   if (!kubeconfigPath) return "";
 
   try {
     const text = fs.readFileSync(kubeconfigPath, "utf8");
+    const selected = kubeconfigCluster(text);
+    if (selected) return selected.server ? new URL(selected.server).hostname : "";
     const match = text.match(/^\s*server:\s*["']?([^"'#\s]+)["']?\s*(?:#.*)?$/m);
     if (!match) return "";
     return new URL(match[1]).hostname;

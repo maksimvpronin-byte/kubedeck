@@ -298,3 +298,37 @@ test("Node Gateway owns Port Forward HTTP contracts and reports process count", 
   assert.equal((await missingResponse.json()).detail.code, "PORT_FORWARD_NOT_FOUND");
   assert.equal(state.kills.length, 1);
 });
+test("a new start waits for the previous forward to finish stopping", async () => {
+  const sockets = [];
+  const manager = new PortForwardManager(() => {}, {
+    helper: {
+      session: async () => {
+        const socket = Object.assign(new EventEmitter(), {
+          readyState: 1,
+          send() {},
+          resume() {},
+          terminate() {
+            this.emit("close");
+          },
+        });
+        sockets.push(socket);
+        return { socket, ready: '{"port":61234}' };
+      },
+    },
+  });
+  const start = () => manager.start(commandFactory, "demo", { resource: "service", namespace: "dev", name: "web", localPort: 0, remotePort: 80 });
+  const first = await start();
+  const stopped = manager.stop(first.id);
+  const second = start(),
+    duplicate = start();
+  assert.equal(sockets.length, 1);
+  sockets[0].emit("close");
+  await stopped;
+  const next = await second;
+  assert.notEqual(next.id, first.id);
+  assert.equal((await duplicate).id, next.id);
+  assert.equal(next.status, "running");
+  assert.equal(sockets.length, 2);
+  sockets[1].emit("close");
+  await manager.close();
+});

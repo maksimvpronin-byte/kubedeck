@@ -1,14 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import { CircleStop, Eraser, LoaderCircle, Play, RotateCw } from "lucide-react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
+import { CircleStop, Eraser, LoaderCircle, Play, RotateCw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 import type { ApiClient } from "../api";
+import { useTerminalViewport } from "../hooks/useTerminalViewport";
 import type { ResourceRow } from "../types";
 import { terminalThemeFromCss } from "../utils/terminalTheme";
-import { copyTerminalSelection, disconnectTerminal, pasteOnRightClick, fitAndResizeTerminal, sendTerminalResizeIfChanged, terminalStatusClass, type TerminalSize } from "../utils/xtermSession";
+import { copyTerminalSelection, disconnectTerminal, fitAndResizeTerminal, pasteOnRightClick, sendTerminalResizeIfChanged, type TerminalSize, terminalStatusClass } from "../utils/xtermSession";
 import { ThemedSelect } from "./ThemedSelect";
-import { useTerminalViewport } from "../hooks/useTerminalViewport";
 
 type TerminalShell = "auto" | "sh" | "bash" | "ash";
 type TerminalMessage = { type: string; data?: string; transport?: "pty" | "pipes"; commandPreview?: string };
@@ -88,7 +88,7 @@ export function TerminalTab({ api, clusterId, pod, containers, container, setCon
         copyTerminalSelection(terminal, lastCopiedSelectionRef);
       }, 180);
     });
-    const stopPasteOnRightClick = pasteOnRightClick(terminal, hostRef.current!);
+    const stopPasteOnRightClick = pasteOnRightClick(terminal, hostRef.current!, socketRef);
     terminalRef.current = terminal;
     fitRef.current = fit;
 
@@ -143,7 +143,7 @@ export function TerminalTab({ api, clusterId, pod, containers, container, setCon
     fit.fit();
     const initialSize = terminalSize(terminal);
     lastResizeRef.current = initialSize;
-    const socket = new WebSocket(api.podTerminalUrl(clusterId, String(pod.namespace), pod.name, selectedContainer, shell, initialSize));
+    const socket = new WebSocket(api.podTerminalUrl(clusterId, String(pod.namespace), pod.name, selectedContainer, shell, initialSize, pod.uid));
     socketRef.current = socket;
     terminal.clear();
     terminal.writeln(`Connecting to ${pod.name}${selectedContainer ? `/${selectedContainer}` : ""} with ${shellLabel(shell)}...`);

@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parseDocument } from "yaml";
-import { MAX_KUBECONFIG_BYTES } from "../config/kubeconfigName";
+import { hasUniqueProfileNames, kubeconfigFileStamp, MAX_KUBECONFIG_BYTES } from "../config/kubeconfigName";
 import { isRecord } from "../validation";
 
 export interface ExecEnvVar {
@@ -67,7 +67,7 @@ const cache = new Map<string, CacheEntry>();
 function fileStamp(pathname: string): string {
   try {
     const stat = fs.statSync(pathname);
-    return `${stat.mtimeMs}:${stat.size}`;
+    return kubeconfigFileStamp(stat);
   } catch {
     return "missing";
   }
@@ -133,8 +133,13 @@ function readExec(value: Record<string, unknown>, kubeconfigDir: string): ExecCo
 function buildProfile(kubeconfigPath: string, files: string[]): ConnectionProfile {
   const stat = fs.statSync(kubeconfigPath);
   if (stat.size > MAX_KUBECONFIG_BYTES) throw new Unsupported("kubeconfig is too large");
-  const parsed: unknown = parseDocument(fs.readFileSync(kubeconfigPath, "utf8")).toJS();
+  // client-go resolves YAML merges before interpreting credentials, including
+  // impersonation settings that this transport must delegate to kubectl.
+  const document = parseDocument(fs.readFileSync(kubeconfigPath, "utf8"), { merge: true });
+  if (document.errors.length) throw new Unsupported("kubeconfig does not parse");
+  const parsed: unknown = document.toJS();
   if (!isRecord(parsed)) throw new Unsupported("kubeconfig does not parse");
+  if (!hasUniqueProfileNames(parsed)) throw new Unsupported("invalid or duplicate kubeconfig names");
   const kubeconfigDir = path.dirname(kubeconfigPath);
 
   const contextName = str(parsed["current-context"]);
@@ -175,7 +180,12 @@ function buildProfile(kubeconfigPath: string, files: string[]): ConnectionProfil
   const token = str(userEntry.token).trim() || null;
   const exec = isRecord(userEntry.exec) ? readExec(userEntry.exec, kubeconfigDir) : null;
 
+  // client-go applies user credentials only to TLS transports. Never run a
+  // credential plugin or send its token over a plaintext API connection.
+  if (server.protocol === "http:" && (token || tokenFile || exec || cert)) throw new Unsupported("credentials on an HTTP server");
+
   const insecure = clusterEntry["insecure-skip-tls-verify"] === true;
+  if (insecure && ca) throw new Unsupported("conflicting certificate authority and insecure TLS settings");
   const serverName = str(clusterEntry["tls-server-name"]).trim() || null;
   const execClusterInfo: ExecClusterInfo = { server: rawServer };
   if (serverName) execClusterInfo["tls-server-name"] = serverName;

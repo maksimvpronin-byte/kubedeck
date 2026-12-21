@@ -182,6 +182,8 @@ function llmSummary(backendInfo: BackendInfo | null, t: (key: string) => string)
 // builds that cannot replace themselves are sent to the release page rather
 // than told nothing.
 function UpdatesCard({ t }: { t: (key: string) => string }) {
+  const [installing, setInstalling] = useState(false);
+  const [installError, setInstallError] = useState("");
   const [update, setUpdate] = useState<UpdateState | null>(null);
 
   useEffect(() => {
@@ -203,7 +205,17 @@ function UpdatesCard({ t }: { t: (key: string) => string }) {
     };
   }, []);
 
-  const busy = update?.status === "checking" || update?.status === "downloading";
+  const install = async () => {
+    setInstalling(true);
+    setInstallError("");
+    try {
+      await window.kubedeck.installUpdate();
+    } catch (error) {
+      setInstalling(false);
+      setInstallError(String(error));
+    }
+  };
+  const busy = installing || update?.status === "checking" || update?.status === "downloading";
   // An unsupported build says why in its status already; a second row saying
   // the same thing again is only for the builds that can check but not install.
   const reason = update && !update.canInstall && update.status !== "unsupported" ? translateUpdateReason(update.message, t) : "";
@@ -225,15 +237,16 @@ function UpdatesCard({ t }: { t: (key: string) => string }) {
       }
     >
       <InfoRow label={t("about.updateStatus")} value={updateStatusText(update, t)} />
+      {installError && <p role="alert">{installError}</p>}
       {reason ? <InfoRow label={t("about.updateInstallable")} value={reason} /> : null}
-      {offered && update ? <UpdateOffer update={update} t={t} /> : null}
+      {offered && update ? <UpdateOffer update={update} t={t} installing={installing} install={install} /> : null}
     </AboutCard>
   );
 }
 
 // The new version, what it changes and the one step that gets it, together:
 // what to decide and the button to act on it are read in the same place.
-function UpdateOffer({ update, t }: { update: UpdateState; t: (key: string) => string }) {
+function UpdateOffer({ update, t, installing, install }: { installing: boolean; install: () => void; update: UpdateState; t: (key: string) => string }) {
   return (
     <div className="update-offer">
       <div className="update-offer-head">
@@ -256,7 +269,7 @@ function UpdateOffer({ update, t }: { update: UpdateState; t: (key: string) => s
             </button>
           ) : null}
           {update.status === "downloaded" ? (
-            <button className="primary" onClick={() => void window.kubedeck.installUpdate()}>
+            <button className="primary" disabled={installing} onClick={install}>
               {t("about.updateInstall")}
             </button>
           ) : null}

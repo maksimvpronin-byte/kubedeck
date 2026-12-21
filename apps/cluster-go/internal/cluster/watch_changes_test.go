@@ -184,3 +184,20 @@ func TestJournalPayloadBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactWatchRejectsStaleDeletion(t *testing.T) {
+	w := &ObjectWatch{compact: true, synced: true, items: map[string]json.RawMessage{}, definition: metav1.APIResource{Kind: "Pod"}, gvr: schema.GroupVersionResource{Version: "v1", Resource: "pods"}}
+	for _, step := range []struct {
+		kind  watch.EventType
+		uid   string
+		count int
+	}{{watch.Added, "new", 1}, {watch.Deleted, "old", 1}, {watch.Deleted, "new", 0}} {
+		obj := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "web", "namespace": "a", "uid": step.uid}}}
+		if err := w.apply(watch.Event{Type: step.kind, Object: obj}, func(WatchNotice) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if len(w.items) != step.count {
+			t.Fatalf("%s %s left %d items", step.kind, step.uid, len(w.items))
+		}
+	}
+}

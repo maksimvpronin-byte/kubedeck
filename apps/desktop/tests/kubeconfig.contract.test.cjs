@@ -39,7 +39,7 @@ function listen(server) {
   });
 }
 
-function createHarness(t) {
+function createHarness(t, cleanup) {
   const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-kubeconfig-"));
   const source = path.join(appDataRoot, "source.yaml");
   fs.writeFileSync(source, VALID_KUBECONFIG, "utf8");
@@ -59,6 +59,7 @@ function createHarness(t) {
       auditStore,
       async (clusterId) => {
         released.push(clusterId);
+        await cleanup?.();
       },
       () => undefined,
     );
@@ -90,7 +91,7 @@ async function put(baseUrl, clusterId, body) {
   const response = await fetch(`${baseUrl}/clusters/${clusterId}/kubeconfig`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ revision: require("node:crypto").createHash("sha256").update(VALID_KUBECONFIG).digest("hex"), ...body }),
   });
   return { status: response.status, body: await response.json().catch(() => ({})) };
 }
@@ -267,4 +268,136 @@ test("a failed settings commit restores the original kubeconfig and releases liv
   assert.equal(reopened.getCluster(h.cluster.id).displayName, "demo cluster");
   assert.equal(reopened.getCluster(h.cluster.id).railLabel, undefined);
   assert.deepEqual(h.released, [h.cluster.id]);
+});
+
+test("the editor rejects a broken active context before replacing the managed file", async (t) => {
+  const h = createHarness(t);
+  const url = await listen(h.server);
+  for (const content of [
+    VALID_KUBECONFIG.replace("current-context: demo", ""),
+    VALID_KUBECONFIG.replace("current-context: demo", "current-context: absent"),
+    VALID_KUBECONFIG.replace("cluster: demo", "cluster: absent"),
+    VALID_KUBECONFIG.replace("user: demo", "user: absent"),
+    VALID_KUBECONFIG + "  - name: demo\n    user: {}\n",
+    VALID_KUBECONFIG + "  - name: inactive\n    user: {}\n  - name: inactive\n    user: {}\n",
+    VALID_KUBECONFIG.replace("https://127.0.0.1:6443", '""'),
+    VALID_KUBECONFIG.replace("contexts:", "contexts:\n  - name: demo\n    context: {cluster: demo}"),
+  ]) {
+    const response = await put(url, h.cluster.id, { content, confirmation: { typedName: "demo cluster" } });
+    assert.equal(response.status, 400);
+    assert.equal(response.body.detail.code, "INVALID_KUBECONFIG");
+    assert.equal(h.configStore.readKubeconfig(h.cluster.id).content, VALID_KUBECONFIG);
+  }
+  assert.deepEqual(h.released, []);
+  assert.equal(fs.existsSync(h.cluster.kubeconfigPath + ".bak"), false);
+});
+test("stale or missing revision preserves external changes and backup", async (t) => {
+  const h = createHarness(t),
+    base = await listen(h.server);
+  const { revision } = await (await fetch(base + "/clusters/" + h.cluster.id + "/kubeconfig")).json();
+  assert.match(revision, /^[a-f0-9]{64}$/);
+  const file = h.cluster.kubeconfigPath;
+  const external = VALID_KUBECONFIG.replace("6443", "7554");
+  fs.writeFileSync(file, external);
+  fs.writeFileSync(file + ".bak", "previous");
+  for (const rev of [revision, undefined]) {
+    const result = await put(base, h.cluster.id, { revision: rev, content: VALID_KUBECONFIG + "\n# mine", confirmation: { typedName: "demo cluster" } });
+    assert.equal(result.status, 409);
+  }
+  assert.equal(fs.readFileSync(file, "utf8"), external);
+  assert.equal(fs.readFileSync(file + ".bak", "utf8"), "previous");
+});
+
+test("committed kubeconfig survives a cleanup error and audit separates the outcomes", async (t) => {
+  const h = createHarness(t, async () => {
+    throw Error("fixture");
+  });
+  const base = await listen(h.server);
+  const content = VALID_KUBECONFIG + "# changed";
+  const res = await put(base, h.cluster.id, { content, confirmation: { typedName: "demo cluster" } });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.cleanupFailed, true);
+  assert.equal(fs.readFileSync(h.cluster.kubeconfigPath, "utf8"), content);
+  assert.deepEqual(
+    auditLines(h.appDataRoot)
+      .slice(-2)
+      .map((e) => [e.action, e.status]),
+    [
+      ["cluster.kubeconfig.update", "success"],
+      ["cluster.kubeconfig.cleanup", "failed"],
+    ],
+  );
+});
+
+test("malformed certificate data cannot replace kubeconfig or rotate the backup", async (t) => {
+  const h = createHarness(t),
+    base = await listen(h.server);
+  const r = await put(base, h.cluster.id, { content: VALID_KUBECONFIG.replace("server:", 'certificate-authority-data: "bad!"\n      server:'), confirmation: { typedName: "demo cluster" } });
+  assert.equal(r.status, 400);
+  assert.equal(fs.readFileSync(h.cluster.kubeconfigPath, "utf8"), VALID_KUBECONFIG);
+  assert.equal(fs.existsSync(h.cluster.kubeconfigPath + ".bak"), false);
+});
+test("removing an imported fixture forgets its managed backup", (t) => {
+  const h = createHarness(t),
+    file = h.cluster.kubeconfigPath;
+  fs.writeFileSync(file + ".bak", "fixture");
+  h.configStore.removeCluster(h.cluster.id);
+  assert.equal(fs.existsSync(file + ".bak"), false);
+});
+
+test("unsupported versions and conflicting TLS flags cannot replace a working profile", () => {
+  assert.throws(() => validateKubeconfigDocument(VALID_KUBECONFIG.replace("v1", "v12")), KubeconfigEditError);
+  assert.throws(
+    () => validateKubeconfigDocument(VALID_KUBECONFIG.replace("      server:", "      insecure-skip-tls-verify: true\n      certificate-authority-data: Y2E=\n      server:")),
+    KubeconfigEditError,
+  );
+});
+test("a changed profile cannot silently reuse a cluster generation", async (t) => {
+  const { ClusterHelper } = require("../dist/main/backend/clusterClient/helper");
+  const helper = new ClusterHelper("unused", () => assert.fail("unexpected launch"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "profile-change-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "config");
+  fs.writeFileSync(file, VALID_KUBECONFIG);
+  helper.connectCluster("a", file);
+  fs.writeFileSync(file, VALID_KUBECONFIG.replace("6443", "8443"));
+  assert.throws(() => helper.connectCluster("a", file), /changed/);
+  await assert.rejects(helper.listNamespaces("a"), /changed/);
+  helper.disconnectCluster("a");
+  helper.connectCluster("a", file);
+  assert.equal(helper.profileChanged("a"), false);
+  await helper.close();
+});
+
+test("failed kubeconfig save preserves the previous backup and active credentials", (t) => {
+  const { configStore, cluster } = createHarness(t);
+  const file = cluster.kubeconfigPath;
+  const previous = VALID_KUBECONFIG.replace("6443", "7554");
+  fs.writeFileSync(file + ".bak", previous);
+  const { revision } = configStore.readKubeconfig(cluster.id);
+  const before = fs.readdirSync(path.dirname(file));
+  configStore.save = () => {
+    throw new Error("metadata write failed");
+  };
+  assert.throws(() => configStore.writeKubeconfig(cluster.id, VALID_KUBECONFIG + "# changed", revision), /metadata write failed/);
+  assert.equal(fs.readFileSync(file, "utf8"), VALID_KUBECONFIG);
+  assert.equal(fs.readFileSync(file + ".bak", "utf8"), previous);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), before);
+});
+
+test("Go helper refuses a changed profile mapping even when the previous file is unchanged", async (t) => {
+  const { ClusterHelper } = require("../dist/main/backend/clusterClient/helper");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "profile-remap-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let selected = path.join(dir, "original");
+  fs.writeFileSync(selected, VALID_KUBECONFIG);
+  const helper = new ClusterHelper(
+    "unused",
+    () => assert.fail("unexpected launch"),
+    () => selected,
+  );
+  t.after(() => helper.close());
+  helper.connectCluster("a", selected);
+  selected = path.join(dir, "replacement");
+  await assert.rejects(helper.listNamespaces("a"), { code: "KUBECONFIG_CHANGED" });
 });

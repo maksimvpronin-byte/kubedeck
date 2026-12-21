@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -17,7 +20,22 @@ import (
 	"kubedeck/cluster-go/internal/cluster"
 )
 
+func (entry registeredCluster) current() bool {
+	if entry.revision == "" {
+		return true
+	}
+	file, err := os.Open(entry.kubeconfig)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	h := sha256.New()
+	_, err = io.Copy(h, file)
+	return err == nil && hex.EncodeToString(h.Sum(nil)) == entry.revision
+}
+
 type registeredCluster struct {
+	revision   string
 	kubeconfig string
 	client     *cluster.Client
 	lifetime   context.Context
@@ -35,6 +53,7 @@ func newClusterRegistry() clusterRegistry {
 
 func (registry *clusterRegistry) register(w http.ResponseWriter, r *http.Request) {
 	var profile struct {
+		Revision   string `json:"revision"`
 		Generation string `json:"generation"`
 		Kubeconfig string `json:"kubeconfig"`
 	}
@@ -48,7 +67,16 @@ func (registry *clusterRegistry) register(w http.ResponseWriter, r *http.Request
 	}
 	// The CLI runs kubectl's own kubeconfig loader. Keep its lease available
 	// even when the native client cannot load an authentication profile.
+	entry := registeredCluster{revision: profile.Revision, kubeconfig: profile.Kubeconfig}
+	if !entry.current() {
+		w.WriteHeader(409)
+		return
+	}
 	client, _ := cluster.Open(profile.Kubeconfig)
+	if !entry.current() {
+		w.WriteHeader(409)
+		return
+	}
 	lifetime := r.Context()
 	registry.mu.Lock()
 	if _, exists := registry.clients[profile.Generation]; exists {
@@ -56,7 +84,7 @@ func (registry *clusterRegistry) register(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Cluster generation already registered", http.StatusConflict)
 		return
 	}
-	registry.clients[profile.Generation] = registeredCluster{kubeconfig: profile.Kubeconfig, client: client, lifetime: lifetime}
+	registry.clients[profile.Generation] = registeredCluster{revision: profile.Revision, kubeconfig: profile.Kubeconfig, client: client, lifetime: lifetime}
 	registry.mu.Unlock()
 	defer func() {
 		registry.mu.Lock()
@@ -149,6 +177,8 @@ func (registry *clusterRegistry) followPodLogs(w http.ResponseWriter, r *http.Re
 	})
 	if err != nil {
 		switch {
+		case apierrors.IsUnauthorized(err):
+			http.Error(w, "Pod log access unauthorized", http.StatusUnauthorized)
 		case apierrors.IsForbidden(err):
 			http.Error(w, "Pod log access forbidden", http.StatusForbidden)
 		case apierrors.IsNotFound(err):

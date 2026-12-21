@@ -17,6 +17,42 @@ const { appendRotatingLog, MAX_LOG_FILE_BYTES, previousLogPath } = require("../d
 
 const TOKEN = "gateway-contract-test-token";
 
+test("editing or removing a profile cannot replace a second profile's shared kubeconfig", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-shared-config-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "source.yaml");
+  fs.writeFileSync(source, "apiVersion: v1\n");
+  const store = new ConfigStore(root);
+  const first = store.importCluster(source, "first");
+  const config = store.load();
+  config.clusters.push({ ...first, id: "second", displayName: "second" });
+  store.save(config);
+  const original = store.readKubeconfig(first.id);
+  assert.throws(() => store.writeKubeconfig(first.id, "kind: Config\n", original.revision), { code: "KUBECONFIG_NOT_EDITABLE" });
+  assert.equal(original.editable, false);
+  assert.equal(store.removeCluster(first.id).removedManagedFile, false);
+  const remaining = new ConfigStore(root).readKubeconfig("second");
+  assert.equal(remaining.content, original.content);
+  assert.equal(remaining.editable, true);
+});
+
+test("a shared kubeconfig backup survives profile edits and removal", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-shared-backup-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "source.yaml");
+  fs.writeFileSync(source, "apiVersion: v1\n");
+  const store = new ConfigStore(root);
+  const first = store.importCluster(source, "first");
+  const backup = first.kubeconfigPath + ".bak";
+  fs.writeFileSync(backup, "kind: Config\n");
+  const config = store.load();
+  config.clusters.push({ ...first, id: "second", displayName: "second", kubeconfigPath: backup });
+  store.save(config);
+  assert.equal(store.readKubeconfig(first.id).editable, false);
+  assert.equal(store.removeCluster(first.id).removedManagedFile, true);
+  assert.equal(store.readKubeconfig("second").content, "kind: Config\n");
+});
+
 test("cluster removal stays successful when its managed kubeconfig cannot be unlinked", (t) => {
   const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-remove-cluster-"));
   const source = path.join(appDataRoot, "source.yaml");
@@ -58,6 +94,35 @@ test("custom cluster rail labels survive reloads and can be reset", (t) => {
   store.renameCluster(cluster.id, "Colima", "");
   assert.equal(store.listClusters()[0].railLabel, undefined);
   assert.equal(store.listClusters()[0].kubeconfigPath, cluster.kubeconfigPath);
+});
+
+test("interrupted config recovery keeps the last profile across restart and the next save", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-interrupted-recovery-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "source.yaml");
+  fs.writeFileSync(source, "apiVersion: v1\n");
+  const store = new ConfigStore(root);
+  const cluster = store.importCluster(source, "production");
+  store.save(store.load());
+  const backup = path.join(root, "config.backup.json");
+  fs.writeFileSync(store.paths.config, "{broken");
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (to === store.paths.config) throw new Error("interrupted replacement");
+    return rename(from, to);
+  };
+  try {
+    assert.throws(() => store.load(), /interrupted replacement/);
+  } finally {
+    fs.renameSync = rename;
+  }
+  assert.equal(fs.readFileSync(store.paths.config, "utf8"), "{broken");
+  // Simulate an earlier release stopping after removing the damaged primary.
+  fs.unlinkSync(store.paths.config);
+  const restarted = new ConfigStore(root);
+  restarted.save(restarted.load());
+  assert.equal(JSON.parse(fs.readFileSync(backup, "utf8")).clusters[0]?.id, cluster.id);
+  assert.equal(new ConfigStore(root).getCluster(cluster.id).displayName, "production");
 });
 
 test("config recovery uses a valid backup and preserves files on access errors", (t) => {
@@ -734,6 +799,31 @@ test("saving settings does not make connected clusters look disconnected", async
   assert.deepEqual((await (await fetch(`${gateway.baseUrl}/config`, { headers })).json()).connectedClusterIds, [cluster.id], "and the cluster really is still connected");
 });
 
+test("config cache follows an atomic kubeconfig path change with preserved size and mtime", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-config-replace-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "source.yaml");
+  fs.writeFileSync(source, "apiVersion: v1\n");
+  const store = new ConfigStore(root);
+  const cluster = store.importCluster(source, "alpha");
+  const file = store.paths.config;
+  const timestamp = 1700000000;
+  fs.utimesSync(file, timestamp, timestamp);
+  const original = store.getCluster(cluster.id).kubeconfigPath;
+  const updated = path.join(store.paths.kubeconfigs, `${crypto.randomUUID()}.yaml`);
+  fs.writeFileSync(updated, "apiVersion: v1\ncurrent-context: beta\n");
+  const replacement = `${file}.replacement`;
+  fs.writeFileSync(replacement, fs.readFileSync(file, "utf8").replace(cluster.id + ".yaml", path.basename(updated)));
+  fs.utimesSync(replacement, timestamp, timestamp);
+  assert.equal(fs.statSync(replacement).size, fs.statSync(file).size);
+  fs.renameSync(replacement, file);
+
+  assert.notEqual(original, updated);
+  assert.equal(store.getCluster(cluster.id).kubeconfigPath, updated);
+  store.renameCluster(cluster.id, "renamed");
+  assert.equal(new ConfigStore(root).getCluster(cluster.id).kubeconfigPath, updated);
+});
+
 // Both caches exist because every kubectl invocation used to read config.json
 // and the kubeconfig from disk. Neither may hold a stale answer.
 test("the config cache is checked against the file rather than trusted", (t) => {
@@ -867,4 +957,314 @@ test("the kubeconfig picker opens where the last kubeconfig was picked", (t) => 
   assert.equal(readLastKubeconfigDirectory(appDataRoot), folder);
   fs.rmSync(folder, { recursive: true, force: true });
   assert.equal(readLastKubeconfigDirectory(appDataRoot), undefined, "a folder that is gone is not offered");
+});
+test("opens commit only reachable clusters and persist the last successful selection in click order", { timeout: 10000 }, async (t) => {
+  const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-open-order-"));
+  t.after(() => fs.rmSync(appDataRoot, { recursive: true, force: true }));
+  const store = new ConfigStore(appDataRoot);
+  const add = (name, data = "apiVersion: v1\n") => {
+    const file = path.join(appDataRoot, name + ".yaml");
+    fs.writeFileSync(file, data);
+    return store.importCluster(file, name);
+  };
+  const a = add("a"),
+    b = add("b"),
+    bad = add("bad", "unavailable: true\n");
+  const waiting = Promise.withResolvers();
+  const gateway = await startGateway({
+    sessionToken: TOKEN,
+    appDataRoot,
+    appVersion: "fixture",
+    log() {},
+    spawnKubectl: (exe, args) => {
+      if (args.includes(a.kubeconfigPath) && args.includes("namespaces")) {
+        const child = createFakeChild();
+        waiting.resolve(() => {
+          child.stdout.end('{"items":[]}');
+          child.stderr.end();
+          child.emit("close", 0, null);
+        });
+        return child;
+      }
+      return fakeKubectlSpawn(exe, args);
+    },
+  });
+  t.after(() => gateway.close());
+  const headers = { "X-KubeDeck-Token": TOKEN };
+  const open = (c) => fetch(gateway.baseUrl + "/clusters/" + c.id + "/open", { method: "POST", headers });
+  const connected = async () => (await (await fetch(gateway.baseUrl + "/config", { headers })).json()).connectedClusterIds;
+  assert.equal((await open(bad)).status, 502);
+  assert.deepEqual(await connected(), []);
+  const slow = open(a);
+  const release = await waiting.promise;
+  assert.deepEqual(await connected(), []);
+  assert.equal((await open(b)).status, 200);
+  assert.equal((await fetch(gateway.baseUrl + "/clusters/" + b.id + "/resource-definitions", { headers })).status, 200);
+  release();
+  assert.equal((await slow).status, 200);
+  assert.deepEqual(new Set(await connected()), new Set([a.id, b.id]));
+  assert.equal(store.lastOpenedCluster().id, b.id);
+});
+
+test("duplicate profile IDs block command selection and edits without replacing config", (t) => {
+  const { clusterCommand } = require("../dist/main/backend/kubectl/clusterCommand.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-duplicate-profile-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new ConfigStore(root);
+  const source = path.join(root, "source.yaml");
+  fs.writeFileSync(source, "apiVersion: v1\n");
+  const first = store.importCluster(source, "production");
+  store.importCluster(source, "staging");
+  const config = store.load();
+  config.clusters[1].id = first.id;
+  const raw = JSON.stringify(config);
+  fs.writeFileSync(store.paths.config, raw);
+  assert.throws(() => clusterCommand(store, first.id, ["get", "pods"]), /duplicate cluster id/i);
+  assert.throws(() => store.renameCluster(first.id, "renamed"), /duplicate cluster id/i);
+  assert.throws(() => store.save(config), /duplicate cluster id/i);
+  assert.equal(fs.readFileSync(store.paths.config, "utf8"), raw);
+});
+
+test("config recovery preserves the only profile backup when one entry is invalid", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-invalid-backup-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new ConfigStore(root);
+  const source = path.join(root, "source.yaml");
+  fs.writeFileSync(source, "apiVersion: v1\n");
+  store.importCluster(source, "production");
+  const config = store.load();
+  const backup = path.join(root, "config.backup.json");
+  const raw = JSON.stringify({ ...config, clusters: [...config.clusters, {}] });
+  fs.writeFileSync(backup, raw);
+  fs.renameSync(store.paths.config, path.join(root, "offline.json"));
+
+  assert.throws(() => new ConfigStore(root), /config.backup.json/);
+  assert.equal(fs.existsSync(store.paths.config), false);
+  fs.writeFileSync(store.paths.config, "{broken");
+  assert.throws(() => store.load(), /config.backup.json/);
+  assert.equal(fs.readFileSync(store.paths.config, "utf8"), "{broken");
+  assert.equal(fs.readFileSync(backup, "utf8"), raw);
+  fs.writeFileSync(backup, JSON.stringify(config));
+  assert.equal(store.load().clusters[0].displayName, "production");
+});
+
+test("imported kubeconfigs keep credentials private even when the source is readable by others", { skip: process.platform === "win32" }, (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-private-import-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new ConfigStore(root);
+  const source = path.join(root, "source.yaml");
+  const content = "apiVersion: v1\nusers:\n- name: demo\n  user:\n    token: fixture\n";
+  fs.writeFileSync(source, content);
+  fs.chmodSync(source, 0o644);
+  const cluster = store.importCluster(source);
+  assert.equal(fs.statSync(cluster.kubeconfigPath).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(cluster.kubeconfigPath, "utf8"), content);
+  assert.equal(fs.statSync(source).mode & 0o777, 0o644);
+});
+
+test("profile safety: external links to managed files cannot overwrite adjacent backups", { skip: process.platform === "win32" }, (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-external-link-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new ConfigStore(root);
+  const external = path.join(root, "external");
+  const source = path.join(root, "source.yaml");
+  fs.writeFileSync(source, "kind: Config\n");
+  const profile = store.importCluster(source);
+  fs.symlinkSync(profile.kubeconfigPath, external);
+  fs.writeFileSync(external + ".bak", "unrelated");
+  const config = store.load();
+  config.clusters[0].kubeconfigPath = external;
+  store.save(config);
+  const original = store.readKubeconfig(profile.id);
+  assert.throws(() => store.writeKubeconfig(profile.id, "kind: Config\n# edit", original.revision), { code: "KUBECONFIG_NOT_EDITABLE" });
+  assert.equal(fs.readFileSync(external + ".bak", "utf8"), "unrelated");
+  assert.ok(fs.lstatSync(external).isSymbolicLink());
+});
+
+test("profile safety: existing managed credentials and backups are private after upgrade", { skip: process.platform === "win32" }, (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-private-upgrade-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, "kubeconfigs");
+  fs.mkdirSync(dir);
+  fs.chmodSync(dir, 0o755);
+  for (const name of ["old.yaml", "old.yaml.bak"]) {
+    fs.writeFileSync(path.join(dir, name), "fixture");
+    fs.chmodSync(path.join(dir, name), 0o644);
+  }
+  new ConfigStore(root);
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+});
+
+test("profile safety: recovery cannot discard the only damaged copy when archiving fails", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-archive-failure-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new ConfigStore(root);
+  const damaged = '{"clusters":[{"displayName":"production"}';
+  fs.writeFileSync(store.paths.config, damaged);
+  fs.mkdirSync(path.join(root, "config.broken.json"));
+  assert.throws(() => store.load());
+  assert.equal(fs.readFileSync(store.paths.config, "utf8"), damaged);
+});
+
+test("profile safety: backup rotation never overwrites another file sharing its inode", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-backup-inode-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new ConfigStore(root);
+  const snapshot = path.join(root, "saved-snapshot.json");
+  fs.writeFileSync(snapshot, '{"saved":true}');
+  fs.linkSync(snapshot, path.join(root, "config.backup.json"));
+  store.save(store.load());
+  assert.equal(fs.readFileSync(snapshot, "utf8"), '{"saved":true}');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, "config.backup.json"), "utf8")), store.load());
+});
+
+test("profile guard refuses a different kubeconfig path under a connected ID", async (t) => {
+  const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-profile-guard-"));
+  t.after(() => fs.rmSync(appDataRoot, { recursive: true, force: true }));
+  const source = path.join(appDataRoot, "source.yaml");
+  fs.writeFileSync(source, "apiVersion: v1\n");
+  const store = new ConfigStore(appDataRoot);
+  const cluster = store.importCluster(source);
+  const gateway = await startGateway({ sessionToken: TOKEN, appDataRoot, appVersion: "test", log: () => {}, spawnKubectl: fakeKubectlSpawn });
+  t.after(() => gateway.close());
+  const call = (route, method = "GET") => fetch(gateway.baseUrl + "/clusters/" + cluster.id + route, { method, headers: { "X-KubeDeck-Token": TOKEN } });
+  assert.equal((await call("/open", "POST")).status, 200);
+  const config = store.load();
+  config.clusters[0].kubeconfigPath = source;
+  store.save(config);
+  assert.equal((await call("/namespaces")).status, 409);
+  assert.equal((await call("/disconnect", "POST")).status, 200);
+  assert.equal((await call("/open", "POST")).status, 200);
+});
+
+test("profile guard cannot commit an open after the file changes during discovery", async (t) => {
+  const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-profile-guard-"));
+  t.after(() => fs.rmSync(appDataRoot, { recursive: true, force: true }));
+  const source = path.join(appDataRoot, "source.yaml");
+  fs.writeFileSync(source, "apiVersion: v1\n");
+  const store = new ConfigStore(appDataRoot);
+  const cluster = store.importCluster(source);
+  const gateway = await startGateway({
+    sessionToken: TOKEN,
+    appDataRoot,
+    appVersion: "test",
+    log: () => {},
+    spawnKubectl: (executable, args) => {
+      const child = fakeKubectlSpawn(executable, args);
+      fs.writeFileSync(cluster.kubeconfigPath, "apiVersion: v1\ncurrent-context: other\n");
+      return child;
+    },
+  });
+  t.after(() => gateway.close());
+  const call = (route, method = "GET") => fetch(gateway.baseUrl + "/clusters/" + cluster.id + route, { method, headers: { "X-KubeDeck-Token": TOKEN } });
+  assert.equal((await call("/open", "POST")).status, 409);
+  assert.equal((await call("/namespaces")).status, 409);
+  assert.equal(store.lastOpenedCluster(), null);
+});
+
+test("profile guard stops a connected Node session after in-place context replacement", async (t) => {
+  const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-profile-guard-"));
+  t.after(() => fs.rmSync(appDataRoot, { recursive: true, force: true }));
+  const source = path.join(appDataRoot, "source.yaml");
+  fs.writeFileSync(source, "apiVersion: v1\n");
+  const store = new ConfigStore(appDataRoot);
+  const cluster = store.importCluster(source);
+  const gateway = await startGateway({ sessionToken: TOKEN, appDataRoot, appVersion: "test", log: () => {}, spawnKubectl: fakeKubectlSpawn });
+  t.after(() => gateway.close());
+  const call = (route, method = "GET") => fetch(gateway.baseUrl + "/clusters/" + cluster.id + route, { method, headers: { "X-KubeDeck-Token": TOKEN } });
+  assert.equal((await call("/open", "POST")).status, 200);
+  fs.writeFileSync(cluster.kubeconfigPath, "apiVersion: v1\ncurrent-context: production\n");
+  const reply = await call("/namespaces");
+  assert.equal(reply.status, 409);
+  assert.equal((await reply.json()).detail.code, "KUBECONFIG_CHANGED");
+});
+
+test("profile guard checks a queued Node write again before dispatch", async () => {
+  const runner = new KubectlRunner(
+    () => {},
+    () => assert.fail("unexpected spawn"),
+    null,
+    undefined,
+    undefined,
+    undefined,
+    () => true,
+  );
+  const command = createKubectlCommand({ clusterId: "a", args: ["replace", "-f", "-"] });
+  await assert.rejects(runner.run(command), (error) => error.info.code === "KUBECONFIG_CHANGED");
+});
+
+test("a pending YAML write cannot cross a Node disconnect and reconnect", async (t) => {
+  const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-write-generation-"));
+  t.after(() => fs.rmSync(appDataRoot, { recursive: true, force: true }));
+  const source = path.join(appDataRoot, "source.yaml");
+  fs.writeFileSync(source, "apiVersion: v1\n");
+  const cluster = new ConfigStore(appDataRoot).importCluster(source);
+  const gate = Promise.withResolvers();
+  let writes = 0;
+  const gateway = await startGateway({
+    appDataRoot,
+    sessionToken: TOKEN,
+    appVersion: "test",
+    log: () => {},
+    spawnKubectl(executable, args) {
+      if (args.includes("jsonpath={.metadata.uid}")) {
+        const child = createFakeChild();
+        gate.resolve(child);
+        return child;
+      }
+      if (args.includes("replace")) writes++;
+      return fakeKubectlSpawn(executable, args);
+    },
+  });
+  t.after(() => gateway.close());
+  const call = (path, body) =>
+    fetch(gateway.baseUrl + "/clusters/" + cluster.id + path, {
+      method: body ? "PUT" : "POST",
+      headers: { "X-KubeDeck-Token": TOKEN, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await call("/open")).status, 200);
+  const result = call("/yaml/apply", {
+    yaml: 'apiVersion: v1\nkind: ConfigMap\nmetadata: {name: demo, namespace: default, uid: original, resourceVersion: "1"}',
+    confirmation: { clusterId: cluster.id, action: "apply", resource: "yaml", namespace: "default", name: "demo", uid: "original", kind: "ConfigMap", apiVersion: "v1", typedName: "demo" },
+  });
+  const child = await Promise.race([gate.promise, result.then(() => assert.fail("preflight missing"))]);
+  assert.equal((await call("/disconnect")).status, 200);
+  assert.equal((await call("/open")).status, 200);
+  child.stdout.end("original");
+  child.emit("close", 0);
+  const response = await result;
+  assert.equal(writes, 0);
+  assert.equal(response.ok, false);
+});
+
+test("profile changes block direct JSON reads and kubectl fallback before dispatch", async () => {
+  const command = createKubectlCommand({ clusterId: "a", args: ["get", "secret", "demo", "-o", "json"] });
+  for (const changeDuringRead of [false, true]) {
+    let changed = !changeDuringRead;
+    let reads = 0;
+    let spawns = 0;
+    const direct = {
+      async runJson() {
+        reads++;
+        changed = true;
+        return null;
+      },
+    };
+    const runner = new KubectlRunner(
+      () => {},
+      (...args) => {
+        spawns++;
+        return fakeKubectlSpawn(...args);
+      },
+      direct,
+      undefined,
+      undefined,
+      undefined,
+      () => changed,
+    );
+    await assert.rejects(runner.runJson(command), (error) => error.info.code === "KUBECONFIG_CHANGED");
+    assert.equal(reads, Number(changeDuringRead));
+    assert.equal(spawns, 0);
+  }
 });

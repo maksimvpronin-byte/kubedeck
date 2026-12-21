@@ -138,6 +138,7 @@ export interface ProblemsResponse {
 }
 
 export interface ClusterKubeconfig {
+  revision: string;
   clusterId: string;
   displayName: string;
   path: string;
@@ -247,6 +248,7 @@ export interface AuditResponse {
 }
 
 export interface RelatedLink {
+  uid?: string;
   key: string;
   resource: string;
   namespace: string;
@@ -258,6 +260,7 @@ export interface RelatedLink {
 
 export interface RelatedResourcesResponse {
   items: RelatedLink[];
+  omittedCount: number;
   sources: Record<string, number>;
   errors: Array<ErrorInfo & { resource?: string; namespace?: string }>;
 }
@@ -276,6 +279,7 @@ export interface DeploymentLogTargetsResponse {
 }
 
 export interface ResourceEventsResponse {
+  targetUid?: string;
   items: ResourceRow[];
   rawCount: number;
 }
@@ -298,6 +302,7 @@ export interface ServiceEndpointsResponse {
 }
 
 export interface PodUsageEntry {
+  uid?: string;
   namespace: string;
   pod: string;
   cpu: string;
@@ -339,6 +344,7 @@ export interface UsageHistoryPoint {
 }
 
 export interface UsageHistoryResponse {
+  uid?: string;
   pod: UsageAggregate | null;
   workload: UsageAggregate | null;
   workloadKey: string;
@@ -367,6 +373,8 @@ export interface SecretKeyInfo {
 }
 
 export interface SecretKeysResponse {
+  uid: string;
+  resourceVersion: string;
   type: string;
   immutable: boolean;
   namespace: string;
@@ -391,6 +399,7 @@ export interface ResourceDefinition {
 }
 
 export interface PortForwardSession {
+  uid?: string;
   id: string;
   clusterId: string;
   namespace: string;
@@ -408,6 +417,7 @@ export interface PortForwardSession {
 }
 
 export interface PortForwardStartRequest {
+  uid?: string;
   namespace: string;
   resource: string;
   name: string;

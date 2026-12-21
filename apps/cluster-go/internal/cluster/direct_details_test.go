@@ -98,10 +98,43 @@ func TestSchedulingNoWriteRetry(t *testing.T) {
 				w.WriteHeader(tc.status)
 				fmt.Fprintf(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","code":%d}`, tc.status)
 			})
-			got := c.SetUnschedulable(context.Background(), "worker", true)
+			got := c.SetUnschedulable(context.Background(), "worker", "node-1", true)
 			if got.Code != tc.code || writes.Load() != 1 || reads.Load() != tc.gets || got.Observed != nil {
 				t.Fatal(got, writes.Load(), reads.Load())
 			}
 		})
+	}
+}
+
+func TestReplacedNodeIsNotScheduled(t *testing.T) {
+	c := directTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Errorf("unexpected mutation %s", r.Method)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"kind":"Node","apiVersion":"v1","metadata":{"name":"worker","uid":"new","resourceVersion":"7"}}`)
+	})
+	for _, desired := range []bool{true, false} {
+		if got := c.SetUnschedulable(context.Background(), "worker", "old", desired); got.Code != "CONFLICT" {
+			t.Fatalf("replacement accepted: %+v", got)
+		}
+	}
+}
+
+func TestObjectYAMLPreservesUnicodeLineBreaks(t *testing.T) {
+	c := directTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"demo"},"data":{"rules":"deny admin\u0085allow guest","literal":"\\u0085"}}`)
+	})
+	raw, err := c.ObjectYAML(t.Context(), t.Context(), "configmaps", "default", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct{ Data map[string]string }
+	if err := yaml.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Data["rules"] != "deny admin\u0085allow guest" || result.Data["literal"] != `\u0085` {
+		t.Fatalf("changed ConfigMap data: %q", result.Data)
 	}
 }

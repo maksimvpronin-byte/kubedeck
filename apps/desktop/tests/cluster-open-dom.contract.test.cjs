@@ -3,7 +3,7 @@
 // Reported from a real cluster of ~1700 pods: after a click on a cluster the
 // Pods table stayed blank for 3-4 seconds. Opening it, discovering its API and
 // loading the first list ran one after another, each its own kubectl process
-// with its own credential exchange. Discovery now runs alongside the open and
+// with its own credential exchange. Discovery starts after the open succeeds and
 // the cluster becomes active without waiting for it - a built-in list such as
 // pods does not need it.
 const test = require("node:test");
@@ -56,12 +56,19 @@ function harness(t) {
   // Stable, like the useState setters the app passes: the controller's effects
   // depend on them.
   const noop = () => {};
+  const setSelectedRow = (row) => {
+    state.selection = row;
+  };
+  const clearRows = (rows) => {
+    state.rows = rows;
+    state.clears = (state.clears ?? 0) + 1;
+  };
   const setError = (error) => {
     state.lastError = error;
   };
   const initialSelectedNamespaces = ["all"];
   function Harness() {
-    Object.assign(state, useClusterController({ initialSelectedNamespaces, setRows: noop, setSelectedRow: noop, setLoading: noop, setError }));
+    Object.assign(state, useClusterController({ initialSelectedNamespaces, setRows: clearRows, setSelectedRow, setLoading: noop, setError }));
     return null;
   }
   const view = mount(React.createElement(Harness));
@@ -73,7 +80,7 @@ async function settle() {
   for (let i = 0; i < 5; i += 1) await React.act(async () => {});
 }
 
-test("discovery runs alongside the open, and the cluster is active before it answers", async (t) => {
+test("discovery waits for a confirmed open but the table does not wait for discovery", async (t) => {
   const { state, calls, respond, pending } = harness(t);
   await settle();
   assert.ok(state.api, "the client is ready");
@@ -83,12 +90,13 @@ test("discovery runs alongside the open, and the cluster is active before it ans
     opened = state.openCluster(clusterA);
   });
   await settle();
-  assert.deepEqual(calls, ["definitions a", "open a"], "discovery is asked at the same time as the open, not after it");
+  assert.deepEqual(calls, ["open a"]);
 
   respond(pending.opens, "a").resolve({ cluster: clusterA, namespaces: [{ metadata: { name: "default" } }] });
   await React.act(async () => {
     await opened;
   });
+  assert.deepEqual(calls, ["open a", "definitions a"]);
   assert.equal(state.activeCluster?.id, "a", "the cluster is active while discovery is still out");
   assert.deepEqual(state.resourceDefinitions, [], "no definitions yet - and none left over from another cluster");
 
@@ -145,4 +153,116 @@ test("definitions that arrive after another cluster was opened are dropped", asy
     state.resourceDefinitions.map((item) => item.name),
     ["from-b"],
   );
+});
+test("disconnecting A after B has opened keeps the new table intact", async (t) => {
+  const { state, pending, respond } = harness(t);
+  await settle();
+  async function open(cluster) {
+    respond(pending.opens, cluster.id).resolve({ cluster, namespaces: [] });
+    await React.act(async () => {
+      await state.openCluster(cluster);
+    });
+  }
+  await open(clusterA);
+  const gate = deferred();
+  state.api.disconnectCluster = () => gate.promise;
+  let disconnect;
+  React.act(() => {
+    disconnect = state.disconnectCluster(clusterA);
+  });
+  await open(clusterB);
+  const before = state.clears;
+  state.selection = "B";
+  await React.act(async () => {
+    gate.resolve({ ok: true });
+    await disconnect;
+  });
+  assert.equal(state.activeCluster.id, "b");
+  assert.equal(state.clears, before);
+  assert.equal(state.selection, "B");
+  await React.act(async () => {
+    await state.disconnectCluster(clusterB);
+  });
+  assert.deepEqual(state.rows, {});
+  assert.equal(state.selection, null);
+  assert.equal(state.clears, (before ?? 0) + 1);
+});
+test("late open updates the rail without stealing selection", async (t) => {
+  const { state, pending, respond } = harness(t);
+  await settle();
+  let a, b;
+  const live = [];
+  state.api.config = async () => ({ clusters: [clusterA, clusterB], settings: {}, connectedClusterIds: [...live] });
+  await React.act(async () => {
+    a = state.openCluster(clusterA);
+  });
+  await React.act(async () => {
+    b = state.openCluster(clusterB);
+  });
+  live.push("b");
+  respond(pending.opens, "b").resolve({ cluster: clusterB, namespaces: [] });
+  await React.act(async () => b);
+  live.push("a");
+  respond(pending.opens, "a").resolve({ cluster: clusterA, namespaces: [] });
+  await React.act(async () => a);
+  assert.deepEqual(state.connectedClusterIds, live);
+  assert.equal(state.activeCluster.id, "b");
+});
+test("disconnect discards pending discovery", async (t) => {
+  const { state, pending, respond } = harness(t);
+  await settle();
+  respond(pending.opens, "a").resolve({ cluster: clusterA, namespaces: [] });
+  await React.act(async () => {
+    await state.openCluster(clusterA);
+  });
+  state.api.disconnectCluster = async () => ({ ok: true });
+  await React.act(async () => {
+    await state.disconnectCluster(clusterA);
+  });
+  respond(pending.definitions, "a").resolve({ items: [{ name: "late" }] });
+  await settle();
+  assert.deepEqual(state.resourceDefinitions, []);
+});
+test("a registry read failure never retries a successful open", async (t) => {
+  const { state, pending, respond, calls } = harness(t);
+  await settle();
+  state.api.config = async () => {
+    throw Error("config unavailable");
+  };
+  respond(pending.opens, "a").resolve({ cluster: clusterA, namespaces: [] });
+  await React.act(async () => {
+    await state.openCluster(clusterA);
+  });
+  assert.equal(calls.filter((x) => x === "open a").length, 1);
+  assert.equal(state.activeCluster.id, "a");
+  assert.equal(state.unavailableCluster, null);
+  assert.deepEqual(state.connectedClusterIds, ["a"]);
+});
+
+test("partial kubeconfig success disconnects the view without a silent reopen", async (t) => {
+  const { state, pending, respond, calls } = harness(t);
+  await settle();
+  respond(pending.opens, "a").resolve({ cluster: clusterA, namespaces: [] });
+  await React.act(async () => {
+    await state.openCluster(clusterA);
+  });
+  await React.act(async () => state.kubeconfigSaved(clusterA, true));
+  assert.equal(state.activeCluster, null);
+  assert.equal(state.unavailableCluster, null);
+  assert.equal(state.lastError.code, "KUBECONFIG_CLEANUP_FAILED");
+  assert.equal(calls.filter((x) => x === "open a").length, 1);
+});
+
+test("committed removal completes workspace cleanup when config refresh fails", async (t) => {
+  const { state } = harness(t);
+  await settle();
+  state.api.removeCluster = async () => ({ ok: true });
+  state.api.config = async () => {
+    throw Error("read");
+  };
+  await React.act(async () => {
+    assert.equal(await state.removeCluster(clusterA), true);
+  });
+  assert.ok(!state.config.clusters.some((x) => x.id === "a"));
+  assert.match(state.lastError.message, /removed/i);
 });

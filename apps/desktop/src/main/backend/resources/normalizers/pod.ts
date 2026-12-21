@@ -9,6 +9,9 @@ function containerResource(container: JsonObject, section: "requests" | "limits"
 
 function effectivePodResource(spec: JsonObject, section: "requests" | "limits", resource: "cpu" | "memory"): number | null {
   const containers = records(spec.containers);
+  const overhead = resource === "cpu" ? parseCpuMillicores(record(spec.overhead).cpu) : parseMemoryBytes(record(spec.overhead).memory);
+  const podValue = containerResource(spec, section, resource);
+  if (podValue !== null) return podValue + (overhead ?? 0);
   const regularValues = containers.map((container) => containerResource(container, section, resource));
   if (section === "limits" && regularValues.some((value) => value === null)) return null;
   const regularTotal = regularValues.reduce<number>((total, value) => total + (value ?? 0), 0);
@@ -28,7 +31,6 @@ function effectivePodResource(spec: JsonObject, section: "requests" | "limits", 
       initMaximum = Math.max(initMaximum, (value ?? 0) + sidecars);
     }
   }
-  const overhead = resource === "cpu" ? parseCpuMillicores(record(spec.overhead).cpu) : parseMemoryBytes(record(spec.overhead).memory);
   return Math.max(regularTotal + sidecars, initMaximum) + (overhead ?? 0);
 }
 
@@ -254,6 +256,7 @@ export function podSummary(item: JsonObject): ResourceRow {
     ...base,
     phase: deleting ? "Terminating" : text(status.phase),
     status: deleting ? "Terminating" : text(status.phase),
+    podReady: records(status.conditions).some((condition) => condition.type === "Ready" && condition.status === "True"),
     ready: `${ready}/${desiredContainers}`,
     restarts,
     node: text(spec.nodeName),

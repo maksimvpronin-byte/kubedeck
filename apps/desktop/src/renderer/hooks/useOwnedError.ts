@@ -5,20 +5,20 @@ import type { ErrorInfo } from "../types";
 // share it. A panel may take down an error it put up itself, never one some
 // other request raised: clearing on every success wiped a failed settings save,
 // or the very error whose "Open settings" button brought the user here.
-export function useOwnedError(onError: (error: ErrorInfo | null) => void) {
-  const ownedRef = useRef(false);
+export function useOwnedError(onError: (error: ErrorInfo | null, owner?: ErrorInfo) => void) {
+  const ownedRef = useRef<ErrorInfo | null>(null);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   return useMemo(
     () => ({
       report(error: ErrorInfo) {
-        ownedRef.current = true;
+        ownedRef.current = error;
         onErrorRef.current(error);
       },
       clear() {
         if (!ownedRef.current) return;
-        ownedRef.current = false;
-        onErrorRef.current(null);
+        onErrorRef.current(null, ownedRef.current);
+        ownedRef.current = null;
       },
     }),
     [],

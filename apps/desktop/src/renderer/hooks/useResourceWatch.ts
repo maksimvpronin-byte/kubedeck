@@ -9,6 +9,7 @@ interface UseResourceWatchOptions {
   namespaces: string[];
   clusterScoped: boolean;
   enabled: boolean;
+  directApi?: boolean;
   refresh: (clusterId: string, resource: string, namespaces: string[], silent: boolean, full?: boolean) => Promise<unknown>;
 }
 
@@ -326,13 +327,14 @@ export function createResourceWatchSession(deps: ResourceWatchSessionDeps): Reso
   };
 }
 
-export function useResourceWatch({ api, clusterId, resource, namespaces, clusterScoped, enabled, refresh }: UseResourceWatchOptions) {
+export function useResourceWatch({ api, clusterId, resource, namespaces, clusterScoped, enabled, directApi, refresh }: UseResourceWatchOptions) {
   const [watchHealthy, setWatchHealthy] = useState(false);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: The gateway stops all watches when directApi changes. Restart the subscription even if its scope is unchanged.
   useEffect(() => {
     setWatchHealthy(false);
     if (!api || !clusterId || !enabled || resource === "port-forwards") return undefined;
-    const watchNamespace = clusterScoped ? "_cluster" : namespaceRequestScope(namespaces);
+    const watchNamespace = clusterScoped ? "_cluster" : namespaceRequestScope(namespaces).replace(/^=all$/, "all");
     let socket: WebSocket | null = null;
     let closed = false;
 
@@ -400,7 +402,7 @@ export function useResourceWatch({ api, clusterId, resource, namespaces, cluster
       coalescer.stop();
       if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
     };
-  }, [api, clusterId, resource, namespaces, clusterScoped, enabled, refresh]);
+  }, [api, clusterId, resource, namespaces, clusterScoped, enabled, directApi, refresh]);
 
   return watchHealthy;
 }

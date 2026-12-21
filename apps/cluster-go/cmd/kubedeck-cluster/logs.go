@@ -46,7 +46,7 @@ func (registry *clusterRegistry) finiteLogs(w http.ResponseWriter, r *http.Reque
 	var err error
 	if targets {
 		var pods *cluster.ObjectList
-		pods, err = entry.client.DeploymentLogTargets(ctx, namespace, name)
+		pods, err = entry.client.DeploymentLogTargets(ctx, namespace, name, q.Get("uid"))
 		if err == nil {
 			data, err = json.Marshal(pods)
 		}
@@ -64,6 +64,8 @@ func (registry *clusterRegistry) finiteLogs(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Unauthorized", 401)
 	case apierrors.IsNotFound(err):
 		http.Error(w, "Not found", 404)
+	case errors.Is(err, cluster.ErrDeploymentReplaced):
+		http.Error(w, "Deployment was replaced", 409)
 	case errors.Is(err, cluster.ErrSelectorMissing):
 		http.Error(w, "Missing selector", 422)
 	case errors.Is(err, podlogs.ErrTooLarge) || errors.Is(err, cluster.ErrListTooLarge):

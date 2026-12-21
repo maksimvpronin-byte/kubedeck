@@ -43,12 +43,17 @@ export function usePodUsageRefresh({ api, activeCluster, connectedClusterIds, re
     // A disconnected cluster has no samples left to read, so this would poll
     // the store for an empty answer every tick.
     if (!api || !activeCluster || !isPodResourceTab(resourceTab) || !connectedClusterIds.includes(activeCluster.id)) return;
-    const namespace = namespaceRequestScope(normalizeNamespaceSelection(selectedNamespaces));
+    const namespace = namespaceRequestScope(normalizeNamespaceSelection(selectedNamespaces)).replace(/^=all$/, "all");
+    let pending: AbortController | undefined;
     let cancelled = false;
 
     const refresh = async () => {
+      pending?.abort();
+      const controller = new AbortController();
+      pending = controller;
       try {
-        const response = await api.podUsage(activeCluster.id, namespace);
+        const response = await api.podUsage(activeCluster.id, namespace, controller.signal);
+        if (controller.signal.aborted) return;
         if (cancelled) return;
         setRows((current) => {
           const rows = current[resourceTab];
@@ -70,6 +75,7 @@ export function usePodUsageRefresh({ api, activeCluster, connectedClusterIds, re
     const stop = setAlignedInterval(() => void refresh(), POD_USAGE_REFRESH_MS);
     return () => {
       cancelled = true;
+      pending?.abort();
       window.clearTimeout(followUp);
       stop();
     };

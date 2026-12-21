@@ -54,12 +54,16 @@ function targetText(endpoint: JsonObject): string {
   return kind && kind !== "Pod" ? `${kind}/${name}` : name;
 }
 
-export function normalizeServiceEndpoints(payload: unknown): ServiceEndpointsSummary {
+export function normalizeServiceEndpoints(payload: unknown, serviceUid?: string | null): ServiceEndpointsSummary {
   const items: ServiceEndpointEntry[] = [];
   let ready = 0;
   let notReady = 0;
 
   for (const slice of records(record(payload).items)) {
+    // Old slices can retain the same service-name label after recreation.
+    // Manually managed slices may have no Service owner at all.
+    const owners = records(record(slice.metadata).ownerReferences);
+    if (serviceUid && owners.some((owner) => owner.kind === "Service" && owner.apiVersion === "v1" && owner.uid !== serviceUid)) continue;
     const ports = slicePortsText(slice);
     for (const endpoint of records(slice.endpoints)) {
       const conditions = record(endpoint.conditions);

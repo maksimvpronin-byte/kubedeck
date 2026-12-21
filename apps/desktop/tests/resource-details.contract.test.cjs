@@ -92,6 +92,7 @@ test("resource details HTTP handler", async (t) => {
   const runner = {
     run: async (command) => {
       commands.push(command);
+      if (command.args.includes("jsonpath={.metadata.uid}")) return { stdout: "live-uid", stderr: "", exitCode: 0 };
       if (command.args.includes("missing-pod")) {
         throw new KubectlError({
           code: "NOT_FOUND",
@@ -136,6 +137,15 @@ test("resource details HTTP handler", async (t) => {
   assert.deepEqual(commands.at(-1).args, ["get", "nodes", "node-a", "-o", "yaml"]);
   assert.equal(commands.at(-1).timeoutSeconds, 30);
 
+  const current = await fetch(`${baseUrl}/clusters/demo/resources/pods/default/web-123/describe?uid=live-uid`);
+  assert.equal(current.status, 200);
+  assert.equal(await current.text(), "MOCK OUTPUT");
+  assert.deepEqual(commands.at(-1).args, ["get", "pods", "web-123", "-n", "default", "-o", "jsonpath={.metadata.uid}"]);
+  const replaced = await fetch(`${baseUrl}/clusters/demo/resources/nodes/_cluster/node-a/describe?uid=old-node`);
+  assert.equal(replaced.status, 409);
+  assert.equal((await replaced.json()).detail.code, "UID_MISMATCH");
+  assert.deepEqual(commands.at(-1).args, ["get", "nodes", "node-a", "-o", "jsonpath={.metadata.uid}"]);
+
   const metricsResponse = await fetch(`${baseUrl}/clusters/demo/resources/nodes/_cluster/node-a/metrics`);
   assert.equal(metricsResponse.status, 200);
   assert.match(metricsResponse.headers.get("content-type"), /^application\/json/);
@@ -171,6 +181,33 @@ test("resource details HTTP handler", async (t) => {
   const missingResponse = await fetch(`${baseUrl}/clusters/demo/pods/default/missing-pod/yaml`);
   assert.equal(missingResponse.status, 502);
   assert.equal((await missingResponse.json()).detail.code, "NOT_FOUND");
+});
+
+test("a recreated Service does not inherit the old Service's ready endpoints", async (t) => {
+  const { ApiClient } = require("./helpers/renderer.cjs").loadTypeScript("api.ts");
+  const slice = (address, uid, ready) => ({
+    metadata: {
+      labels: { "kubernetes.io/service-name": "api" },
+      ownerReferences: uid ? [{ apiVersion: "v1", kind: "Service", name: "api", uid }] : [],
+    },
+    endpoints: [{ addresses: [address], conditions: { ready } }],
+  });
+  const payload = { items: [slice("10.0.0.1", "old", true), slice("10.0.0.2", "current", false), slice("10.0.0.3", null, false)] };
+  const runner = { runJson: async () => payload };
+  const server = http.createServer((request, response) => {
+    const pathname = new URL(request.url, "http://127.0.0.1").pathname;
+    handleResourceDetailsRequest(request, response, pathname, fakeConfigStore(), runner, fakeUsageHistory(), () => {});
+  });
+  const client = new ApiClient(await listen(server), "fixture");
+  t.after(() => close(server));
+  const body = await client.serviceEndpoints("demo", "services", "default", "api", undefined, "current");
+  assert.equal(body.ready, 0);
+  assert.equal(body.total, 2);
+  assert.equal(body.notReady, 2);
+  assert.deepEqual(
+    body.items.map((item) => item.address),
+    ["10.0.0.2", "10.0.0.3"],
+  );
 });
 
 test("service endpoints operation reads only the slices of one service", async (t) => {

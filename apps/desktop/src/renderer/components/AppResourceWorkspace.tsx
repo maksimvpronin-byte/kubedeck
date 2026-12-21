@@ -26,7 +26,7 @@ interface Props {
   onCloseTab: (id: string) => void;
   onResize: (width: number) => void;
   onActionComplete: () => void;
-  onOpenRelated: (resource: string, namespace: string, name: string) => void;
+  onOpenRelated: (resource: string, namespace: string, name: string, uid?: string) => void;
   onDeleteRelatedPods: (rows: ResourceRow[]) => void;
   onPortForwardStarted: () => void;
   onOpenTerminal: (pod: ResourceRow, containers: string[], container: string) => void;

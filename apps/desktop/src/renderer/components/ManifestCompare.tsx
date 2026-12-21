@@ -1,3 +1,4 @@
+import { verifyManifestUid } from "../utils/manifestIdentity";
 import { diffLines } from "diff";
 import { ChevronDown, ChevronRight, ListTree, UnfoldVertical } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -197,12 +198,13 @@ export function ManifestCompare({
   onClose: () => void;
 }) {
   const [target, setTarget] = useState("");
-  const [targetYaml, setTargetYaml] = useState("");
+  const [loadedYaml, setTargetYaml] = useState("");
   const [raw, setRaw] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const requestRef = useRef(0);
+  const available = candidates.filter((item) => !item.status || item.status === "ready");
+  const tab = available.find((item) => item.id === target);
   const leftPaneRef = useRef<HTMLDivElement>(null);
   const rightPaneRef = useRef<HTMLDivElement>(null);
   const resetScroll = () => {
@@ -218,36 +220,39 @@ export function ManifestCompare({
     if (target.scrollTop !== source.scrollTop) target.scrollTop = source.scrollTop;
     if (target.scrollLeft !== source.scrollLeft) target.scrollLeft = source.scrollLeft;
   };
-  useEffect(
-    () => () => {
-      requestRef.current += 1;
-    },
-    [],
-  );
-  const choose = async (id: string) => {
+  const choose = (id: string) => {
     resetScroll();
     setCollapsed(new Set());
-    const request = ++requestRef.current;
     setTarget(id);
-    setError("");
     setTargetYaml("");
-    setLoading(Boolean(id));
-    if (!id) return;
-    const tab = candidates.find((item) => item.id === id);
+    setError("");
+  };
+  useEffect(() => {
+    setTargetYaml("");
+    setError("");
+    setLoading(Boolean(tab));
     if (!tab) {
-      setLoading(false);
+      setTarget("");
       return;
     }
-    try {
-      const yaml = await api.resourceText(tab.clusterId, tab.resource, tab.namespace, tab.row.name, "yaml");
-      if (request === requestRef.current) setTargetYaml(yaml);
-    } catch (cause) {
-      if (request === requestRef.current) setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      if (request === requestRef.current) setLoading(false);
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load(candidate: ResourceWorkspaceTab) {
+      try {
+        const yaml = await api.resourceText(candidate.clusterId, candidate.resource, candidate.namespace, candidate.row.name, "yaml", signal);
+        if (signal.aborted) return;
+        verifyManifestUid(candidate.row.uid, yaml);
+        setTargetYaml(yaml);
+      } catch (cause) {
+        if (!signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
     }
-  };
-  const tab = candidates.find((item) => item.id === target);
+    void load(tab);
+    return () => controller.abort();
+  }, [api, target, tab?.id, tab?.clusterId, tab?.resource, tab?.namespace, tab?.row.name, tab?.row.uid]);
+  const targetYaml = tab ? loadedYaml : "";
   const { left, right, rows, renderError } = useMemo(() => {
     let cleanedLeft = currentYaml;
     let cleanedRight = targetYaml;
@@ -295,15 +300,15 @@ export function ManifestCompare({
         <div className="manifest-compare-toolbar">
           <ThemedSelect
             value={target}
-            disabled={!candidates.length}
+            disabled={!available.length}
             ariaLabel="Choose resource to compare"
             options={[
               {
                 value: "",
-                label: candidates.length ? "Choose open resource…" : "No comparable open resources",
-                title: candidates.length ? "Choose open resource to compare" : "Open another resource of the same kind to compare",
+                label: available.length ? "Choose open resource…" : "No comparable open resources",
+                title: available.length ? "Choose open resource to compare" : "Open another resource of the same kind to compare",
               },
-              ...candidates.map((item) => ({
+              ...available.map((item) => ({
                 value: item.id,
                 label: item.row.name,
                 description: `${item.clusterName} · ${item.namespace === "_cluster" ? "cluster" : item.namespace}`,

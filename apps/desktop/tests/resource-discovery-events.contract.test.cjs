@@ -153,6 +153,7 @@ test("resource discovery parser and event normalizer", () => {
     object: "Pod/web-123",
     involvedKind: "Pod",
     involvedName: "web-123",
+    involvedUid: "pod-uid",
     involvedNamespace: "default",
     involvedApiVersion: "v1",
     count: 3,
@@ -289,6 +290,7 @@ test("resource discovery and events HTTP handler", async (t) => {
   const events = await fetch(`${baseUrl}/clusters/demo/resources/pods/default/web-123/events`);
   assert.equal(events.status, 200);
   const eventBody = await events.json();
+  assert.equal(eventBody.targetUid, "pod-uid");
   assert.equal(eventBody.rawCount, 1);
   assert.equal(eventBody.items[0].reason, "Started");
   assert.deepEqual(commands.at(-2).args, ["get", "pods", "web-123", "-n", "default", "-o", "json"]);

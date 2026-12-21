@@ -78,12 +78,13 @@ export function OverviewPanel({
       if (!silent) setLoading(true);
       try {
         const response = await api.overview(cluster.id, namespaces, controller.signal);
+        if (controller.signal.aborted || requestRef.current !== controller) return false;
         setData(response);
         setStale(false);
         ownedError.clear();
         return true;
       } catch (error) {
-        if (isAbortError(error)) return false;
+        if (controller.signal.aborted || requestRef.current !== controller || isAbortError(error)) return false;
         setStale(hasDataRef.current);
         ownedError.report(asErrorInfo(error));
         return false;
@@ -99,7 +100,11 @@ export function OverviewPanel({
 
   useEffect(() => {
     void refresh();
-    return () => requestRef.current?.abort();
+    return () => {
+      requestRef.current?.abort();
+      setData(null);
+      setStale(false);
+    };
   }, [api, cluster?.id, namespaces.join(",")]);
 
   // Unlike the resource table, this panel keeps polling even when watches are

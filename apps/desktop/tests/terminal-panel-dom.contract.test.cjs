@@ -19,8 +19,8 @@ const CLUSTER = { id: "c1", displayName: "prod" };
 const POD = { uid: "p1", name: "api-server", namespace: "default" };
 const NODE = { uid: "n1", name: "worker" };
 
-function Harness({ controller, setError = () => {} }) {
-  const terminals = useBottomTerminals({ activeCluster: CLUSTER, t: (key) => key, setError });
+function Harness({ controller, clusters, setError = () => {} }) {
+  const terminals = useBottomTerminals({ activeCluster: CLUSTER, clusters, t: (key) => key, setError });
   if (controller) controller.current = terminals;
   React.useEffect(() => {
     terminals.openBottomTerminal(POD, ["app", "sidecar"], "app");
@@ -86,6 +86,9 @@ test("detaching and returning a tab moves the same terminal, and reopening raise
     view.click(terminal);
     assert.equal(terminal.textContent, "in sidecar");
     assert.match(popup.window.document.title, /sidecar/);
+    view.update(React.createElement(Harness, { controller, clusters: [{ ...CLUSTER, displayName: "renamed" }], setError: (error) => errors.push(error) }));
+    assert.match(popup.window.document.title, /renamed/);
+    assert.ok(popup.window.document.querySelector(".switch-container") === terminal);
 
     React.act(() => controller.current.openBottomTerminal(POD, ["app", "sidecar"], "sidecar"));
     assert.deepEqual(actions, [[frameName, "focus"]]);
@@ -124,4 +127,66 @@ test("detaching and returning a tab moves the same terminal, and reopening raise
     delete window.kubedeck;
     popup.window.close();
   }
+});
+test("equivalent settings refresh preserves SSH draft", (t) => {
+  const { NodeSshTab } = loadComponent("components/NodeSshTab.tsx", {
+    "@xterm/xterm": {
+      Terminal: class {
+        loadAddon() {}
+        open() {}
+        writeln() {}
+        onData() {}
+        onSelectionChange() {}
+        dispose() {}
+      },
+    },
+    "@xterm/addon-fit": {
+      FitAddon: class {
+        fit() {}
+      },
+    },
+    "../utils/terminalTheme": { terminalThemeFromCss() {} },
+    "../utils/xtermSession": { pasteOnRightClick: () => () => {}, terminalStatusClass: () => "", disconnectTerminal: () => {} },
+    "../hooks/useTerminalViewport": { useTerminalViewport: () => {} },
+  });
+  const el = () =>
+    React.createElement(NodeSshTab, {
+      clusterId: "a",
+      node: { uid: "n", name: "node" },
+      settings: { ssh: { defaultUsername: "test", defaultAuthMethod: "password", useJumpHost: true, jumpAuthMethod: "password" } },
+    });
+  const v = mount(el());
+  t.after(() => v.unmount());
+  v.type(v.first("input"), "custom-host");
+  v.update(el());
+  assert.equal(v.first("input").value, "custom-host");
+  const password = v.first('input[type="password"]');
+  const jumpPassword = v.first('.node-ssh-jump-grid input[type="password"]');
+  v.type(password, "target-credential");
+  v.type(jumpPassword, "jump-credential");
+  v.update(el());
+  assert.equal(password.value, "target-credential");
+  v.type(v.first("input"), "other-host");
+  assert.equal(password.value, "");
+  assert.equal(jumpPassword.value, "jump-credential");
+  v.type(v.first(".node-ssh-jump-grid input"), "another-bastion");
+  assert.equal(jumpPassword.value, "");
+});
+
+test("cluster cleanup cannot remove a terminal opened while it waited", (t) => {
+  let h;
+  function P({ id }) {
+    h = useBottomTerminals({ activeCluster: { id, displayName: id }, t: (x) => x, setError() {} });
+    return null;
+  }
+  const v = mount(React.createElement(P, { id: "a" }));
+  t.after(() => v.unmount());
+  const stale = h.removeClusterTerminals;
+  v.update(React.createElement(P, { id: "b" }));
+  React.act(() => h.openBottomNodeSsh({ name: "n", uid: "1" }));
+  React.act(() => stale("a"));
+  assert.deepEqual(
+    h.bottomTerminals.map((x) => x.clusterId),
+    ["b"],
+  );
 });

@@ -15,7 +15,8 @@ const { loadComponent, mount, React } = require("./helpers/dom.cjs");
 const { LlmTab } = loadComponent("components/LlmTab.tsx", {
   // Imported for its type only; loading the real client would drag the whole
   // transport in to prove nothing about this tab.
-  "../api": { ApiClient: class {} },
+  yaml: require("yaml"),
+  "../api": { ApiClient: class {}, ApiError: class {} },
 });
 
 const ROW = { uid: "uid-1", name: "api-server", namespace: "kube-system", kind: "Pod", phase: "Running" };
@@ -26,7 +27,7 @@ const SETTINGS = { llm: { enabled: true, baseUrl: "http://localhost:1234", model
 function recordingApi(overrides = {}) {
   const calls = [];
   const answers = {
-    resourceText: async () => "apiVersion: v1\nkind: Pod\n",
+    resourceText: async () => "apiVersion: v1\nkind: Pod\nmetadata: {uid: uid-1}\n",
     resourceEvents: async () => ({ items: [] }),
     relatedResources: async () => ({ items: [] }),
     analyzeResourceWithLlm: async () => ({ answer: "ok", model: "local-model", elapsedMs: 5, contextChars: 10, truncated: false }),
@@ -233,4 +234,82 @@ test("an analysis that answers after the drawer moved on is not shown for the ne
   } finally {
     view.unmount();
   }
+});
+
+test("an unmounted analysis cannot overwrite a newer drawer answer, even after returning", async (t) => {
+  const { usePodDrawerLlm } = loadComponent("hooks/usePodDrawerLlm.ts");
+  const tasks = [];
+  const { api } = recordingApi({ resourceText: async (_c, _r, _ns, name) => "metadata: {uid: " + name + "}", analyzeResourceWithLlm: () => new Promise((resolve) => tasks.push(resolve)) });
+  function Harness({ name, shown }) {
+    const m = usePodDrawerLlm(name);
+    return shown ? React.createElement(LlmTab, props(api, { ...m, row: { ...ROW, name, uid: name }, onAnswer: m.setAnswer, onLoadingChange: m.setLoading, onError: m.setError })) : null;
+  }
+  const el = (name, shown = true) => React.createElement(Harness, { name, shown });
+  const v = mount(el("a"));
+  t.after(() => v.unmount());
+  await clickAndSettle(analyzeButton(v));
+  v.update(el("a", false));
+  v.update(el("b"));
+  await clickAndSettle(analyzeButton(v));
+  v.update(el("b", false));
+  v.update(el("a"));
+  await clickAndSettle(analyzeButton(v));
+  for (const i of [2, 1, 0]) await React.act(async () => tasks[i]({ answer: "result-" + i, model: "local", elapsedMs: 5, contextChars: 1, truncated: false }));
+  assert.match(v.container.textContent, /result-2/);
+});
+test("analysis and preview reject missing or changed live UID even with cached YAML", async (t) => {
+  for (const text of ["metadata: {uid: replacement}", "metadata: {}", "bad: [", null]) {
+    const { api, calls } = recordingApi({
+      resourceText: async () => {
+        if (text === null) throw new Error("timeout");
+        return text;
+      },
+    });
+    const errors = [];
+    const v = mount(React.createElement(LlmTab, props(api, { yaml: "metadata: {uid: uid-1}", onError: (e) => e && errors.push(e) })));
+    t.after(() => v.unmount());
+    await clickAndSettle(analyzeButton(v));
+    await clickAndSettle(promptButton(v));
+    assert.equal(errors.length, 2);
+    assert.equal(
+      calls.some((c) => /analyzeResource|previewLlm/.test(c.name)),
+      false,
+    );
+  }
+});
+test("closing the drawer during collection cancels preview and analysis before dispatch", async () => {
+  for (const button of [analyzeButton, promptButton]) {
+    let finish, signal;
+    const { api, calls } = recordingApi({
+      resourceEvents: (...args) =>
+        new Promise((r) => {
+          finish = r;
+          signal = args.at(-1);
+        }),
+    });
+    const v = mount(React.createElement(LlmTab, props(api)));
+    await clickAndSettle(button(v));
+    v.unmount();
+    assert.equal(signal.aborted, true);
+    await React.act(async () => finish({ items: [] }));
+    assert.equal(
+      calls.some((c) => /analyzeResource|previewLlm/.test(c.name)),
+      false,
+    );
+  }
+});
+
+test("denied event reads never send cached events to a provider", async (t) => {
+  const { api, calls } = recordingApi({
+    resourceEvents: async () => {
+      throw { code: "FORBIDDEN", message: "access denied" };
+    },
+  });
+  const view = mount(React.createElement(LlmTab, props(api, { events: [{ message: "prior-user-event" }] })));
+  t.after(() => view.unmount());
+  await clickAndSettle(analyzeButton(view));
+  assert.equal(
+    calls.some((call) => call.name === "analyzeResourceWithLlm"),
+    false,
+  );
 });

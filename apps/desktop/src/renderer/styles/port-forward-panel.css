@@ -8,6 +8,16 @@
   gap: 8px;
   padding: 0 14px 14px;
 }
+.port-forward-group {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+.port-forward-group h3 {
+  margin: 6px 0 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
 .port-forward-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

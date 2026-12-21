@@ -1,40 +1,32 @@
-import { requestAbortSignal } from "../requestCancellation";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AuditStore } from "../audit/auditStore";
 import type { ConfigStore } from "../config/configStore";
 import type { ErrorInfo } from "../errors";
 import { readJsonBody, writeJson } from "../http";
-import { clusterCommand } from "../kubectl/clusterCommand";
-import { classifyKubectlError, KubectlError } from "../kubectl/errors";
+import { KubectlError } from "../kubectl/errors";
 import type { KubectlRunner } from "../kubectl/runner";
+import { requestAbortSignal } from "../requestCancellation";
 import { confirmationString, decodePathPart, isRecord, RequestValidationError, validateIdentifier } from "../validation";
+import { confirmedUid } from "./guardedDelete";
+import { preflightDrain } from "./guardedDrain";
 import {
   type AuthorizationCheck,
   appendActionAudit,
   buildResourceActionPlan,
-  deleteArgs,
-  labelArgs,
   type NodeLabelChanges,
   normalizeNodeLabelChanges,
   objectIdentifier,
   type ResourceActionPlan,
   type ResourceActionRouteTarget,
+  runConfirmedAction,
   verifyAuthorization,
 } from "./resourceActions";
 import { RouteInfoError, writeRouteError } from "./routeErrors";
 
-// One request for many objects of one kind. What it saves over a request per
-// object: permissions are asked once per namespace instead of once per object,
-// a delete names every object of a namespace in one kubectl call, a CLI cordon
-// names every node in one, nodes that get the same labels share one, and
-// drains run side by side. Each object still gets its own result and its own
-// audit entry.
-
+// Share authorization checks, but bind every write to one confirmed identity.
 const BULK_REQUEST_MAX_BYTES = 1024 * 1024;
 const MAX_BULK_TARGETS = 1000;
 const BULK_CONCURRENCY = 5;
-const NAMED_TIMEOUT_SECONDS = 60;
-const NAMED_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 // A Windows command line ends at 32,767 characters, so one command names at
 // most this many objects and this many characters of names.
 const NAMED_CHUNK_NAMES = 50;
@@ -49,6 +41,8 @@ export interface BulkActionRouteTarget {
 }
 
 export interface BulkTarget {
+  podUids?: string[];
+  uid?: string;
   namespace: string;
   name: string;
   labels?: NodeLabelChanges;
@@ -115,6 +109,11 @@ export function parseBulkPayload(body: unknown, route: BulkActionRouteTarget): B
       throw new RequestValidationError(400, "DUPLICATE_TARGET", `${targetKey(target)} is listed twice`);
     }
     seen.add(targetKey(target));
+    target.uid = confirmedUid(entry.uid);
+    if (action === "drain" && entry.podUids !== undefined) {
+      if (!Array.isArray(entry.podUids)) throw new RequestValidationError(400, "INVALID_TARGETS", "Invalid drain preview.");
+      target.podUids = entry.podUids.map(confirmedUid);
+    }
     if (action === "label") target.labels = normalizeNodeLabelChanges(entry.labels);
     return target;
   });
@@ -135,7 +134,7 @@ export function parseBulkPayload(body: unknown, route: BulkActionRouteTarget): B
     confirmed.length === targets.length &&
     targets.every((target, index) => {
       const entry = confirmed[index];
-      return isRecord(entry) && confirmationString(entry.namespace) === target.namespace && confirmationString(entry.name) === target.name;
+      return isRecord(entry) && confirmationString(entry.namespace) === target.namespace && confirmationString(entry.name) === target.name && entry.uid === target.uid;
     });
   if (!matches) {
     throw new RequestValidationError(400, "CONFIRMATION_TARGETS_MISMATCH", "Confirmation targets do not match request");
@@ -164,16 +163,6 @@ export async function mapWithConcurrency<T, R>(items: T[], limit: number, run: (
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return results;
-}
-
-function legacyBatches(targets: { name: string; namespace: string; labels: string[] }[]) {
-  const groups = new Map<string, number[]>();
-  targets.forEach(({ namespace, labels }, i) => {
-    const key = JSON.stringify([namespace, labels]);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(i);
-  });
-  return [...groups.values()].flatMap((indices) => chunkNames(indices.map((i) => targets[i].name)).map((names) => indices.filter((i) => names.includes(targets[i].name))));
 }
 
 export function chunkNames(names: string[]): string[][] {
@@ -205,17 +194,6 @@ export function changedNames(stdout: string): Set<string> {
   return names;
 }
 
-function stderrLineFor(name: string, error: ErrorInfo): string | undefined {
-  return error.rawStderr.split(/\r?\n/).find((entry) => entry.includes(`"${name}"`));
-}
-
-function failureFor(name: string, error: ErrorInfo): ErrorInfo {
-  if (error.code === "WRITE_OUTCOME_UNKNOWN") return error;
-  const line = stderrLineFor(name, error);
-  if (!line) return error;
-  return { code: classifyKubectlError(line), message: line.trim(), rawStderr: line.trim(), commandPreview: error.commandPreview };
-}
-
 export async function executeBulkResourceAction(
   route: BulkActionRouteTarget,
   payload: BulkPayload,
@@ -225,7 +203,7 @@ export async function executeBulkResourceAction(
   signal?: AbortSignal,
 ): Promise<BulkTargetResult[]> {
   const planned: PlannedTarget[] = payload.targets.map((entry) => {
-    const target = { clusterId: route.clusterId, resource: route.resource, namespace: entry.namespace, name: entry.name };
+    const target = { drainPods: entry.podUids && new Set(entry.podUids), uid: entry.uid, clusterId: route.clusterId, resource: route.resource, namespace: entry.namespace, name: entry.name };
     return { target, plan: buildResourceActionPlan(target, payload.action, undefined, undefined, entry.labels) };
   });
 
@@ -261,82 +239,37 @@ export async function executeBulkResourceAction(
     }
   };
 
-  const runOne = async (entry: PlannedTarget): Promise<void> => {
+  const runOne = async (entry: PlannedTarget) => {
     try {
-      const result = await runner.run(clusterCommand(configStore, route.clusterId, entry.plan.args, entry.plan.timeoutSeconds, entry.plan.maxOutputBytes));
+      const result = await runConfirmedAction(configStore, runner, entry.target, entry.plan, signal);
       record(entry, result.commandPreview);
     } catch (error) {
-      const info = errorInfoOf(error, `${entry.plan.action} failed`);
+      const info = errorInfoOf(error, entry.plan.action + " failed");
       record(entry, info.commandPreview, info);
     }
   };
-
-  // One command that names every entry. Returns the entries to try again: a
-  // cordon looks every node up before it changes any, so one missing node stops
-  // the rest, and only the nodes kubectl named as the reason are failed for it.
-  const runNamed = async (entries: PlannedTarget[], args: string[], retryUnnamed: boolean): Promise<PlannedTarget[]> => {
-    try {
-      const result = await runner.run(clusterCommand(configStore, route.clusterId, args, NAMED_TIMEOUT_SECONDS, NAMED_MAX_OUTPUT_BYTES));
-      for (const entry of entries) record(entry, result.commandPreview);
-      return [];
-    } catch (error) {
-      const info = errorInfoOf(error, "kubectl command failed");
-      const changed = error instanceof KubectlError ? changedNames(error.stdout) : new Set<string>();
-      const pending = entries.filter((entry) => !changed.has(entry.target.name));
-      let observed: Set<string | undefined> | null = null;
-      if (info.code === "WRITE_OUTCOME_UNKNOWN" && pending.length && runner.helper) {
-        const ns = pending[0].target.namespace;
-        const args = ["get", route.resource, ...pending.map((entry) => entry.target.name), ...(ns === "_cluster" ? [] : ["-n", ns]), "--ignore-not-found", "-o", "name"];
-        observed = await runner.helper.checkNames(clusterCommand(configStore, route.clusterId, args, 10, 65536)).catch(() => null);
-      }
-      const stoppedEarly = retryUnnamed && info.code !== "WRITE_OUTCOME_UNKNOWN" && changed.size === 0 && entries.some((entry) => stderrLineFor(entry.target.name, info));
-      const again: PlannedTarget[] = [];
-      for (const entry of entries) {
-        if (changed.has(entry.target.name)) record(entry, info.commandPreview);
-        else if (observed) record(entry, info.commandPreview, { ...info, message: info.message + (observed.has(entry.target.name) ? " Object present on refresh." : " Object absent on refresh.") });
-        else if (stoppedEarly && !stderrLineFor(entry.target.name, info)) again.push(entry);
-        else record(entry, info.commandPreview, failureFor(entry.target.name, info));
-      }
-      return again;
-    }
-  };
-
-  const action = payload.action;
-  const helper = runner.helper;
-  if (allowed.length && helper && (action === "cordon" || action === "uncordon") && configStore.load().settings.directApi) {
+  // Complete every guarded cordon before evicting pods. Recheck each UID
+  // at the start of drain, including nodes that were already cordoned.
+  if (payload.action === "drain") {
     await mapWithConcurrency(allowed, BULK_CONCURRENCY, async (entry) => {
       try {
-        const result = await helper.setNodeScheduling(route.clusterId, entry.target.name, action, signal);
-        record(entry, result.commandPreview);
+        await preflightDrain(configStore, runner, entry.target, signal);
       } catch (error) {
-        const info = errorInfoOf(error, action + " failed");
+        const info = errorInfoOf(error, "Drain inventory check failed");
         record(entry, info.commandPreview, info);
       }
     });
-  } else if (allowed.length) {
-    const targets = allowed.map(({ target, plan }) => ({ name: target.name, namespace: target.namespace, labels: plan.labels ? labelArgs([], plan.labels) : [] }));
-    const batches = runner.helper ? await runner.helper.bulkPlan(route.clusterId, payload.action, targets) : legacyBatches(targets);
-    const groups = batches.map((group) => group.map((i) => allowed[i]));
-    const namesOf = (entries: PlannedTarget[]) => entries.map((entry) => entry.target.name);
-    await mapWithConcurrency(groups, BULK_CONCURRENCY, async (entries) => {
-      if (payload.action === "delete") {
-        await runNamed(entries, [...deleteArgs(route.resource, namesOf(entries), entries[0].target.namespace), "-o", "name"], false);
-        return;
-      }
-      const batch = payload.action === "drain" ? entries.map(({ target }) => ({ target, plan: buildResourceActionPlan(target, "cordon") })) : entries;
-      const args = (items: PlannedTarget[]) =>
-        payload.action === "label" ? labelArgs(namesOf(items), batch[0].plan.labels ?? { set: {}, remove: [] }) : [payload.action === "uncordon" ? "uncordon" : "cordon", ...namesOf(items)];
-      const again = await runNamed(batch, args(batch), true);
-      if (again.length) await runNamed(again, args(again), false);
-    });
-    // No eviction starts until every cordon batch has settled.
-    if (payload.action === "drain")
-      await mapWithConcurrency(
-        allowed.filter(({ target }) => results.get(targetKey(target))?.ok),
-        BULK_CONCURRENCY,
-        runOne,
-      );
-  }
+    await mapWithConcurrency(
+      allowed.filter(({ target }) => !results.has(targetKey(target))),
+      BULK_CONCURRENCY,
+      ({ target }) => runOne({ target, plan: buildResourceActionPlan(target, "cordon") }),
+    );
+    await mapWithConcurrency(
+      allowed.filter(({ target }) => results.get(targetKey(target))?.ok),
+      BULK_CONCURRENCY,
+      runOne,
+    );
+  } else await mapWithConcurrency(allowed, BULK_CONCURRENCY, runOne);
   return planned.map(({ target }) => results.get(targetKey(target)) ?? { namespace: target.namespace, name: target.name, ok: false, error: errorInfoOf(null, "Not run") });
 }
 

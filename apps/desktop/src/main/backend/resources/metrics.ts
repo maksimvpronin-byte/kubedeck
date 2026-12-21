@@ -33,11 +33,12 @@ const nodeDiskInFlight = new Map<string, Promise<ResourceRow>>();
 const nodeDiskGeneration = new Map<string, number>();
 
 function nodeDiskGenerationOf(clusterId: string): number {
-  return nodeDiskGeneration.get(clusterId) ?? 0;
+  if (!nodeDiskGeneration.has(clusterId)) nodeDiskGeneration.set(clusterId, 0);
+  return nodeDiskGeneration.get(clusterId)!;
 }
 
-function nodeDiskCacheKey(clusterId: string, nodeName: string): string {
-  return `${clusterId}\u0000${nodeName}`;
+function nodeDiskCacheKey(clusterId: string, nodeName: string, uid: string): string {
+  return `${clusterId}\u0000${nodeName}\u0000${uid}`;
 }
 
 export function clearNodeDiskMetricsCache(clusterId?: string): void {
@@ -65,7 +66,13 @@ export const formatCpu = (value: number | null): string => formatCpuNotation(val
 
 export const formatMemory = (value: number | null): string => formatMemoryNotation(value, { fallback: "N/A" });
 
-export function parsePodMetrics(output: string, allNamespaces: boolean): Map<string, { cpu: string; memory: string }> {
+type PodReading = { cpu: string; memory: string; timestamp?: string };
+
+function predatesResource(metric: PodReading, row: ResourceRow): boolean {
+  return Boolean(metric.timestamp && Date.parse(metric.timestamp) < Date.parse(text(row.createdAt || row.creationTimestamp)));
+}
+
+export function parsePodMetrics(output: string, allNamespaces: boolean): Map<string, PodReading> {
   const result = new Map<string, { cpu: string; memory: string }>();
 
   for (const rawLine of output.split(/\r?\n/)) {
@@ -86,7 +93,7 @@ export function parsePodMetrics(output: string, allNamespaces: boolean): Map<str
   return result;
 }
 
-type NodeReading = { cpu: string; cpuPercent: string; memory: string; memoryPercent: string };
+type NodeReading = PodReading & { cpuPercent: string; memoryPercent: string };
 export function parseNodeMetrics(output: string): Map<string, NodeReading> {
   const result = new Map<string, NodeReading>();
   for (const rawLine of output.split(/\r?\n/)) {
@@ -129,22 +136,33 @@ function metricItems(data: Record<string, unknown>): Record<string, unknown>[] {
 }
 
 // PodMetrics summed per pod, keyed the way `parsePodMetrics` keys `kubectl top pods`.
-export function podMetricsFromApi(data: Record<string, unknown>, allNamespaces: boolean): Map<string, { cpu: string; memory: string }> {
-  const result = new Map<string, { cpu: string; memory: string }>();
+export function podMetricsFromApi(data: Record<string, unknown>, allNamespaces: boolean): Map<string, PodReading> {
+  const result = new Map<string, PodReading>();
+  for (const [key, { cpu, memory, timestamp }] of podUsageTotals(data, allNamespaces)) {
+    result.set(key, { ...(timestamp ? { timestamp } : {}), cpu: cpu === null ? "" : topCpu(cpu), memory: memory === null ? "" : topMemory(memory) });
+  }
+  return result;
+}
+
+// Keep raw quantities for aggregation. Rounding each Pod first can
+// multiply a namespace's CPU usage and discard small memory readings.
+function podUsageTotals(data: Record<string, unknown>, allNamespaces: boolean) {
+  const result = new Map<string, UsageTotals & { timestamp: string }>();
   for (const item of metricItems(data)) {
     const metadata = asRecord(item.metadata);
     const name = text(metadata.name);
     if (!name) continue;
-    let cpu: number | null = null;
-    let memory: number | null = null;
-    for (const container of Array.isArray(item.containers) ? item.containers : []) {
+    const containers = Array.isArray(item.containers) ? item.containers : [];
+    let cpu: number | null = containers.length ? 0 : null;
+    let memory: number | null = containers.length ? 0 : null;
+    for (const container of containers) {
       const usage = asRecord(asRecord(container).usage);
       const cpuReading = cpuMillicoresExact(usage.cpu);
       const memoryReading = parseMemoryBytes(usage.memory);
-      if (cpuReading !== null) cpu = (cpu ?? 0) + cpuReading;
-      if (memoryReading !== null) memory = (memory ?? 0) + memoryReading;
+      cpu = cpu === null || cpuReading === null ? null : cpu + cpuReading;
+      memory = memory === null || memoryReading === null ? null : memory + memoryReading;
     }
-    result.set(allNamespaces ? `${text(metadata.namespace)}/${name}` : name, { cpu: cpu === null ? "" : topCpu(cpu), memory: memory === null ? "" : topMemory(memory) });
+    result.set(allNamespaces ? `${text(metadata.namespace)}/${name}` : name, { cpu, memory, timestamp: text(item.timestamp) });
   }
   return result;
 }
@@ -152,7 +170,7 @@ export function podMetricsFromApi(data: Record<string, unknown>, allNamespaces: 
 // NodeMetrics by node name. The percentages `kubectl top nodes` prints need
 // the node list; the rows they are applied to already carry allocatable, so
 // they are left empty here and worked out there.
-export function nodeMetricsFromApi(data: Record<string, unknown>): Map<string, { cpu: string; cpuPercent: string; memory: string; memoryPercent: string }> {
+export function nodeMetricsFromApi(data: Record<string, unknown>): Map<string, NodeReading> {
   const result = new Map<string, NodeReading>();
   for (const item of metricItems(data)) {
     const name = text(asRecord(item.metadata).name);
@@ -160,7 +178,13 @@ export function nodeMetricsFromApi(data: Record<string, unknown>): Map<string, {
     const cpu = cpuMillicoresExact(usage.cpu);
     const memory = parseMemoryBytes(usage.memory);
     if (!name || (cpu === null && memory === null)) continue;
-    result.set(name, { cpu: cpu === null ? "" : topCpu(cpu), cpuPercent: "", memory: memory === null ? "" : topMemory(memory), memoryPercent: "" });
+    result.set(name, {
+      ...(item.timestamp ? { timestamp: text(item.timestamp) } : {}),
+      cpu: cpu === null ? "" : topCpu(cpu),
+      cpuPercent: "",
+      memory: memory === null ? "" : topMemory(memory),
+      memoryPercent: "",
+    });
   }
   return result;
 }
@@ -196,7 +220,7 @@ export function applyNodeMetricsSnapshot(metrics: NodeMetricsSnapshot, rows: Res
   for (let i = 0; i < rows.length; i++) {
     let row = rows[i];
     const metric = metrics.get(text(row.name));
-    if (!metric) continue;
+    if (!metric || predatesResource(metric, row)) continue;
     if (reuse) {
       const last = nodeReadings.get(row);
       if (last && last.metric.cpu === metric.cpu && last.metric.memory === metric.memory && last.metric.cpuPercent === metric.cpuPercent && last.metric.memoryPercent === metric.memoryPercent) {
@@ -234,8 +258,8 @@ export async function applyNodeMetrics(configStore: ConfigStore, runner: Kubectl
   applyNodeMetricsSnapshot(await fetchNodeMetrics(configStore, runner, clusterId), rows);
 }
 
-export function loadNodeDiskMetrics(configStore: ConfigStore, runner: KubectlRunner, clusterId: string, nodeName: string, now: () => number = Date.now): Promise<ResourceRow> {
-  const key = nodeDiskCacheKey(clusterId, nodeName);
+export function loadNodeDiskMetrics(configStore: ConfigStore, runner: KubectlRunner, clusterId: string, nodeName: string, now: () => number = Date.now, uid = ""): Promise<ResourceRow> {
+  const key = nodeDiskCacheKey(clusterId, nodeName, uid);
   const cached = nodeDiskCache.get(key);
   if (cached && cached.expiresAt > now()) {
     return Promise.resolve(cached.value);
@@ -244,15 +268,15 @@ export function loadNodeDiskMetrics(configStore: ConfigStore, runner: KubectlRun
   const running = nodeDiskInFlight.get(key);
   if (running) return running;
 
-  const request = fetchNodeDiskMetrics(configStore, runner, clusterId, nodeName, now).finally(() => {
+  const request = fetchNodeDiskMetrics(configStore, runner, clusterId, nodeName, now, uid).finally(() => {
     if (nodeDiskInFlight.get(key) === request) nodeDiskInFlight.delete(key);
   });
   nodeDiskInFlight.set(key, request);
   return request;
 }
 
-async function fetchNodeDiskMetrics(configStore: ConfigStore, runner: KubectlRunner, clusterId: string, nodeName: string, now: () => number): Promise<ResourceRow> {
-  const key = nodeDiskCacheKey(clusterId, nodeName);
+async function fetchNodeDiskMetrics(configStore: ConfigStore, runner: KubectlRunner, clusterId: string, nodeName: string, now: () => number, uid: string): Promise<ResourceRow> {
+  const key = nodeDiskCacheKey(clusterId, nodeName, uid);
   const generation = nodeDiskGenerationOf(clusterId);
   const data = await runner.runJson(clusterCommand(configStore, clusterId, ["get", `--raw=/api/v1/nodes/${nodeName}/proxy/stats/summary`], METRICS_TIMEOUT_SECONDS, METRICS_MAX_OUTPUT_BYTES));
   const fs = asRecord(asRecord(data.node).fs);
@@ -279,14 +303,16 @@ async function fetchNodeDiskMetrics(configStore: ConfigStore, runner: KubectlRun
   return value;
 }
 
-export async function applyNodeDiskMetrics(configStore: ConfigStore, runner: KubectlRunner, clusterId: string, rows: ResourceRow[], now: () => number = Date.now): Promise<void> {
+export async function applyNodeDiskMetrics(configStore: ConfigStore, runner: KubectlRunner, clusterId: string, rows: ResourceRow[], now: () => number = Date.now, signal?: AbortSignal): Promise<void> {
+  const generation = nodeDiskGenerationOf(clusterId);
   let next = 0;
   async function worker() {
-    while (next < rows.length) {
+    while (next < rows.length && !signal?.aborted && generation === nodeDiskGenerationOf(clusterId)) {
       const row = rows[next++];
       const identity = { uid: row.uid, name: row.name };
       try {
-        Object.assign(row, await loadNodeDiskMetrics(configStore, runner, clusterId, String(row.name), now), identity);
+        const sample = await loadNodeDiskMetrics(configStore, runner, clusterId, String(row.name), now, text(row.uid));
+        if (!signal?.aborted && generation === nodeDiskGenerationOf(clusterId)) Object.assign(row, sample, identity);
       } catch (error) {
         if (!(error instanceof KubectlError)) throw error;
       }
@@ -300,13 +326,14 @@ export async function applyNodeDiskMetrics(configStore: ConfigStore, runner: Kub
 // requests that follow join the in-flight work or hit the cache instead of
 // starting their own kubectl process.
 export function warmNodeDiskMetrics(configStore: ConfigStore, runner: KubectlRunner, clusterId: string, rows: ResourceRow[]): void {
-  const names = rows.map((row) => String(row.name ?? "")).filter(Boolean);
+  const names = rows.filter((row) => row.name);
   if (!names.length) return;
   const generation = nodeDiskGenerationOf(clusterId);
   let next = 0;
   const worker = async () => {
     while (next < names.length && nodeDiskGenerationOf(clusterId) === generation) {
-      await loadNodeDiskMetrics(configStore, runner, clusterId, names[next++]).catch(() => undefined);
+      const row = names[next++];
+      await loadNodeDiskMetrics(configStore, runner, clusterId, String(row.name), Date.now, text(row.uid)).catch(() => undefined);
     }
   };
   void Promise.all(Array.from({ length: Math.min(NODE_DISK_METRICS_CONCURRENCY, names.length) }, worker));
@@ -382,7 +409,8 @@ export function applyPodMetricsSnapshot(snapshot: PodMetricsSnapshot | null, row
     const name = text(row.name);
     const rowNamespace = text(row.namespace);
     const key = allNamespaces ? `${rowNamespace}/${name}` : name;
-    const metric = metrics.get(key);
+    const reading = metrics.get(key);
+    const metric = reading && !predatesResource(reading, row) ? reading : undefined;
     if (reuse) {
       const previous = readings.get(row);
       if (previous && previous.cpu === metric?.cpu && previous.memory === metric?.memory) {
@@ -421,9 +449,12 @@ export async function applyPodMetrics(configStore: ConfigStore, runner: KubectlR
   applyPodMetricsSnapshot(await fetchPodMetrics(configStore, runner, clusterId, namespace), rows);
 }
 
-interface NamespaceUsage {
-  cpu: number;
-  memory: number;
+interface NamespaceUsage extends UsageTotals {
+  storage?: number;
+}
+interface UsageTotals {
+  cpu: number | null;
+  memory: number | null;
 }
 
 interface NamespaceQuota {
@@ -439,6 +470,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 export interface NamespaceMetricsSnapshot {
   usage: Map<string, NamespaceUsage>;
   quota: Map<string, NamespaceQuota>;
+  quotaAvailable?: boolean;
   metricsAvailable: boolean;
 }
 
@@ -447,15 +479,13 @@ export async function fetchNamespaceMetrics(configStore: ConfigStore, runner: Ku
   let metricsAvailable = true;
 
   try {
-    const pods = podMetricsFromApi(await readMetricsApi(configStore, runner, clusterId, `${METRICS_API}/pods`, signal), true);
+    const pods = podUsageTotals(await readMetricsApi(configStore, runner, clusterId, `${METRICS_API}/pods`, signal), true);
 
-    for (const [key, metric] of pods) {
+    for (const [key, { cpu, memory }] of pods) {
       const namespace = key.slice(0, key.indexOf("/"));
-      const cpu = parseCpuMillicores(metric.cpu);
-      const memory = parseMemoryBytes(metric.memory);
       const bucket = usage.get(namespace) ?? { cpu: 0, memory: 0 };
-      if (cpu !== null) bucket.cpu += cpu;
-      if (memory !== null) bucket.memory += memory;
+      bucket.cpu = cpu === null || bucket.cpu === null ? null : bucket.cpu + cpu;
+      bucket.memory = memory === null || bucket.memory === null ? null : bucket.memory + memory;
       usage.set(namespace, bucket);
     }
   } catch (error) {
@@ -463,6 +493,7 @@ export async function fetchNamespaceMetrics(configStore: ConfigStore, runner: Ku
     metricsAvailable = false;
   }
 
+  let quotaAvailable = true;
   const quota = new Map<string, NamespaceQuota>();
   // Quotas in one namespace constrain independently; they do not add up. The
   // ceiling that applies is the tightest one, and every quota reports the same
@@ -511,38 +542,40 @@ export async function fetchNamespaceMetrics(configStore: ConfigStore, runner: Ku
     }
   } catch (error) {
     if (!(error instanceof KubectlError)) throw error;
+    quotaAvailable = false;
   }
 
   for (const [namespace, parts] of storageParts) {
     const bucket = quota.get(namespace) ?? { cpu: null, memory: null, storage: null };
     bucket.storage = parts.persistent === null && parts.ephemeral === null ? null : (parts.persistent ?? 0) + (parts.ephemeral ?? 0);
     quota.set(namespace, bucket);
-    if (parts.persistentUsed !== null || parts.ephemeralUsed !== null) {
-      const next = (usage.get(namespace) as (NamespaceUsage & { storage?: number }) | undefined) ?? { cpu: 0, memory: 0 };
-      (next as NamespaceUsage & { storage?: number }).storage = (parts.persistentUsed ?? 0) + (parts.ephemeralUsed ?? 0);
+    const complete = (parts.persistent === null || parts.persistentUsed !== null) && (parts.ephemeral === null || parts.ephemeralUsed !== null);
+    if (complete && (parts.persistentUsed !== null || parts.ephemeralUsed !== null)) {
+      const next = usage.get(namespace) ?? { cpu: 0, memory: 0 };
+      next.storage = (parts.persistentUsed ?? 0) + (parts.ephemeralUsed ?? 0);
       usage.set(namespace, next);
     }
   }
 
-  return { usage, quota, metricsAvailable };
+  return { usage, quota, metricsAvailable, quotaAvailable };
 }
 
-export function applyNamespaceMetricsSnapshot({ usage, quota, metricsAvailable }: NamespaceMetricsSnapshot, rows: ResourceRow[]): void {
+export function applyNamespaceMetricsSnapshot({ usage, quota, metricsAvailable, quotaAvailable }: NamespaceMetricsSnapshot, rows: ResourceRow[]): void {
   for (const row of rows) {
     const namespace = text(row.name) || text(row.namespace);
     const used = usage.get(namespace) ?? { cpu: 0, memory: 0 };
     const hard = quota.get(namespace) ?? { cpu: null, memory: null, storage: null };
-    const usedCpu = metricsAvailable ? used.cpu : null;
+    const usedCpu = metricsAvailable && used.cpu !== null ? Math.round(used.cpu * 1e6) / 1e6 : null;
     const usedMemory = metricsAvailable ? used.memory : null;
-    const cpuQuota = hard.cpu === null ? "no quota" : formatCpu(hard.cpu);
-    const memoryQuota = hard.memory === null ? "no quota" : formatMemory(hard.memory);
+    const cpuQuota = hard.cpu === null ? (quotaAvailable === false ? "N/A" : "no quota") : formatCpu(hard.cpu);
+    const memoryQuota = hard.memory === null ? (quotaAvailable === false ? "N/A" : "no quota") : formatMemory(hard.memory);
     const metricsSuffix = metricsAvailable ? "" : " (metrics N/A)";
 
     row.namespaceCpuUsed = formatCpu(usedCpu);
     row.namespaceMemoryUsed = formatMemory(usedMemory);
     row.namespaceCpuQuota = cpuQuota;
     row.namespaceMemoryQuota = memoryQuota;
-    const storageUsed = (used as NamespaceUsage & { storage?: number }).storage ?? 0;
+    const storageUsed = quotaAvailable === false ? null : (used.storage ?? null);
     row.namespaceCpuUsedValue = usedCpu;
     row.namespaceCpuQuotaValue = hard.cpu;
     row.namespaceCpuUsagePercent = percentage(usedCpu, hard.cpu);
@@ -550,7 +583,7 @@ export function applyNamespaceMetricsSnapshot({ usage, quota, metricsAvailable }
     row.namespaceMemoryQuotaValue = hard.memory;
     row.namespaceMemoryUsagePercent = percentage(usedMemory, hard.memory);
     row.namespaceStorageUsed = formatNodeBytes(storageUsed);
-    row.namespaceStorageQuota = hard.storage === null ? "no quota" : formatNodeBytes(hard.storage);
+    row.namespaceStorageQuota = hard.storage === null ? (quotaAvailable === false ? "N/A" : "no quota") : formatNodeBytes(hard.storage);
     row.namespaceStorageUsedValue = storageUsed;
     row.namespaceStorageQuotaValue = hard.storage;
     row.namespaceStorageUsagePercent = percentage(storageUsed, hard.storage);

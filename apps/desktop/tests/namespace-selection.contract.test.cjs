@@ -196,3 +196,10 @@ test("each Pod namespace in a batch receives only its own revision", async () =>
     tableBases,
   );
 });
+
+test("all is selectable as an explicit namespace without enabling the wildcard", () => {
+  const m = loadTypeScript("utils/kubeResources.ts");
+  assert.equal(m.namespaceInScope(["=all"], "all"), true);
+  assert.equal(m.namespaceInScope(["=all"], "other"), false);
+  assert.equal(m.namespaceInScope(["all"], "other"), true);
+});

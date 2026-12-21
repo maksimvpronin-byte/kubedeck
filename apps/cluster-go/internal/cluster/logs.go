@@ -11,19 +11,23 @@ import (
 	"kubedeck/cluster-go/internal/podlogs"
 )
 
+var ErrDeploymentReplaced = errors.New("deployment was replaced")
 var ErrSelectorMissing = errors.New("deployment selector is missing")
 
 func (c *Client) GetPodLogs(ctx context.Context, namespace string, opt podlogs.Options) ([]byte, error) {
 	return podlogs.Read(ctx, c.core.Pods(namespace), opt)
 }
 
-func (c *Client) DeploymentLogTargets(ctx context.Context, namespace, name string) (*ObjectList, error) {
+func (c *Client) DeploymentLogTargets(ctx context.Context, namespace, name, uid string) (*ObjectList, error) {
 	deployments := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
 	read, cancel := context.WithTimeout(ctx, 30*time.Second)
 	deployment, err := c.objects.Resource(deployments).Namespace(namespace).Get(read, name, metav1.GetOptions{})
 	cancel()
 	if err != nil {
 		return nil, err
+	}
+	if uid != "" && string(deployment.GetUID()) != uid {
+		return nil, ErrDeploymentReplaced
 	}
 	selector, err := deploymentSelector(deployment.Object)
 	if err != nil {

@@ -17,8 +17,8 @@ import (
 )
 
 type Forward struct {
-	Resource, Name, Namespace string
-	LocalPort, RemotePort     uint16
+	Resource, Name, Namespace, UID string
+	LocalPort, RemotePort          uint16
 }
 
 var ErrNoPod = errors.New("no ready pod or TCP port")
@@ -30,13 +30,22 @@ func (c *Client) destination(ctx context.Context, in Forward) (string, int, erro
 	var named string
 	switch in.Resource {
 	case "pod":
+		if in.UID != "" {
+			p, err := c.core.Pods(ns).Get(ctx, in.Name, metav1.GetOptions{})
+			if err != nil {
+				return "", 0, err
+			}
+			if string(p.UID) != in.UID {
+				return "", 0, ErrReplacedPod
+			}
+		}
 		return in.Name, remote, nil
 	case "service":
 		svc, err := c.core.Services(ns).Get(ctx, in.Name, metav1.GetOptions{})
 		if err != nil {
 			return "", 0, err
 		}
-		if len(svc.Spec.Selector) == 0 {
+		if (in.UID != "" && string(svc.UID) != in.UID) || len(svc.Spec.Selector) == 0 {
 			return "", 0, ErrNoPod
 		}
 		selector = labels.SelectorFromSet(svc.Spec.Selector).String()
@@ -61,6 +70,9 @@ func (c *Client) destination(ctx context.Context, in Forward) (string, int, erro
 		d, err := c.objects.Resource(schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}).Namespace(ns).Get(ctx, in.Name, metav1.GetOptions{})
 		if err != nil {
 			return "", 0, err
+		}
+		if in.UID != "" && string(d.GetUID()) != in.UID {
+			return "", 0, ErrNoPod
 		}
 		s, err := deploymentSelector(d.Object)
 		if err != nil {

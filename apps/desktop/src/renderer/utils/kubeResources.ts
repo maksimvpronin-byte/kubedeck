@@ -17,7 +17,7 @@ export function normalizeNamespaceSelection(value: string | string[]) {
 
 export function namespaceInScope(selection: readonly string[], namespace: string) {
   const excluded = namespaceExclusions(selection);
-  return excluded.length ? !excluded.includes(namespace) : selection.includes("all") || selection.includes(namespace);
+  return excluded.length ? !excluded.includes(namespace) : selection.includes("all") || selection.includes(namespace === "all" ? "=all" : namespace);
 }
 
 // Rows of a resource table belong to the scope they were loaded for. The key
@@ -43,8 +43,18 @@ export function findResourceDefinition(definitions: ResourceDefinition[], resour
   );
 }
 
+// Locators created by Events, Related and Problems use colon-separated
+// addresses until the first live read. A real UID must match exactly.
+export function hasResourceUid(uid: unknown): uid is string {
+  return typeof uid === "string" && uid.length > 0 && !uid.includes(":");
+}
+
+export function matchesResourceUid(expected: unknown, actual: unknown) {
+  return !hasResourceUid(expected) || expected === actual;
+}
+
 export function sameResourceIdentity(target: ResourceRow, candidate: ResourceRow) {
-  if (target.uid && candidate.uid && target.uid === candidate.uid) return true;
+  if (!matchesResourceUid(target.uid, candidate.uid)) return false;
   const targetName = String(target.name || "");
   const candidateName = String(candidate.name || "");
   const targetNamespace = String(target.namespace || "_cluster");

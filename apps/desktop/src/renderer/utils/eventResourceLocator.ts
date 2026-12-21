@@ -38,5 +38,5 @@ export function eventInvolvedLocator(row: ResourceRow): ResourceRow | null {
   const resource = RESOURCE_BY_KIND[kind];
   if (!resource || !name) return null;
   const namespace = readRowString(row, "involvedNamespace") || readRowString(row, "namespace") || "_cluster";
-  return { uid: `${resource}:${namespace}:${name}`, resource, kind, name, namespace };
+  return { uid: readRowString(row, "involvedUid") || `${resource}:${namespace}:${name}`, resource, kind, name, namespace };
 }

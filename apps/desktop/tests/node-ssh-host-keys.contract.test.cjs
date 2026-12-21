@@ -9,6 +9,42 @@ const path = require("node:path");
 
 const { TOKEN, autoTrustHostKeys, connectPayload, createGateway, createSshState, expectedFingerprint, knownHostsPath, openSshSocket, waitForClose, waitForMessage } = require("./helpers/ssh.cjs");
 
+const { SshHostKeyStore } = require("../dist/main/backend/ssh/sshHostKeyStore.js");
+
+test("a transient read failure cannot erase previously trusted SSH hosts", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-host-read-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "hosts.json");
+  const store = new SshHostKeyStore(file);
+  store.remember("first", 22, "original", "ssh-ed25519");
+  const read = fs.readFileSync;
+  try {
+    fs.readFileSync = (target, ...args) => {
+      if (target === file) throw Object.assign(new Error("temporary failure"), { code: "EIO" });
+      return read(target, ...args);
+    };
+    assert.throws(() => store.remember("second", 22, "new", "ssh-ed25519"));
+  } finally {
+    fs.readFileSync = read;
+  }
+  store.remember("second", 22, "new", "ssh-ed25519");
+  assert.equal(store.lookup("first", 22).fingerprint, "original");
+  assert.equal(store.list().length, 2);
+});
+
+test("malformed and unsupported SSH stores remain intact and block trust decisions", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-host-invalid-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "hosts.json");
+  const store = new SshHostKeyStore(file);
+  for (const data of ["{broken", JSON.stringify({ version: 2, hosts: {} }), JSON.stringify({ version: 1, hosts: { "first:22": null } })]) {
+    fs.writeFileSync(file, data);
+    assert.throws(() => store.lookup("first", 22));
+    assert.throws(() => store.remember("second", 22, "new", "ssh-ed25519"));
+    assert.equal(fs.readFileSync(file, "utf8"), data);
+  }
+});
+
 test("Node SSH asks before trusting an unknown host key and remembers the accepted fingerprint", async (t) => {
   const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-ssh-hostkey-new-"));
   t.after(() => fs.rmSync(appDataRoot, { recursive: true, force: true }));
@@ -117,6 +153,36 @@ test("Node SSH refuses the session when the user rejects an unknown host key", a
   assert.deepEqual(state.windows, []);
   assert.equal(fs.existsSync(knownHostsPath(appDataRoot)), false);
   await waitForClose(socket);
+});
+
+test("a pending SSH trust prompt cannot replace a key accepted by another session", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-ssh-concurrent-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const state = createSshState();
+  const gateway = await createGateway(t, state, root);
+  const host = "10.0.0.10";
+  async function prompt(seed) {
+    state.hostKeys[host] = seed;
+    const socket = await openSshSocket(gateway);
+    const request = waitForMessage(socket, (message) => message.type === "host-key-request");
+    socket.send(JSON.stringify(connectPayload()));
+    assert.equal((await request).data.fingerprint, expectedFingerprint(seed));
+    return socket;
+  }
+  function accept(socket) {
+    const result = waitForMessage(socket, (message) => message.type === "error" || (message.type === "status" && message.data === "Connected"));
+    socket.send(JSON.stringify({ type: "host-key-decision", decision: "trust" }));
+    return result;
+  }
+  const pending = await prompt("pending");
+  const first = await prompt("accepted");
+  assert.equal((await accept(first)).data, "Connected");
+  const late = await accept(pending);
+  first.close();
+  pending.close();
+  assert.equal(late.code, "SSH_HOST_KEY_MISMATCH");
+  assert.deepEqual(state.authenticated, [host]);
+  assert.equal(new SshHostKeyStore(knownHostsPath(root)).lookup(host, 22).fingerprint, expectedFingerprint("accepted"));
 });
 
 test("Node SSH refuses a changed host key without offering to trust it", async (t) => {
