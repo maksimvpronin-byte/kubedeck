@@ -599,7 +599,7 @@ test("a compact table that does not fit gives back what its text columns do not 
   assert.deepEqual(withoutEmptySpace(kept, content, 0, 38), kept, "before the window is measured nothing changes");
 });
 
-function podViewsFixture(t, initial) {
+function tableViewsFixture(t, initial) {
   const previous = global.window;
   t.after(() => {
     if (previous === undefined) delete global.window;
@@ -613,15 +613,15 @@ function podViewsFixture(t, initial) {
     },
   };
   global.window = { localStorage };
-  const views = loadTypeScript("utils/podTableViews.ts");
+  const views = loadTypeScript("utils/tableViews.ts");
   const columns = loadTypeScript("utils/resourceTableColumns.ts").buildResourceTableColumns((key) => key).pods;
   const layout = { columnOrder: ["name", "podResources"], hiddenColumns: ["node"], columnWidths: { name: 520 }, fillWidth: true, sortKey: "podMemoryUsageValue", sortDirection: -1 };
-  return { localStorage, columns, layout, read: () => views.loadPodTableViews(columns), change: (action) => views.changePodTableViews(action, columns), state: () => JSON.parse(raw) };
+  return { localStorage, columns, layout, views, read: () => views.loadTableViews("pods", columns), change: (action) => views.changeTableViews("pods", action, columns), state: () => JSON.parse(raw) };
 }
 
 test("Pod views preserve existing preferences and only save the named layout", (t) => {
   const legacy = { columnOrders: { pods: ["node"], deployments: ["name"] }, section: "resources" };
-  const { read, change, layout, state } = podViewsFixture(t, legacy);
+  const { read, change, layout, state } = tableViewsFixture(t, legacy);
   assert.deepEqual(read(), []);
   assert.deepEqual(state(), legacy);
   const save = (name) => change({ type: "save", name, layout: { ...layout, query: "private", selected: ["private"], rows: [{ name: "private" }] } });
@@ -641,8 +641,43 @@ test("Pod views preserve existing preferences and only save the named layout", (
   assert.equal(change({ type: "delete", name: "Load" }).views.length, 1);
   assert.equal(read()[0].name, "New");
   assert.equal(change({ type: "delete", name: "Load" }).error, "missing");
-  assert.deepEqual(state(), { ...legacy, podTableViews: read() });
+  assert.deepEqual(state(), { ...legacy, tableViews: { pods: read() } });
   assert.doesNotMatch(JSON.stringify(state()), /private/);
+});
+
+test("legacy Pod views migrate on successful edit without normalizing other resources", (t) => {
+  const layout = { columnOrder: ["name", "podResources"], hiddenColumns: ["node"], columnWidths: { node: 137 }, fillWidth: true, sortKey: "podCpuUsageValue", sortDirection: -1 };
+  const initial = {
+    podTableViews: [
+      { ...layout, name: "A" },
+      { ...layout, name: "B" },
+    ],
+    hiddenColumns: { deployments: ["status"] },
+  };
+  const { localStorage, read, change, views, state } = tableViewsFixture(t, initial);
+  const columns = loadTypeScript("utils/resourceTableColumns.ts").buildResourceTableColumns((key) => key).deployments;
+  assert.deepEqual(
+    read().map((v) => v.name),
+    ["A", "B"],
+  );
+  const write = localStorage.setItem;
+  localStorage.setItem = () => {
+    throw new Error("quota");
+  };
+  assert.equal(change({ type: "delete", name: "B" }).error, "storage");
+  assert.deepEqual(state(), initial);
+  localStorage.setItem = write;
+  const other = views.changeTableViews("deployments", { type: "save", name: "A", layout: { ...layout, sortKey: "available" } }, columns).views;
+  assert.equal(other[0].sortKey, "available");
+  assert.deepEqual(state().podTableViews, initial.podTableViews);
+  change({ type: "delete", name: "B" });
+  assert.equal(state().podTableViews, undefined);
+  assert.equal(read()[0].sortKey, "podCpuUsageValue");
+  change({ type: "delete", name: "A" });
+  assert.deepEqual(state().tableViews, { pods: [], deployments: other });
+  assert.deepEqual(state().hiddenColumns, initial.hiddenColumns);
+  write("kubedeck.uiState.v1", JSON.stringify({ ...initial, tableViews: { pods: [] } }));
+  assert.deepEqual(read(), []);
 });
 
 test("Pod views discard broken entries, unknown columns and unavailable sort keys", (t) => {
@@ -654,7 +689,7 @@ test("Pod views discard broken entries, unknown columns and unavailable sort key
     sortKey: "podCpuUsageValue",
     sortDirection: -1,
   };
-  const { read, change, columns, layout } = podViewsFixture(t, { podTableViews: [null, {}, { name: "broken", columnWidths: [] }, bad, bad] });
+  const { read, change, columns, layout } = tableViewsFixture(t, { podTableViews: [null, {}, { name: "broken", columnWidths: [] }, bad, bad] });
   assert.equal(read().length, 1);
   const [view] = read();
   assert.equal(view.columnOrder.length, columns.length);
@@ -668,7 +703,7 @@ test("Pod views discard broken entries, unknown columns and unavailable sort key
 });
 
 test("Pod views report failed storage reads and writes without replacing old state", (t) => {
-  const { localStorage, change, layout, state, read } = podViewsFixture(t, { drawerWidth: 450 });
+  const { localStorage, change, layout, state, read } = tableViewsFixture(t, { drawerWidth: 450 });
   const save = () => change({ type: "save", name: "Load", layout });
   localStorage.setItem = () => {
     throw new Error("quota");

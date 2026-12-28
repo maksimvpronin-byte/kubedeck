@@ -349,7 +349,8 @@ export function ResourceTable({
               ) : null}
             </div>
             <ResourceTableColumnsMenu
-              views={table.podViews && viewOptions ? { ...viewOptions, controller: table.podViews } : undefined}
+              key={stateKey}
+              views={table.tableViews && viewOptions ? { ...viewOptions, controller: table.tableViews } : undefined}
               columns={columns}
               orderedColumns={orderedColumns}
               hiddenColumns={hiddenColumns}

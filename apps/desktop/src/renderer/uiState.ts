@@ -1,7 +1,9 @@
-import type { PodTableView } from "./utils/podTableViews";
+import type { SavedTableView, ViewResource } from "./utils/tableViews";
 
 export interface UiState {
-  podTableViews?: PodTableView[];
+  tableViews?: Partial<Record<ViewResource, SavedTableView[]>>;
+  // Legacy Pod layouts migrate when a Pod view is next edited.
+  podTableViews?: SavedTableView[];
   drawerWidth?: number;
   sidebarWidth?: number;
   bottomTerminalHeight?: number;

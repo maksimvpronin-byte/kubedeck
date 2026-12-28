@@ -1,4 +1,4 @@
-import { usePodTableViews } from "./usePodTableViews";
+import { useTableViews } from "./useTableViews";
 import { defaultHiddenColumns, MIN_COLUMN_WIDTH, normalizeColumnOrder, normalizeHiddenColumns, orderColumns, type ResourceTableColumn } from "../utils/resourceTableLayout";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from "react";
@@ -161,7 +161,7 @@ export function useResourceTableState(rows: ResourceRow[], columns: ResourceTabl
     setColumnOrder(normalizeColumnOrder(saved.columnOrders?.[stateKey] ?? [], columns));
     setHiddenColumns(normalizeHiddenColumns(saved.hiddenColumns?.[stateKey] ?? defaultHiddenColumns(columns), columns));
   }
-  const podViews = usePodTableViews(stateKey === "pods", columns, { columnOrder, hiddenColumns, columnWidths, fillWidth, sortKey, sortDirection }, (next) => {
+  const tableViews = useTableViews(stateKey, columns, { columnOrder, hiddenColumns, columnWidths, fillWidth, sortKey, sortDirection }, (next) => {
     setColumnOrder(next.columnOrder);
     setHiddenColumns(next.hiddenColumns);
     setColumnWidths(next.columnWidths);
@@ -345,7 +345,7 @@ export function useResourceTableState(rows: ResourceRow[], columns: ResourceTabl
 
   return {
     tableRef,
-    podViews,
+    tableViews,
     fillWidth,
     setFillWidth,
     applyFittedWidths,

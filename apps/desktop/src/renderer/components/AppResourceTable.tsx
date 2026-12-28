@@ -49,7 +49,7 @@ export function AppResourceTable(props: Props) {
       labels={createResourceTableLabels(props.t)}
       stateKey={props.resource}
       selectionScope={props.selectionScope}
-      viewOptions={props.resource === "pods" ? { t: props.t, locked: props.bulkDeleteOpen } : undefined}
+      viewOptions={{ t: props.t, locked: props.bulkDeleteOpen }}
       onVisibleNodeRows={props.resource === "nodes" ? props.onVisibleNodeRows : undefined}
     />
   );

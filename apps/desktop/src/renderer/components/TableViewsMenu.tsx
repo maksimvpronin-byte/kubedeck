@@ -1,16 +1,16 @@
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
-import type { PodTableViews } from "../hooks/usePodTableViews";
+import type { TableViews } from "../hooks/useTableViews";
 
-export interface PodViewsMenuOptions {
-  controller: PodTableViews;
+export interface TableViewsMenuOptions {
+  controller: TableViews;
   t: (key: string) => string;
   locked: boolean;
 }
 
 type Edit = { type: "save" } | { type: "rename" | "delete"; name: string };
 
-export function PodViewsMenu({ controller, t, locked, onClose }: PodViewsMenuOptions & { onClose: () => void }) {
+export function TableViewsMenu({ controller, t, locked, onClose }: TableViewsMenuOptions & { onClose: () => void }) {
   const [views, setViews] = useState(controller.load);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [name, setName] = useState("");
@@ -30,7 +30,7 @@ export function PodViewsMenu({ controller, t, locked, onClose }: PodViewsMenuOpt
     if (!edit || locked) return;
     const result = edit.type === "delete" ? controller.remove(edit.name) : edit.type === "rename" ? controller.rename(edit.name, name) : controller.save(name);
     if (result.error) {
-      setError(t("podViews." + result.error));
+      setError(t("tableViews." + result.error));
       return;
     }
     setViews(result.views);
@@ -39,7 +39,7 @@ export function PodViewsMenu({ controller, t, locked, onClose }: PodViewsMenuOpt
 
   return (
     <div
-      className="pod-views"
+      className="table-views"
       ref={root}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
@@ -48,7 +48,7 @@ export function PodViewsMenu({ controller, t, locked, onClose }: PodViewsMenuOpt
         }
       }}
     >
-      <strong>{t("podViews.title")}</strong>
+      <strong>{t("tableViews.title")}</strong>
       {edit ? (
         <form
           onSubmit={(event) => {
@@ -58,12 +58,12 @@ export function PodViewsMenu({ controller, t, locked, onClose }: PodViewsMenuOpt
         >
           {edit.type === "delete" ? (
             <span>
-              {t("podViews.remove")} «{edit.name}»?
+              {t("tableViews.remove")} «{edit.name}»?
             </span>
           ) : (
             <input
-              aria-label={t("podViews.name")}
-              placeholder={t("podViews.name")}
+              aria-label={t("tableViews.name")}
+              placeholder={t("tableViews.name")}
               value={name}
               onChange={(event) => {
                 setName(event.target.value);
@@ -72,19 +72,19 @@ export function PodViewsMenu({ controller, t, locked, onClose }: PodViewsMenuOpt
             />
           )}
           {error && <span role="alert">{error}</span>}
-          <div className="pod-view-actions">
+          <div className="table-view-actions">
             <button type="button" onClick={() => begin(null)}>
               {t("common.cancel")}
             </button>
             <button type="submit" disabled={locked}>
-              {edit.type === "delete" ? t("common.delete") : t("podViews.save")}
+              {edit.type === "delete" ? t("common.delete") : t("tableViews.save")}
             </button>
           </div>
         </form>
       ) : (
         <>
           {views.map((view) => (
-            <div className="pod-view-row" key={view.name}>
+            <div className="table-view-row" key={view.name}>
               <button
                 type="button"
                 title={view.name}
@@ -106,7 +106,7 @@ export function PodViewsMenu({ controller, t, locked, onClose }: PodViewsMenuOpt
           ))}
           <button type="button" disabled={locked} onClick={() => begin({ type: "save" })}>
             <Plus size={14} />
-            {t("podViews.create")}
+            {t("tableViews.create")}
           </button>
           {controller.restore && (
             <button
@@ -117,7 +117,7 @@ export function PodViewsMenu({ controller, t, locked, onClose }: PodViewsMenuOpt
                 onClose();
               }}
             >
-              {t("podViews.restore")}
+              {t("tableViews.restore")}
             </button>
           )}
         </>

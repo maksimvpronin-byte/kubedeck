@@ -1,6 +1,13 @@
-import { loadUiState, readUiState, saveUiState } from "../uiState";
+import { loadUiState, readUiState, saveUiState, type UiState } from "../uiState";
 import { MIN_COLUMN_WIDTH, normalizeColumnOrder, normalizeHiddenColumns, type ResourceTableColumn } from "./resourceTableLayout";
 import { columnSortMetrics } from "./resourceTableSortMetrics";
+
+const VIEW_RESOURCES = ["pods", "deployments"] as const;
+export type ViewResource = (typeof VIEW_RESOURCES)[number];
+
+export function supportsTableViews(resource: string): resource is ViewResource {
+  return VIEW_RESOURCES.some((key) => key === resource);
+}
 
 export interface TableLayout {
   columnOrder: string[];
@@ -11,7 +18,7 @@ export interface TableLayout {
   sortDirection: 1 | -1;
 }
 
-export interface PodTableView extends TableLayout {
+export interface SavedTableView extends TableLayout {
   name: string;
 }
 
@@ -36,9 +43,9 @@ export function normalizeLayout(layout: TableLayout, columns: ResourceTableColum
   };
 }
 
-function decodeViews(raw: unknown, columns: ResourceTableColumn[]): PodTableView[] {
+function decodeViews(raw: unknown, columns: ResourceTableColumn[]): SavedTableView[] {
   if (!Array.isArray(raw)) return [];
-  const views: PodTableView[] = [];
+  const views: SavedTableView[] = [];
   for (const entry of raw) {
     const name = typeof entry?.name === "string" ? entry.name.trim() : "";
     if (!name || views.some((view) => view.name === name)) continue;
@@ -48,16 +55,21 @@ function decodeViews(raw: unknown, columns: ResourceTableColumn[]): PodTableView
   return views;
 }
 
-export function loadPodTableViews(columns: ResourceTableColumn[]) {
-  return decodeViews(loadUiState().podTableViews, columns);
+function viewsFor(state: UiState, resource: ViewResource, columns: ResourceTableColumn[]) {
+  const legacy = resource === "pods" && !Object.hasOwn(state.tableViews ?? {}, "pods");
+  return decodeViews(legacy ? state.podTableViews : state.tableViews?.[resource], columns);
+}
+
+export function loadTableViews(resource: ViewResource, columns: ResourceTableColumn[]) {
+  return viewsFor(loadUiState(), resource, columns);
 }
 
 type ViewChange = { type: "save"; name: string; layout: TableLayout } | { type: "rename"; name: string; newName: string } | { type: "delete"; name: string };
 
-export function changePodTableViews(change: ViewChange, columns: ResourceTableColumn[]) {
+export function changeTableViews(resource: ViewResource, change: ViewChange, columns: ResourceTableColumn[]) {
   const state = readUiState();
   if (!state) return { error: "storage" } as const;
-  const views = decodeViews(state.podTableViews, columns);
+  const views = viewsFor(state, resource, columns);
   const name = (change.type === "rename" ? change.newName : change.name).trim();
   if (!name) return { error: "empty" } as const;
   const index = change.type === "save" ? -1 : views.findIndex((view) => view.name === change.name);
@@ -66,6 +78,8 @@ export function changePodTableViews(change: ViewChange, columns: ResourceTableCo
   if (change.type === "delete") views.splice(index, 1);
   else if (change.type === "rename") views[index].name = name;
   else views.push({ name, ...normalizeLayout(change.layout, columns) });
-  if (!saveUiState({ ...state, podTableViews: views })) return { error: "storage" } as const;
+  const next = { ...state, tableViews: { ...state.tableViews, [resource]: views } };
+  if (resource === "pods") delete next.podTableViews;
+  if (!saveUiState(next)) return { error: "storage" } as const;
   return { views } as const;
 }

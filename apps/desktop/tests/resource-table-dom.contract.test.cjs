@@ -712,7 +712,7 @@ test("applying a Pod view replaces pending preferences, preserves the filter and
     React.act(() => model.setPageIndex(1));
     assert.equal(model.safePageIndex, 1);
     const target = { columnOrder: ["phase", "name"], hiddenColumns: ["namespace"], columnWidths: { name: 234 }, fillWidth: true, sortKey: "phase", sortDirection: -1 };
-    React.act(() => model.podViews.apply(target));
+    React.act(() => model.tableViews.apply(target));
     assert.equal(model.query, "api");
     assert.equal(model.safePageIndex, 0);
     assert.equal(model.selected.size, 0);
@@ -730,15 +730,21 @@ test("applying a Pod view replaces pending preferences, preserves the filter and
     React.act(() => model.setSelected(new Set([rows[0].uid])));
     view.update(render("deployments", "second"));
     assert.equal(model.selected.size, 0);
-    assert.equal(model.podViews, null);
+    assert.equal(model.tableViews.restore, null);
     const saved = JSON.parse(window.localStorage.getItem(key));
     assert.deepEqual(saved.columnOrders.pods, ["phase", "name", "namespace"]);
     assert.deepEqual(saved.hiddenColumns.deployments, ["namespace"]);
+    React.act(() => model.tableViews.apply({ ...target, hiddenColumns: [] }));
     view.update(render("pods", "second"));
-    React.act(() => model.podViews.restore());
+    React.act(() => model.tableViews.restore());
     assert.deepEqual(model.hiddenColumns, []);
     assert.equal(model.sortKey, "name");
     assert.equal(model.fillWidth, false);
+    view.update(render("deployments", "second"));
+    React.act(() => model.tableViews.restore());
+    assert.deepEqual(model.hiddenColumns, ["namespace"]);
+    view.update(render("events", "second"));
+    assert.equal(model.tableViews, null);
   } finally {
     view.unmount();
     if (previous === null) window.localStorage.removeItem(key);
@@ -768,26 +774,26 @@ for (const language of ["en", "ru"]) {
     const menu = (selector) => window.document.querySelector(".table-columns-popover " + selector);
     const open = () => view.click(view.first(".table-columns-trigger"));
     const edit = (name) => {
-      view.type(menu(".pod-views input"), name);
-      view.click(menu(".pod-views button[type=submit]"));
+      view.type(menu(".table-views input"), name);
+      view.click(menu(".table-views button[type=submit]"));
     };
     const close = () => React.act(() => window.document.activeElement.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     const columns = () => view.all("thead th button.table-sort-button").map((button) => button.textContent.trim());
     try {
       open();
-      assert.equal(menu(".pod-views strong").textContent, t("podViews.title"));
-      view.click(menu(".pod-views > button"));
-      assert.equal(window.document.activeElement, menu(".pod-views input"));
+      assert.equal(menu(".table-views strong").textContent, t("tableViews.title"));
+      view.click(menu(".table-views > button"));
+      assert.equal(window.document.activeElement, menu(".table-views input"));
       edit("  ");
-      assert.equal(menu("[role=alert]").textContent, t("podViews.empty"));
+      assert.equal(menu("[role=alert]").textContent, t("tableViews.empty"));
       edit("Original");
-      view.click(menu(".pod-view-row button:nth-child(2)"));
+      view.click(menu(".table-view-row button:nth-child(2)"));
       edit("Full");
-      view.click(menu(".pod-views > button"));
+      view.click(menu(".table-views > button"));
       edit(" Full ");
-      assert.equal(menu("[role=alert]").textContent, t("podViews.duplicate"));
+      assert.equal(menu("[role=alert]").textContent, t("tableViews.duplicate"));
       close();
-      assert.equal(menu(".pod-views"), null);
+      assert.equal(menu(".table-views"), null);
       assert.equal(window.document.activeElement, view.first(".table-columns-trigger"));
       view.unmount();
       view = mount(render());
@@ -795,25 +801,25 @@ for (const language of ["en", "ru"]) {
       const namespace = [...window.document.querySelectorAll(".table-columns-options label")].find((label) => label.textContent.includes("Namespace"));
       view.click(namespace.querySelector("input"));
       assert.deepEqual(columns(), ["Name", "Status"]);
-      view.click(menu(".pod-views > button"));
+      view.click(menu(".table-views > button"));
       edit("Short");
       view.unmount();
       view = mount(render());
       open();
-      assert.equal(window.document.querySelectorAll(".pod-view-row").length, 2);
+      assert.equal(window.document.querySelectorAll(".table-view-row").length, 2);
       view.update(render(true));
-      assert.equal(menu(".pod-view-row button").disabled, true);
+      assert.equal(menu(".table-view-row button").disabled, true);
       view.update(render());
-      view.click(menu(".pod-view-row button"));
+      view.click(menu(".table-view-row button"));
       assert.deepEqual(columns(), ["Name", "Namespace", "Status"]);
       assert.equal(window.document.activeElement, view.first(".table-columns-trigger"));
       open();
-      view.click(menu(".pod-views > button:last-child"));
+      view.click(menu(".table-views > button:last-child"));
       assert.deepEqual(columns(), ["Name", "Status"]);
       open();
-      view.click(menu(".pod-view-row button:nth-child(3)"));
-      view.click(menu(".pod-views button[type=submit]"));
-      assert.equal(menu(".pod-view-row button").textContent, "Short");
+      view.click(menu(".table-view-row button:nth-child(3)"));
+      view.click(menu(".table-views button[type=submit]"));
+      assert.equal(menu(".table-view-row button").textContent, "Short");
       assert.equal(refreshes, 0);
     } finally {
       view.unmount();
@@ -822,4 +828,61 @@ for (const language of ["en", "ru"]) {
       else window.localStorage.setItem(storageKey, previous);
     }
   });
+}
+
+const viewCases = [["deployments", "available", "updated"]];
+for (const [resource, sortKey, hidden] of viewCases) {
+  for (const language of ["en", "ru"]) {
+    test(`${resource} views restore columns and sort in ${language} and close on navigation`, () => {
+      const dict = require(`../src/renderer/locales/${language}.json`);
+      const t = (key) => dict[key] ?? key;
+      const all = loadComponent("utils/resourceTableColumns.ts").buildResourceTableColumns(t);
+      const columns = all[resource] ?? [
+        { key: "name", label: t("col.name") },
+        { key: "status", label: t("col.status") },
+        { key: "createdAt", label: t("col.age") },
+      ];
+      const key = "kubedeck.uiState.v1";
+      const before = window.localStorage.getItem(key);
+      const layout = { name: "Compact", columnOrder: [sortKey, "name"], hiddenColumns: [hidden], columnWidths: { name: 220 }, fillWidth: false, sortKey, sortDirection: -1 };
+      window.localStorage.setItem(key, JSON.stringify({ tableViews: { [resource]: [layout] } }));
+      let refreshes = 0;
+      const render = (stateKey) =>
+        table({
+          stateKey,
+          columns: stateKey === resource ? columns : all.pods,
+          viewOptions: { t, locked: false },
+          onRefresh: () => {
+            refreshes++;
+          },
+        });
+      const view = mount(render(resource));
+      const open = () => view.click(view.first(".table-columns-trigger"));
+      const find = (selector) => window.document.querySelector(".table-columns-popover " + selector);
+      try {
+        open();
+        assert.equal(find(".table-views strong").textContent, t("tableViews.title"));
+        view.click(find(".table-view-row button"));
+        const sorted = view.first('thead th[aria-sort="descending"]');
+        assert.equal(sorted.querySelector(".table-sort-label").textContent, columns.find((c) => c.key === sortKey).label);
+        assert.equal(
+          view.all(".table-sort-label").some((el) => el.textContent === columns.find((c) => c.key === hidden).label),
+          false,
+        );
+        open();
+        view.click(find(".table-views > button"));
+        view.type(find(".table-views input"), "unfinished");
+        view.update(render("pods"));
+        assert.equal(find(".table-views"), null);
+        open();
+        assert.equal(find(".table-view-row"), null);
+        assert.equal(find(".table-views input"), null);
+        assert.equal(refreshes, 0);
+      } finally {
+        view.unmount();
+        if (before === null) window.localStorage.removeItem(key);
+        else window.localStorage.setItem(key, before);
+      }
+    });
+  }
 }

@@ -395,29 +395,29 @@
   overflow: auto;
 }
 
-.pod-views,
-.pod-views form {
+.table-views,
+.table-views form {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   overflow-wrap: anywhere;
 }
 
-.pod-views {
+.table-views {
   padding: 8px;
   border-bottom: 1px solid var(--kd-table-action-border);
   font-size: 12px;
   color: var(--kd-table-action-text);
 }
 
-.pod-view-row,
-.pod-view-actions {
+.table-view-row,
+.table-view-actions {
   display: flex;
   gap: 4px;
 }
 
-.pod-views button,
-.pod-views input {
+.table-views button,
+.table-views input {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -432,12 +432,12 @@
   border-radius: 6px;
 }
 
-.pod-view-actions button,
-.pod-view-row button:first-child {
+.table-view-actions button,
+.table-view-row button:first-child {
   flex: 1;
 }
 
-.pod-view-row button:first-child {
+.table-view-row button:first-child {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -445,12 +445,12 @@
   text-align: left;
 }
 
-.pod-views button:hover:enabled {
+.table-views button:hover:enabled {
   background: var(--kd-table-action-bg-hover);
   border-color: var(--kd-table-action-border-hover);
 }
 
-.pod-views :focus-visible {
+.table-views :focus-visible {
   outline: 2px solid var(--kd-table-action-border-hover);
 }
 

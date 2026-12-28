@@ -3,10 +3,10 @@ import { useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useAnchoredPopover } from "../hooks/useAnchoredPopover";
 import type { Column } from "./ResourceTable";
-import { PodViewsMenu, type PodViewsMenuOptions } from "./PodViewsMenu";
+import { TableViewsMenu, type TableViewsMenuOptions } from "./TableViewsMenu";
 
 interface Props {
-  views?: PodViewsMenuOptions;
+  views?: TableViewsMenuOptions;
   columns: Column[];
   orderedColumns: Column[];
   hiddenColumns: string[];
@@ -72,7 +72,7 @@ export function ResourceTableColumnsMenu({
               </div>
               <div className="table-columns-content">
                 {views && (
-                  <PodViewsMenu
+                  <TableViewsMenu
                     {...views}
                     onClose={() => {
                       close();
