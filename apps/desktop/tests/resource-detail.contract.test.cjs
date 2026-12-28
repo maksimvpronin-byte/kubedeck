@@ -268,7 +268,6 @@ test("a CronJob can be run by hand, under a name the confirmation showed", () =>
   const modals = loadTypeScript("components/PodDrawerModals.tsx");
   const drawer = fs.readFileSync(path.join(rendererRoot, "components/PodDrawer.tsx"), "utf8");
   const chrome = fs.readFileSync(path.join(rendererRoot, "components/PodDrawerChrome.tsx"), "utf8");
-  const api = fs.readFileSync(path.join(rendererRoot, "api.ts"), "utf8");
 
   // Kubernetes takes a DNS-1123 label of at most 63 characters for a Job, and
   // the second the run was asked for keeps two runs from colliding.
@@ -293,7 +292,6 @@ test("a CronJob can be run by hand, under a name the confirmation showed", () =>
   assert.match(drawer, /if \(action === "trigger"\) setTriggerJobName\(manualJobName\(pod\.name, Date\.now\(\)\)\);/);
   assert.match(drawer, /jobName=\{triggerJobName\}/);
   assert.match(drawer, /\.\.\.\(action === "trigger" \? \{ jobName: triggerJobName \} : \{\}\)/);
-  assert.match(api, /body: JSON\.stringify\(\{ action, replicas, jobName, labels, confirmation \}\)/);
 });
 
 test("Scale opens on the workload's current replica count, not on one", () => {
@@ -350,4 +348,20 @@ test("Job attempts are not terminal, quantities accept decimal SI and dotted Cro
   assert.equal(q.parseMemoryBytes("400m"), 1);
   assert.equal(q.parseCpuMillicores("1k"), 1000000);
   assert.match(loadTypeScript("utils/manualJobName.ts").manualJobName("daily.backup", 1700000000000), /^daily-backup-manual-[0-9]+$/);
+});
+
+test("ApiClient sends the manual Job name and CronJob confirmation together", async () => {
+  const { ApiClient } = loadTypeScript("api.ts");
+  const api = new ApiClient("", "");
+  api.request = async (path, init) => ({ path, method: init.method, body: JSON.parse(init.body) });
+  const result = await api.resourceAction("c", "cronjobs", "ns", "nightly", "trigger", { jobName: "nightly-manual-1", typedName: "nightly", uid: "u" });
+  assert.deepEqual(result, {
+    path: "/clusters/c/resources/cronjobs/ns/nightly/action",
+    method: "POST",
+    body: {
+      action: "trigger",
+      jobName: "nightly-manual-1",
+      confirmation: { clusterId: "c", action: "trigger", resource: "cronjobs", namespace: "ns", name: "nightly", typedName: "nightly", uid: "u" },
+    },
+  });
 });

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ApiClient } from "../api";
+import type { ResourceDetailsApi } from "../api/contracts";
 import type { DrawerTab } from "../components/PodDrawerChrome";
 import { isAbortError } from "../components/podDrawerHelpers";
 import type { ErrorInfo, RelatedLink, ResourceRow, ServiceEndpointsResponse, UsageHistoryResponse } from "../types";
@@ -13,7 +13,7 @@ import { ManifestIdentityError, verifyManifestUid } from "../utils/manifestIdent
 const USAGE_HISTORY_REFRESH_MS = 15_000;
 
 interface Options {
-  api: ApiClient;
+  api: ResourceDetailsApi;
   clusterId: string;
   pod: ResourceRow | null;
   resource: string;

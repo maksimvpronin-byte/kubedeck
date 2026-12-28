@@ -55,7 +55,7 @@ function isPermissionError(info: ErrorInfo) {
 
 interface UseResourceLoaderOptions {
   drawerDirtyRef?: { current: boolean };
-  api: ApiClient | null;
+  api: Pick<ApiClient, "clearResourceCache" | "resources"> | null;
   activeCluster: Cluster | null;
   resource: string;
   namespaces: string[];

@@ -2,7 +2,7 @@ import { AlertTriangle, ArrowRight, CheckCircle2, Clock3, Gauge, RefreshCw, Serv
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { formatBytes, formatCpuMillicores } from "../../shared/formatQuantity";
 import { namespaceExclusions } from "../../shared/namespaceScope";
-import type { ApiClient } from "../api";
+import type { OverviewApi } from "../api/contracts";
 import { useOwnedError } from "../hooks/useOwnedError";
 import type { Cluster, ClusterOverviewResponse, ErrorInfo, Settings } from "../types";
 import { asErrorInfo, isAbortError } from "../utils/errors";
@@ -32,7 +32,7 @@ export function OverviewPanel({
   onOpenTab,
   t,
 }: {
-  api: ApiClient | null;
+  api: OverviewApi | null;
   cluster: Cluster | null;
   namespaces: string[];
   settings: Settings | undefined;

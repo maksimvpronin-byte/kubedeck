@@ -3,7 +3,7 @@ import { Terminal as XTerm } from "@xterm/xterm";
 import { CircleStop, Eraser, LoaderCircle, Play, RotateCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
-import type { ApiClient } from "../api";
+import type { PodTerminalApi } from "../api/contracts";
 import { useTerminalViewport } from "../hooks/useTerminalViewport";
 import type { ResourceRow } from "../types";
 import { terminalThemeFromCss } from "../utils/terminalTheme";
@@ -14,7 +14,7 @@ type TerminalShell = "auto" | "sh" | "bash" | "ash";
 type TerminalMessage = { type: string; data?: string; transport?: "pty" | "pipes"; commandPreview?: string };
 
 interface TerminalTabProps {
-  api: ApiClient;
+  api: PodTerminalApi;
   clusterId: string;
   pod: ResourceRow;
   containers: string[];

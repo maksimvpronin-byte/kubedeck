@@ -1,6 +1,6 @@
 import type { TableBase } from "../../shared/tableRows";
 import { namespaceExclusions, namespaceRequestScope } from "../../shared/namespaceScope";
-import type { ApiClient } from "../api";
+import type { ResourceListApi } from "../api/contracts";
 import type { ResourceDefinition, ResourceRow } from "../types";
 
 export const MAX_NAMESPACE_PARALLEL_REQUESTS = 2;
@@ -106,7 +106,7 @@ export function canDeleteResource(definition: ResourceDefinition | undefined) {
 }
 
 export async function loadNamespaceResourceBatches(
-  api: ApiClient,
+  api: ResourceListApi,
   clusterId: string,
   resource: string,
   namespaces: string[],

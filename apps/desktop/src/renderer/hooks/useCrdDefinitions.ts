@@ -1,11 +1,11 @@
 import { useEffect, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import type { ApiClient } from "../api";
+import type { ResourceListApi } from "../api/contracts";
 import type { ErrorInfo, ResourceRow } from "../types";
 import { asErrorInfo, isAbortError } from "../utils/errors";
 
 interface UseCrdDefinitionsOptions {
-  api: ApiClient | null;
+  api: ResourceListApi | null;
   clusterId?: string;
   revision?: number;
   // Whether the rows already hold this cluster's definitions.

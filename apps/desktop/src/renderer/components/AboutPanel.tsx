@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { ApiClient } from "../api";
+import type { AboutApi } from "../api/contracts";
 import type { AppConfig, BackendInfo, Cluster, DesktopInfo, ErrorInfo, UpdateState } from "../types";
 import { asErrorInfo, isAbortError } from "../utils/errors";
 import { useAsyncActionFeedback } from "../hooks/useAsyncActionFeedback";
@@ -15,7 +15,7 @@ export function AboutPanel({
   t,
   onError,
 }: {
-  api: ApiClient | null;
+  api: AboutApi | null;
   config: AppConfig | null;
   activeCluster: Cluster | null;
   backendOk: boolean;

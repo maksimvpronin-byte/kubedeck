@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronUp, FileCheck2, GitCompareArrows, ListTree, RotateCcw, Save, Search, UnfoldVertical } from "lucide-react";
 import type { MutableRefObject } from "react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ApiClient } from "../api";
+import type { ResourceTextApi } from "../api/contracts";
 import { useAsyncActionFeedback } from "../hooks/useAsyncActionFeedback";
 import { matchRanges, nextMatchIndex } from "../utils/searchMatches";
 import type { ResourceWorkspaceTab } from "../utils/workspaceTabs";
@@ -26,7 +26,7 @@ interface YamlTabProps {
   readOnly?: boolean;
   readOnlyReason?: string;
   t: (key: string) => string;
-  api: ApiClient;
+  api: ResourceTextApi;
   current: { clusterId: string; resource: string; namespace: string; name: string; label: string };
   candidates: ResourceWorkspaceTab[];
 }

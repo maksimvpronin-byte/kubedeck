@@ -607,3 +607,44 @@ test("network failure clears the table but preserves the editor scope until the 
     global.window = previous;
   }
 });
+
+test("ApiClient preserves authenticated requests, errors and disconnect conflicts", async (t) => {
+  const { ApiClient, ApiError } = loadTypeScript("api.ts");
+  const api = new ApiClient("https://gateway", "fixture");
+  const sessions = { watches: 1, terminals: 2, portForwards: 0, sshSessions: 0 };
+  const detail = { code: "DENIED", message: "Denied", rawStderr: "", commandPreview: "" };
+  const responses = [
+    Response.json({ sessions }, { status: 409 }),
+    new Response(JSON.stringify({ stopped: sessions })),
+    Response.json({ detail }, { status: 403 }),
+    new Response("plain"),
+    Response.json({ ok: true }),
+  ];
+  const mock = t.mock.method(globalThis, "fetch", async () => responses.shift());
+  assert.deepEqual(await api.disconnectCluster("a"), { ok: false, sessions });
+  assert.deepEqual(await api.disconnectCluster("a", true), { ok: true, stopped: sessions });
+  const [url, init] = mock.mock.calls[1].arguments;
+  assert.equal(url, "https://gateway/clusters/a/disconnect?force=true");
+  assert.equal(init.method, "POST");
+  assert.equal(init.headers["X-KubeDeck-Token"], "fixture");
+  await assert.rejects(api.health(), (error) => {
+    assert.ok(error instanceof ApiError);
+    assert.deepEqual(error.info, detail);
+    return true;
+  });
+  const { signal } = new AbortController();
+  assert.equal(await api.request("/text", { signal, headers: { Accept: "text/plain" } }), "plain");
+  assert.equal(mock.mock.calls[3].arguments[1].signal, signal);
+  assert.equal(mock.mock.calls[3].arguments[1].headers.Accept, "text/plain");
+  assert.deepEqual(await api.health(), { ok: true });
+});
+
+test("ApiClient builds authenticated socket routes with encoded paths and options", () => {
+  const { ApiClient } = loadTypeScript("api.ts");
+  const api = new ApiClient("https://gateway", "a+b");
+  assert.equal(api.resourceWatchEventsUrl("c", "a/b", ""), "wss://gateway/clusters/c/resources/a%2Fb/watch-events?namespace=all&token=a%2Bb");
+  assert.equal(api.podLogsStreamUrl("c", "ns", "p", { tail: 12, previous: true }), "wss://gateway/clusters/c/pods/ns/p/logs/stream?tail=12&previous=true&token=a%2Bb");
+  assert.equal(api.nodeSshUrl("c", "a b"), "wss://gateway/clusters/c/nodes/a%20b/ssh?token=a%2Bb");
+  const local = new ApiClient("http://gateway", "t");
+  assert.equal(local.podTerminalUrl("c", "ns", "p", "app", "sh", { cols: 80, rows: 24 }), "ws://gateway/clusters/c/pods/ns/p/terminal?token=t&container=app&shell=sh&cols=80&rows=24");
+});

@@ -1,6 +1,6 @@
 import { tableReport } from "../utils/tableDiagnostics";
 import { useEffect, useMemo, useState } from "react";
-import type { ApiClient } from "../api";
+import type { CacheDiagnosticsApi } from "../api/contracts";
 import type { Cluster, ResourceCacheStatus } from "../types";
 import { asErrorInfo } from "../utils/errors";
 import { useAsyncActionFeedback } from "../hooks/useAsyncActionFeedback";
@@ -13,7 +13,7 @@ export function ResourceCacheDiagnostics({
   t,
   onError,
 }: {
-  api: ApiClient | null;
+  api: CacheDiagnosticsApi | null;
   activeCluster: Cluster | null;
   t: (key: string) => string;
   onError: (error: { code: string; message: string; rawStderr: string; commandPreview: string } | null) => void;

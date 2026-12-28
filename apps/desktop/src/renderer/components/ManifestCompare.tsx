@@ -4,7 +4,7 @@ import { ChevronDown, ChevronRight, ListTree, UnfoldVertical } from "lucide-reac
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { RefObject, UIEvent } from "react";
 import { parse, stringify } from "yaml";
-import type { ApiClient } from "../api";
+import type { ResourceTextApi } from "../api/contracts";
 import type { ResourceWorkspaceTab } from "../utils/workspaceTabs";
 import { yamlFoldRegions } from "../utils/yamlFolding";
 import { ThemedSelect } from "./ThemedSelect";
@@ -190,7 +190,7 @@ export function ManifestCompare({
   candidates,
   onClose,
 }: {
-  api: ApiClient;
+  api: ResourceTextApi;
   current: { label: string };
   currentYaml: string;
   unsaved: boolean;

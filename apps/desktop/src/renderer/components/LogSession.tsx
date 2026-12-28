@@ -1,7 +1,7 @@
 import { ArrowDownLeft, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import type { ApiClient } from "../api";
+import type { PodLogsApi } from "../api/contracts";
 import { type LogPreferences, usePodDrawerLogs } from "../hooks/usePodDrawerLogs";
 import type { ErrorInfo } from "../types";
 import type { DetachedWindow } from "../utils/detachedWindow";
@@ -15,7 +15,7 @@ import { downloadTextFile, initContainerNames, logContainerNames } from "./podDr
 interface Props {
   budget?: LogBudget;
   connected?: boolean;
-  api: ApiClient;
+  api: PodLogsApi;
   target: ResourceWorkspaceTab;
   dock?: HTMLDivElement;
   popup?: DetachedWindow;

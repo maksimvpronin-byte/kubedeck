@@ -2,7 +2,7 @@ import { ExternalLink } from "lucide-react";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { defaultLogLimits, type LogLimits } from "../../shared/logLimits";
-import type { ApiClient } from "../api";
+import type { PodLogsApi } from "../api/contracts";
 import type { LogPreferences } from "../hooks/usePodDrawerLogs";
 import type { Cluster } from "../types";
 import { type DetachedWindow, openDetachedWindow } from "../utils/detachedWindow";
@@ -18,7 +18,7 @@ export interface LogDock {
 
 interface Props {
   limits?: LogLimits;
-  api: ApiClient;
+  api: PodLogsApi;
   dock: LogDock | null;
   clusters: Cluster[];
   connectedClusterIds?: string[];

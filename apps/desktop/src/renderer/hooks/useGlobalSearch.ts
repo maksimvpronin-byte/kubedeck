@@ -4,7 +4,7 @@ import type { ErrorInfo, GlobalSearchItem } from "../types";
 import { asErrorInfo, isAbortError } from "../utils/errors";
 
 interface UseGlobalSearchOptions {
-  api: ApiClient | null;
+  api: Pick<ApiClient, "search"> | null;
   activeClusterId?: string;
   namespace: string;
   onError: (error: ErrorInfo) => void;

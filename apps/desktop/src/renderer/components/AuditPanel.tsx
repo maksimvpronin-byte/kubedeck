@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ApiClient } from "../api";
+import type { AuditApi } from "../api/contracts";
 import type { AuditEvent, ErrorInfo } from "../types";
 import { asErrorInfo, isAbortError } from "../utils/errors";
 import { useAsyncActionFeedback } from "../hooks/useAsyncActionFeedback";
@@ -47,7 +47,7 @@ function downloadText(filename: string, text: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function AuditPanel({ api, t, onError }: { api: ApiClient | null; t: (key: string) => string; onError: (error: ErrorInfo | null) => void }) {
+export function AuditPanel({ api, t, onError }: { api: AuditApi | null; t: (key: string) => string; onError: (error: ErrorInfo | null) => void }) {
   // A load that fails puts its error on the shared banner; the next one that
   // succeeds takes that error down again - and only that one.
   const ownedError = useOwnedError(onError);

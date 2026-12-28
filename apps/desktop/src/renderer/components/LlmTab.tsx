@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ApiClient } from "../api";
+import type { LlmTabApi } from "../api/contracts";
 import type { ErrorInfo, LlmAnalyzeResourceRequest, RelatedLink, ResourceRow, Settings, UsageHistoryResponse } from "../types";
 import { toErrorInfo } from "../utils/errors";
 import { hasResourceUid } from "../utils/kubeResources";
@@ -7,7 +7,7 @@ import { verifyManifestUid } from "../utils/manifestIdentity";
 import { ErrorPanel } from "./ErrorPanel";
 
 interface Props {
-  api: ApiClient;
+  api: LlmTabApi;
   clusterId: string;
   resource: string;
   row: ResourceRow;

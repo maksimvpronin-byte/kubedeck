@@ -45,7 +45,7 @@ export function reconcileClusterNamespaceSelection(selection: string[], availabl
 }
 
 interface UseNamespaceRefreshOptions {
-  api: ApiClient | null;
+  api: Pick<ApiClient, "namespaces"> | null;
   activeClusterId?: string;
   settings?: Settings;
   initialSelectedNamespaces: string[];

@@ -1,13 +1,13 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { parseDocument } from "yaml";
-import type { ApiClient } from "../api";
+import type { YamlActionsApi } from "../api/contracts";
 import type { ErrorInfo, ResourceRow } from "../types";
 import { toErrorInfo } from "../utils/errors";
 import { ManifestIdentityError, verifyManifestUid } from "../utils/manifestIdentity";
 
 interface Options {
-  api: ApiClient;
+  api: YamlActionsApi;
   clusterId: string;
   pod: ResourceRow | null;
   resource: string;

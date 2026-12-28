@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ApiClient } from "../api";
+import type { ProblemsApi } from "../api/contracts";
 import type { Cluster, ErrorInfo, ProblemsSummary, ResourceRow, Settings } from "../types";
 import { asErrorInfo, isAbortError } from "../utils/errors";
 import { pageHidden } from "../utils/pageVisibility";
@@ -19,7 +19,7 @@ export function ProblemsPanel({
   onOpenResource,
   onOpenEvents,
 }: {
-  api: ApiClient | null;
+  api: ProblemsApi | null;
   cluster: Cluster | null;
   settings: Settings | undefined;
   copyLabel: string;

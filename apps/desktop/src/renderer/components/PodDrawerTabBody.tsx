@@ -1,5 +1,5 @@
 import type { RefCallback, RefObject } from "react";
-import type { ApiClient } from "../api";
+import type { DrawerTabsApi } from "../api/contracts";
 import type { PodDrawerLlmState } from "../hooks/usePodDrawerLlm";
 import type { usePodDrawerResourceLifecycle } from "../hooks/usePodDrawerResourceLifecycle";
 import type { usePodDrawerYamlActions } from "../hooks/usePodDrawerYamlActions";
@@ -23,7 +23,7 @@ type YamlActions = ReturnType<typeof usePodDrawerYamlActions>;
 
 interface Props {
   tab: DrawerTab;
-  api: ApiClient;
+  api: DrawerTabsApi;
   clusterId: string;
   pod: ResourceRow;
   resource: string;

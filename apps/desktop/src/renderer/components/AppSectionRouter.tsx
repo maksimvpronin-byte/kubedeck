@@ -1,5 +1,5 @@
 import { lazy, useEffect, useMemo, useState } from "react";
-import type { ApiClient } from "../api";
+import type { SectionRouterApi } from "../api/contracts";
 import type { ResourceWorkspaceTab } from "../utils/workspaceTabs";
 import type { BottomTerminalTarget } from "./BottomTerminalPanel";
 import { isPlaceholderSection, sectionTitle } from "../navigation";
@@ -26,7 +26,7 @@ const SettingsPanel = lazy(() => import("./SettingsPanel").then((module) => ({ d
 interface Props {
   section: Section;
   resourceTab: string;
-  api: ApiClient | null;
+  api: SectionRouterApi | null;
   config: AppConfig | null;
   settings: Settings | undefined;
   clusters: Cluster[];

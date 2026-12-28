@@ -1,7 +1,7 @@
 import { Check, Copy, Eye, EyeOff, Lock, Save } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { formatBytes as sharedBytes } from "../../shared/formatQuantity";
-import type { ApiClient } from "../api";
+import type { SecretApi } from "../api/contracts";
 import { useAsyncActionFeedback } from "../hooks/useAsyncActionFeedback";
 import { type SubmittedKey, useSecretDrafts } from "../hooks/useSecretDrafts";
 import type { ErrorInfo, ResourceRow, SecretKeyInfo, SecretKeysResponse } from "../types";
@@ -13,7 +13,7 @@ import { ErrorPanel } from "./ErrorPanel";
 
 interface Props {
   onDirtyChange?: (value: boolean) => void;
-  api: ApiClient;
+  api: SecretApi;
   clusterId: string;
   row: ResourceRow;
   copyLabel: string;

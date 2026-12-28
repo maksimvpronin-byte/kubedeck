@@ -1,13 +1,25 @@
 import { verifyManifestUid } from "../utils/manifestIdentity";
 import { useEffect, useRef, useState } from "react";
-import type { ApiClient } from "../api";
+import type { PortForwardsApi } from "../api/contracts";
 import type { Cluster, ErrorInfo, PortForwardSession } from "../types";
 import { asErrorInfo } from "../utils/errors";
 import { ErrorPanel } from "./ErrorPanel";
 import { useAsyncActionFeedback } from "../hooks/useAsyncActionFeedback";
 import { AsyncActionButton, refreshActionLabels } from "./AsyncActionButton";
 
-export function PortForwardsPanel({ api, cluster, clusters, copyLabel, t }: { clusters?: Cluster[]; api: ApiClient | null; cluster: Cluster | null; copyLabel: string; t: (key: string) => string }) {
+export function PortForwardsPanel({
+  api,
+  cluster,
+  clusters,
+  copyLabel,
+  t,
+}: {
+  clusters?: Cluster[];
+  api: PortForwardsApi | null;
+  cluster: Cluster | null;
+  copyLabel: string;
+  t: (key: string) => string;
+}) {
   const [sessions, setSessions] = useState<PortForwardSession[]>([]);
   const [loading, setLoading] = useState(false);
   const [localError, setLocalError] = useState<ErrorInfo | null>(null);

@@ -2,7 +2,7 @@ import type { LucideIcon } from "lucide-react";
 import { Activity, History, KeyRound, Server, SlidersHorizontal, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type LogLimits, logLimitOptions, normalizeLogLimits } from "../../shared/logLimits";
-import type { ApiClient } from "../api";
+import type { KnownHostsApi, SettingsPanelApi } from "../api/contracts";
 import type { ApiKeyUpdate, Cluster, ErrorInfo, KnownSshHost, Settings, SshAuthMethod } from "../types";
 import { loadUiState, saveUiState } from "../uiState";
 import { toErrorInfo } from "../utils/errors";
@@ -52,7 +52,7 @@ export function SettingsPanel({
   reorderingClusters,
   onError,
 }: {
-  api: ApiClient | null;
+  api: SettingsPanelApi | null;
   settings: Settings;
   save: (settings: Settings, apiKeyUpdate?: ApiKeyUpdate) => void | Promise<void>;
   onLanguagePreview: (language: Settings["language"] | null) => void;
@@ -540,7 +540,7 @@ export function SettingsPanel({
   );
 }
 
-function KnownSshHostsCard({ api, t, onError }: { api: ApiClient | null; t: (key: string) => string; onError: (error: ErrorInfo | null) => void }) {
+function KnownSshHostsCard({ api, t, onError }: { api: KnownHostsApi | null; t: (key: string) => string; onError: (error: ErrorInfo | null) => void }) {
   const [hosts, setHosts] = useState<KnownSshHost[]>([]);
   const [loading, setLoading] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);

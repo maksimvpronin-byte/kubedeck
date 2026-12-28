@@ -21,7 +21,7 @@ function isPodResourceTab(resource: string): boolean {
 }
 
 interface Options {
-  api: ApiClient | null;
+  api: Pick<ApiClient, "podUsage"> | null;
   activeCluster: Cluster | null;
   connectedClusterIds: string[];
   resourceTab: string;

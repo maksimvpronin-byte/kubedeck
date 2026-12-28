@@ -61,7 +61,6 @@ test("the kubeconfig editor reuses the YAML editor and never persists credential
   const yamlTab = fs.readFileSync(path.join(rendererRoot, "components/YamlTab.tsx"), "utf8");
   const editor = fs.readFileSync(path.join(rendererRoot, "components/YamlSourceEditor.tsx"), "utf8");
   const clusterPanel = fs.readFileSync(path.join(rendererRoot, "components/ClusterPanel.tsx"), "utf8");
-  const api = fs.readFileSync(path.join(rendererRoot, "api.ts"), "utf8");
 
   // One editor implementation, used by both surfaces, and CodeMirror lives
   // only inside it: nothing else in the renderer may reach for an EditorView.
@@ -77,7 +76,6 @@ test("the kubeconfig editor reuses the YAML editor and never persists credential
   assert.doesNotMatch(modal, /saveUiState|localStorage|uiState/);
   // Saving is confirmed by typing the cluster name.
   assert.match(modal, /typedName\.trim\(\) === cluster\.displayName/);
-  assert.match(api, /saveClusterKubeconfig\(clusterId: string, content: string, typedName: string, revision: string, identity\?/);
 
   assert.match(clusterPanel, /clusters\.edit/);
 });
@@ -380,4 +378,16 @@ test("the editor's own selection colour outranks the one CodeMirror ships", () =
   for (const selector of theirsFocused) {
     assert.ok(Math.max(...focused.map(specificity)) > specificity(selector), `the focused selection rule must outrank "${selector}"`);
   }
+});
+
+test("ApiClient saves kubeconfig with revision, identity and confirmation", async () => {
+  const { ApiClient } = loadTypeScript("api.ts");
+  const api = new ApiClient("", "");
+  api.request = async (path, init) => ({ path, method: init.method, body: JSON.parse(init.body) });
+  const identity = { displayName: "Demo", railLabel: "D" };
+  assert.deepEqual(await api.saveClusterKubeconfig("c", "yaml", "Demo", "rev", identity), {
+    path: "/clusters/c/kubeconfig",
+    method: "PUT",
+    body: { content: "yaml", revision: "rev", identity, confirmation: { clusterId: "c", action: "kubeconfig.update", typedName: "Demo" } },
+  });
 });

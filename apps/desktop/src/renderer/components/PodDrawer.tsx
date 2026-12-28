@@ -1,5 +1,5 @@
 import { type RefCallback, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ApiClient } from "../api";
+import type { PodDrawerApi } from "../api/contracts";
 import type { NodeActionKind } from "../hooks/useBulkResourceActions";
 import { usePodDrawerLlm } from "../hooks/usePodDrawerLlm";
 import { drawerResourceIdentity, usePodDrawerResourceLifecycle } from "../hooks/usePodDrawerResourceLifecycle";
@@ -18,7 +18,7 @@ import { containerNames, eventTargetForOpen } from "./podDrawerHelpers";
 import type { YamlEditorHandle } from "./YamlSourceEditor";
 
 interface Props {
-  api: ApiClient;
+  api: PodDrawerApi;
   clusterId: string;
   clusterName: string;
   pod: ResourceRow | null;

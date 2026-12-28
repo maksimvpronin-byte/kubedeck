@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { namespaceExclusions, namespaceRequestScope } from "../../shared/namespaceScope";
-import type { ApiClient } from "../api";
+import type { ResourceListApi } from "../api/contracts";
 import { resourceTree, sectionForResource } from "../navigation";
 import type { Cluster, ErrorInfo, NavigationGuard, ResourceDefinition, ResourceRow, Section } from "../types";
 import { asErrorInfo, isAbortError } from "../utils/errors";
@@ -57,7 +57,7 @@ export function resolveResourceNavigationTarget(
 }
 
 interface Options {
-  api: ApiClient | null;
+  api: ResourceListApi | null;
   activeCluster: Cluster | null;
   resourceTab: string;
   selectedTarget: SelectedResourceTarget | null;

@@ -3,7 +3,7 @@ import { namespaceRequestScope } from "../../shared/namespaceScope";
 import type { ApiClient } from "../api";
 
 interface UseResourceWatchOptions {
-  api: ApiClient | null;
+  api: Pick<ApiClient, "parseResourceWatchEvent" | "resourceWatchEventsUrl" | "startWatch"> | null;
   clusterId?: string;
   resource: string;
   namespaces: string[];

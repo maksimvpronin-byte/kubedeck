@@ -2,7 +2,7 @@ import { ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronUp, X } from "lucide-r
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import type { ApiClient } from "../api";
+import type { PodTerminalApi, TerminalApi } from "../api/contracts";
 import type { ResourceRow, Settings } from "../types";
 import { loadUiState, saveUiState } from "../uiState";
 import { type DetachedWindow, openDetachedWindow } from "../utils/detachedWindow";
@@ -28,7 +28,7 @@ export type BottomTerminalTarget =
     };
 
 interface Props {
-  api: ApiClient;
+  api: TerminalApi;
   targets: BottomTerminalTarget[];
   activeId: string;
   openToken: number;
@@ -273,7 +273,7 @@ function BottomTerminalSession({
   onClose,
   onContainerChange,
 }: {
-  api: ApiClient;
+  api: TerminalApi;
   target: BottomTerminalTarget;
   settings?: Settings;
   t?: (key: string) => string;
@@ -342,7 +342,7 @@ function BottomPodTerminalSession({
   terminalDocument,
   onContainerChange,
 }: {
-  api: ApiClient;
+  api: PodTerminalApi;
   target: Extract<BottomTerminalTarget, { kind: "pod" }>;
   active: boolean;
   terminalDocument?: Document;

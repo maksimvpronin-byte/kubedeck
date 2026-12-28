@@ -138,7 +138,7 @@ export function nodeActionLabel(action: NodeActionKind) {
 }
 
 interface Options {
-  api: ApiClient | null;
+  api: Pick<ApiClient, "bulkResourceAction" | "resources"> | null;
   activeCluster: Cluster | null;
   resourceDefinitions: ResourceDefinition[];
   selectedResource: string;

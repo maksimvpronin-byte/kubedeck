@@ -28,7 +28,7 @@ function diskSample(name: string, data?: ResourceRow): ResourceRow {
 }
 
 interface Options {
-  api: ApiClient | null;
+  api: Pick<ApiClient, "resourceMetrics"> | null;
   activeCluster: Cluster | null;
   resourceTab: string;
   setRows: Dispatch<SetStateAction<Record<string, ResourceRow[]>>>;

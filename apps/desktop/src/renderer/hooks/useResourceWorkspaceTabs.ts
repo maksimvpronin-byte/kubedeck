@@ -1,6 +1,6 @@
 import type { Dispatch, MutableRefObject, MouseEvent as ReactMouseEvent, SetStateAction } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ApiClient } from "../api";
+import type { ResourceListApi } from "../api/contracts";
 import type { Cluster, ErrorInfo, NavigationGuard, ResourceRow, Section } from "../types";
 import { asErrorInfo } from "../utils/errors";
 import { matchesResourceUid } from "../utils/kubeResources";
@@ -16,7 +16,7 @@ import {
 import type { SelectedResourceTarget } from "./useResourceNavigation";
 
 interface Options {
-  api: ApiClient | null;
+  api: ResourceListApi | null;
   activeCluster: Cluster | null;
   clusters: Cluster[];
   section: Section;

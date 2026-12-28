@@ -1,5 +1,5 @@
 import { lazy, useLayoutEffect, useState } from "react";
-import type { ApiClient } from "../api";
+import type { PodDrawerApi } from "../api/contracts";
 import type { ResourceRow, Settings } from "../types";
 import { type ResourceWorkspaceTab, resourceWorkspaceTabId } from "../utils/workspaceTabs";
 import type { LogDock } from "./LogWorkspace";
@@ -10,7 +10,7 @@ import { ResourceWorkspaceTabs } from "./ResourceWorkspaceTabs";
 const PodDrawer = lazy(() => import("./PodDrawer").then((module) => ({ default: module.PodDrawer })));
 
 interface Props {
-  api: ApiClient | null;
+  api: PodDrawerApi | null;
   clusterId: string | null;
   clusterName?: string;
   width: number;

@@ -73,7 +73,7 @@ export function useClusterController({ drawerDirtyRef, initialSelectedNamespaces
     setResourceDefinitions([]);
   }, []);
   const discover = useCallback(
-    (client: ApiClient, id: string, visit: number) => {
+    (client: Pick<ApiClient, "resourceDefinitions">, id: string, visit: number) => {
       cancelDiscovery();
       const controller = new AbortController();
       discovery.current = { id, controller };
@@ -93,7 +93,7 @@ export function useClusterController({ drawerDirtyRef, initialSelectedNamespaces
   // A successful open changes the gateway registry even if another cluster
   // has become the active selection. Refresh the rail independently.
   const syncOpen = useCallback(
-    async (client: ApiClient, cluster: Cluster, visit: number) => {
+    async (client: Pick<ApiClient, "config">, cluster: Cluster, visit: number) => {
       if (visit === clusterOpenSequenceRef.current)
         setConfig((current) => (current ? { ...current, connectedClusterIds: [...new Set([...(current.connectedClusterIds ?? []), cluster.id])] } : current));
       const id = ++configSequence.current;

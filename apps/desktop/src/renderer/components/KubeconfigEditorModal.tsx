@@ -1,7 +1,7 @@
 import { ShieldAlert, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { normalizeClusterLabel } from "../../shared/clusterLabel";
-import type { ApiClient } from "../api";
+import type { KubeconfigApi } from "../api/contracts";
 import type { Cluster, ErrorInfo } from "../types";
 import { asErrorInfo, isAbortError } from "../utils/errors";
 import { ErrorPanel } from "./ErrorPanel";
@@ -9,7 +9,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { YamlSourceEditor } from "./YamlSourceEditor";
 
 interface Props {
-  api: ApiClient | null;
+  api: KubeconfigApi | null;
   cluster: Cluster | null;
   t: (key: string) => string;
   onClose: () => void;

@@ -2,7 +2,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
-import type { ApiClient } from "../api";
+import type { NodeSshApi } from "../api/contracts";
 import { useTerminalViewport } from "../hooks/useTerminalViewport";
 import type { ResourceRow, Settings } from "../types";
 import { resolveSshDefaults } from "../utils/sshDefaults";
@@ -66,7 +66,7 @@ function normalizePort(value: unknown, fallback = 22) {
 }
 
 interface NodeSshTabProps {
-  api: ApiClient;
+  api: NodeSshApi;
   clusterId: string;
   node: ResourceRow;
   settings?: Settings;

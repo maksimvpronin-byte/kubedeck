@@ -1,6 +1,6 @@
 import { useEffect, useRef, useMemo, useState } from "react";
 import { namespaceRequestScope } from "../../shared/namespaceScope";
-import type { ApiClient } from "../api";
+import type { WatchDiagnosticsApi } from "../api/contracts";
 import type { Cluster, ErrorInfo, WatchSession, WatchStatus } from "../types";
 import { asErrorInfo } from "../utils/errors";
 import { formatElapsed } from "../utils/time";
@@ -19,7 +19,7 @@ export function WatchDiagnostics({
   t,
   onError,
 }: {
-  api: ApiClient | null;
+  api: WatchDiagnosticsApi | null;
   activeCluster: Cluster | null;
   selectedNamespaces: string[];
   resourceTab: string;

@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ApiClient } from "../api";
+import type { PodLogsApi } from "../api/contracts";
 import type { DrawerTab } from "../components/PodDrawerChrome";
 import { defaultLogContainer, downloadTextFile, isAbortError } from "../components/podDrawerHelpers";
 import type { ErrorInfo, ResourceRow } from "../types";
@@ -16,7 +16,7 @@ export interface LogPreferences {
 }
 
 interface Options {
-  api: ApiClient;
+  api: PodLogsApi;
   connected?: boolean;
   clusterId: string;
   pod: ResourceRow | null;
