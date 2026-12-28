@@ -151,6 +151,7 @@
   "tableViews.restore": "Вернуть исходный вид",
   "tableViews.save": "Сохранить",
   "tableViews.name": "Название вида",
+  "tableViews.annotationSort": "Ключи аннотаций не сохраняются. В этом виде сортировка будет по видимой колонке.",
   "tableViews.remove": "Удалить вид",
   "tableViews.empty": "Введите название вида.",
   "tableViews.duplicate": "Вид с таким названием уже есть.",

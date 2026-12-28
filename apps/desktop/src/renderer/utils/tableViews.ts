@@ -1,8 +1,9 @@
 import { loadUiState, readUiState, saveUiState, type UiState } from "../uiState";
+import { ANNOTATION_COLUMN_KEY } from "./annotationSort";
 import { MIN_COLUMN_WIDTH, normalizeColumnOrder, normalizeHiddenColumns, type ResourceTableColumn } from "./resourceTableLayout";
 import { columnSortMetrics } from "./resourceTableSortMetrics";
 
-const VIEW_RESOURCES = ["pods", "deployments", "statefulsets", "daemonsets"] as const;
+const VIEW_RESOURCES = ["pods", "deployments", "statefulsets", "daemonsets", "nodes"] as const;
 export type ViewResource = (typeof VIEW_RESOURCES)[number];
 
 export function supportsTableViews(resource: string): resource is ViewResource {
@@ -27,6 +28,7 @@ export function normalizeLayout(layout: TableLayout, columns: ResourceTableColum
   const hiddenColumns = normalizeHiddenColumns(layout.hiddenColumns, columns);
   const visible = columnOrder.filter((key) => !hiddenColumns.includes(key));
   const canSort = visible.some((key) => key === layout.sortKey || columnSortMetrics(key).some((metric) => metric.key === layout.sortKey));
+  const fallback = visible.find((key) => key !== ANNOTATION_COLUMN_KEY) ?? visible[0] ?? "name";
   const columnWidths: Record<string, number> = {};
   for (const key of columnOrder) {
     const width = layout.columnWidths[key];
@@ -38,7 +40,7 @@ export function normalizeLayout(layout: TableLayout, columns: ResourceTableColum
     hiddenColumns,
     columnWidths,
     fillWidth: layout.fillWidth === true,
-    sortKey: canSort ? layout.sortKey : (visible[0] ?? "name"),
+    sortKey: canSort ? layout.sortKey : (columnSortMetrics(fallback)[0]?.key ?? fallback),
     sortDirection: canSort && layout.sortDirection === -1 ? -1 : 1,
   };
 }

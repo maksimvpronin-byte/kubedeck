@@ -151,6 +151,7 @@
   "tableViews.restore": "Restore original view",
   "tableViews.save": "Save",
   "tableViews.name": "View name",
+  "tableViews.annotationSort": "Annotation keys are not saved. This view will sort by a visible column instead.",
   "tableViews.remove": "Delete view",
   "tableViews.empty": "Enter a view name.",
   "tableViews.duplicate": "A view with this name already exists.",

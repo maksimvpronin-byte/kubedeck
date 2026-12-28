@@ -71,6 +71,7 @@ export function TableViewsMenu({ controller, t, locked, onClose }: TableViewsMen
               }}
             />
           )}
+          {edit.type === "save" && controller.annotationSort && <span role="status">{t("tableViews.annotationSort")}</span>}
           {error && <span role="alert">{error}</span>}
           <div className="table-view-actions">
             <button type="button" onClick={() => begin(null)}>

@@ -730,3 +730,19 @@ test("workloads sharing default columns keep separate views with identical names
   assert.deepEqual(state().tableViews.deployments, [{ name: "Existing" }]);
   assert.equal(views.supportsTableViews("replicasets"), false);
 });
+
+test("saved node metric sorts keep numeric order and put missing samples last", (t) => {
+  const { views, layout } = tableViewsFixture(t, {});
+  const columns = loadTypeScript("utils/resourceTableColumns.ts").buildResourceTableColumns((key) => key).nodes;
+  const { compareRows } = loadTypeScript("hooks/useResourceTableState.ts");
+  for (const key of ["cpuUsagePercentValue", "memoryUsagePercentValue", "diskUsagePercent"]) {
+    views.changeTableViews("nodes", { type: "save", name: key, layout: { ...layout, sortKey: key } }, columns);
+    const saved = views.loadTableViews("nodes", columns).find((view) => view.name === key);
+    assert.equal(saved.sortKey, key);
+    const rows = [{ name: "absent" }, { name: "low", [key]: 2 }, { name: "high", [key]: 75 }, { name: "zero", [key]: 0 }];
+    assert.deepEqual(
+      rows.sort((a, b) => saved.sortDirection * compareRows(a, b, saved.sortKey)).map((r) => r.name),
+      ["high", "low", "zero", "absent"],
+    );
+  }
+});

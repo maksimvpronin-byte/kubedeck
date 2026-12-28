@@ -834,6 +834,7 @@ const viewCases = [
   ["deployments", "available", "updated"],
   ["statefulsets", "status", "kind"],
   ["daemonsets", "name", "type"],
+  ["nodes", "status", "roles"],
 ];
 for (const [resource, sortKey, hidden] of viewCases) {
   for (const language of ["en", "ru"]) {
@@ -886,3 +887,80 @@ for (const [resource, sortKey, hidden] of viewCases) {
     });
   }
 }
+
+test("applying a saved Usage layout twice reuses the visible Nodes disk sample", async (t) => {
+  const { useNodeDiskUsage } = loadComponent("hooks/useNodeDiskUsage.ts");
+  const columns = loadComponent("utils/resourceTableColumns.ts").buildResourceTableColumns((key) => key).nodes;
+  const key = "kubedeck.uiState.v1";
+  const previous = window.localStorage.getItem(key);
+  const usage = { name: "Usage", columnOrder: ["name", "nodeResources"], hiddenColumns: ["nodeAnnotations"], columnWidths: {}, sortKey: "diskUsagePercent", sortDirection: -1, fillWidth: false };
+  window.localStorage.setItem(key, JSON.stringify({ hiddenColumns: { nodes: ["nodeResources"] }, tableViews: { nodes: [usage] } }));
+  let calls = 0;
+  const api = {
+    resourceMetrics: async () => {
+      calls++;
+      return { diskUsagePercent: 45, diskUsage: "45 GiB", diskUsageRaw: 45, diskObservedCapacityRaw: 100 };
+    },
+  };
+  function Harness() {
+    const [rows, setRows] = React.useState({ nodes: [{ name: "worker", uid: "n1" }] });
+    const { loadVisibleNodeDisk } = useNodeDiskUsage({ api, activeCluster: { id: "local" }, resourceTab: "nodes", setRows });
+    return table({ stateKey: "nodes", columns, rows: rows.nodes, onVisibleNodeRows: loadVisibleNodeDisk, viewOptions: { t: (key) => key, locked: false } });
+  }
+  const view = mount(React.createElement(Harness));
+  t.after(() => {
+    view.unmount();
+    if (previous === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, previous);
+  });
+  const choose = (selector) => {
+    view.click(view.first(".table-columns-trigger"));
+    view.click(window.document.querySelector(".table-views " + selector));
+  };
+  assert.equal(calls, 0);
+  choose(".table-view-row button");
+  await React.act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 35));
+  });
+  assert.match(view.text(".node-resource-usage"), /45%/);
+  choose("> button:last-child");
+  choose(".table-view-row button");
+  assert.equal(calls, 1);
+});
+
+test("node views warn before dropping the annotation sort and restore it only within the session", (t) => {
+  const key = "kubedeck.uiState.v1";
+  const previous = window.localStorage.getItem(key);
+  window.localStorage.setItem(key, JSON.stringify({ hiddenColumns: { nodes: [] } }));
+  const columns = loadComponent("utils/resourceTableColumns.ts").buildResourceTableColumns((key) => key).nodes;
+  const rows = [{ uid: "worker", name: "worker", nodeAnnotationItems: [{ key: "private-key", value: "private-value" }] }];
+  const render = (locked) => table({ columns, rows, stateKey: "nodes", viewOptions: { locked, t: (key) => key } });
+  const view = mount(render(false));
+  t.after(() => {
+    view.unmount();
+    if (previous === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, previous);
+  });
+  const menu = (selector) => window.document.querySelector(".table-views " + selector);
+  const open = () => view.click(view.first(".table-columns-trigger"));
+  view.click(view.all(".table-sort-menu button").find((el) => el.textContent.includes("Annotations")));
+  view.click(view.first(".table-sort-popover button"));
+  open();
+  view.click(menu("> button"));
+  assert.equal(menu("[role=status]").textContent, "tableViews.annotationSort");
+  view.type(menu("input"), "Safe");
+  view.click(menu("button[type=submit]"));
+  const raw = window.localStorage.getItem(key);
+  assert.doesNotMatch(raw, /private-key|private-value/);
+  assert.equal(JSON.parse(raw).tableViews.nodes[0].sortKey, "name");
+  view.update(render(true));
+  assert.equal(menu(".table-view-row button").disabled, true);
+  view.update(render(false));
+  view.click(menu(".table-view-row button"));
+  open();
+  view.update(render(true));
+  assert.equal(menu("> button:last-child").disabled, true);
+  view.update(render(false));
+  view.click(menu("> button:last-child"));
+  assert.equal(view.first(".table-sort-metric").textContent, "private-key");
+});

@@ -777,7 +777,7 @@ export function App() {
                 }}
                 onNamespaceClick={changeNamespaceSelection}
                 onBulkDelete={bulkActions.requestBulkDelete}
-                bulkDeleteOpen={Boolean(bulkActions.bulkDelete)}
+                tableViewsLocked={Boolean(bulkActions.bulkDelete || bulkActions.nodeActionConfirmation || bulkActions.nodeLabelTarget)}
               />
             </div>
             <div
