@@ -714,3 +714,19 @@ test("Pod views report failed storage reads and writes without replacing old sta
   assert.equal(save().error, "storage");
   assert.deepEqual(state(), { drawerWidth: 450 });
 });
+
+test("workloads sharing default columns keep separate views with identical names", (t) => {
+  const { views, layout, state } = tableViewsFixture(t, { tableViews: { deployments: [{ name: "Existing" }] } });
+  const columns = loadTypeScript("utils/resourceTableColumns.ts").buildDefaultResourceColumns((key) => key);
+  for (const [resource, first] of [
+    ["statefulsets", "status"],
+    ["daemonsets", "createdAt"],
+  ]) {
+    assert.equal(views.supportsTableViews(resource), true);
+    views.changeTableViews(resource, { type: "save", name: "Compact", layout: { ...layout, columnOrder: [first, "name"], sortKey: first, hiddenColumns: ["namespace", "type", "kind"] } }, columns);
+  }
+  assert.deepEqual(views.loadTableViews("statefulsets", columns)[0].columnOrder.slice(0, 2), ["status", "name"]);
+  assert.equal(views.loadTableViews("daemonsets", columns)[0].sortKey, "createdAt");
+  assert.deepEqual(state().tableViews.deployments, [{ name: "Existing" }]);
+  assert.equal(views.supportsTableViews("replicasets"), false);
+});

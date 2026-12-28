@@ -830,18 +830,18 @@ for (const language of ["en", "ru"]) {
   });
 }
 
-const viewCases = [["deployments", "available", "updated"]];
+const viewCases = [
+  ["deployments", "available", "updated"],
+  ["statefulsets", "status", "kind"],
+  ["daemonsets", "name", "type"],
+];
 for (const [resource, sortKey, hidden] of viewCases) {
   for (const language of ["en", "ru"]) {
     test(`${resource} views restore columns and sort in ${language} and close on navigation`, () => {
       const dict = require(`../src/renderer/locales/${language}.json`);
       const t = (key) => dict[key] ?? key;
       const all = loadComponent("utils/resourceTableColumns.ts").buildResourceTableColumns(t);
-      const columns = all[resource] ?? [
-        { key: "name", label: t("col.name") },
-        { key: "status", label: t("col.status") },
-        { key: "createdAt", label: t("col.age") },
-      ];
+      const columns = all[resource] ?? loadComponent("utils/resourceTableColumns.ts").buildDefaultResourceColumns(t);
       const key = "kubedeck.uiState.v1";
       const before = window.localStorage.getItem(key);
       const layout = { name: "Compact", columnOrder: [sortKey, "name"], hiddenColumns: [hidden], columnWidths: { name: 220 }, fillWidth: false, sortKey, sortDirection: -1 };

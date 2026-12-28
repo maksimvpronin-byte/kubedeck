@@ -2,7 +2,7 @@ import { loadUiState, readUiState, saveUiState, type UiState } from "../uiState"
 import { MIN_COLUMN_WIDTH, normalizeColumnOrder, normalizeHiddenColumns, type ResourceTableColumn } from "./resourceTableLayout";
 import { columnSortMetrics } from "./resourceTableSortMetrics";
 
-const VIEW_RESOURCES = ["pods", "deployments"] as const;
+const VIEW_RESOURCES = ["pods", "deployments", "statefulsets", "daemonsets"] as const;
 export type ViewResource = (typeof VIEW_RESOURCES)[number];
 
 export function supportsTableViews(resource: string): resource is ViewResource {

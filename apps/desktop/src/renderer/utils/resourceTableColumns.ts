@@ -1,5 +1,16 @@
 import type { ResourceTableColumn } from "../hooks/useResourceTableState";
 
+export function buildDefaultResourceColumns(t: (key: string) => string): ResourceTableColumn[] {
+  return [
+    { key: "namespace", label: t("col.namespace") },
+    { key: "kind", label: t("col.kind") },
+    { key: "name", label: t("col.name") },
+    { key: "status", label: t("col.status") },
+    { key: "type", label: t("col.type") },
+    { key: "createdAt", label: t("col.age") },
+  ];
+}
+
 export function buildResourceTableColumns(t: (key: string) => string): Record<string, ResourceTableColumn[]> {
   return {
     nodes: [

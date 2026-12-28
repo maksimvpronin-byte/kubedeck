@@ -43,7 +43,7 @@ import { asErrorInfo } from "./utils/errors";
 import { findResourceDefinition, groupCrds, resourceScopeKey } from "./utils/kubeResources";
 import { pageHidden } from "./utils/pageVisibility";
 import { getAutoRefreshIntervalSeconds, shouldPollResources } from "./utils/refresh";
-import { buildResourceTableColumns } from "./utils/resourceTableColumns";
+import { buildDefaultResourceColumns, buildResourceTableColumns } from "./utils/resourceTableColumns";
 import { normalizeSettingsSsh, saveStoredSshDefaults } from "./utils/sshDefaults";
 
 // One shared empty array: `rows[tab] ?? []` handed the table a new identity on
@@ -500,7 +500,7 @@ export function App() {
   const tableColumns = useMemo(() => buildResourceTableColumns(t), [t]);
   // A fresh array here is a fresh identity for the table's filter and sort
   // memos, which re-ran the whole comparison on every App render for CRD and
-  // fallback tabs - the two that build their columns inline.
+  // fallback tabs - the two that build their columns on demand.
   const columns = useMemo(
     () =>
       tableColumns[resourceTab] ??
@@ -513,14 +513,7 @@ export function App() {
             { key: "status", label: t("col.status") },
             { key: "createdAt", label: t("col.age") },
           ]
-        : [
-            { key: "namespace", label: t("col.namespace") },
-            { key: "kind", label: t("col.kind") },
-            { key: "name", label: t("col.name") },
-            { key: "status", label: t("col.status") },
-            { key: "type", label: t("col.type") },
-            { key: "createdAt", label: t("col.age") },
-          ]),
+        : buildDefaultResourceColumns(t)),
     [tableColumns, resourceTab, isCrdInstanceTab, isClusterScoped, t],
   );
   function startSidebarResize(event: ReactMouseEvent<HTMLDivElement>) {
