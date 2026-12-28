@@ -38,6 +38,8 @@ interface Props {
   refreshLabel: string;
   refreshActionLabels?: AsyncActionLabels;
   stateKey: string;
+  selectionScope?: string;
+  viewOptions?: { t: (key: string) => string; locked: boolean };
   labels?: Partial<{
     total: string;
     deleteSelected: string;
@@ -88,6 +90,8 @@ export function ResourceTable({
   onVisibleNodeRows,
   filterLabel,
   stateKey,
+  selectionScope,
+  viewOptions,
   labels,
 }: Props) {
   const ui = {
@@ -121,7 +125,7 @@ export function ResourceTable({
   };
 
   const filterInputRef = useRef<HTMLInputElement | null>(null);
-  const table = useResourceTableState(rows, columns, stateKey);
+  const table = useResourceTableState(rows, columns, stateKey, selectionScope);
   const {
     tableRef,
     query,
@@ -345,6 +349,7 @@ export function ResourceTable({
               ) : null}
             </div>
             <ResourceTableColumnsMenu
+              views={table.podViews && viewOptions ? { ...viewOptions, controller: table.podViews } : undefined}
               columns={columns}
               orderedColumns={orderedColumns}
               hiddenColumns={hiddenColumns}

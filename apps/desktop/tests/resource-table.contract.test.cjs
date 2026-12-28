@@ -598,3 +598,84 @@ test("a compact table that does not fit gives back what its text columns do not 
   );
   assert.deepEqual(withoutEmptySpace(kept, content, 0, 38), kept, "before the window is measured nothing changes");
 });
+
+function podViewsFixture(t, initial) {
+  const previous = global.window;
+  t.after(() => {
+    if (previous === undefined) delete global.window;
+    else global.window = previous;
+  });
+  let raw = JSON.stringify(initial);
+  const localStorage = {
+    getItem: () => raw,
+    setItem: (_key, value) => {
+      raw = value;
+    },
+  };
+  global.window = { localStorage };
+  const views = loadTypeScript("utils/podTableViews.ts");
+  const columns = loadTypeScript("utils/resourceTableColumns.ts").buildResourceTableColumns((key) => key).pods;
+  const layout = { columnOrder: ["name", "podResources"], hiddenColumns: ["node"], columnWidths: { name: 520 }, fillWidth: true, sortKey: "podMemoryUsageValue", sortDirection: -1 };
+  return { localStorage, columns, layout, read: () => views.loadPodTableViews(columns), change: (action) => views.changePodTableViews(action, columns), state: () => JSON.parse(raw) };
+}
+
+test("Pod views preserve existing preferences and only save the named layout", (t) => {
+  const legacy = { columnOrders: { pods: ["node"], deployments: ["name"] }, section: "resources" };
+  const { read, change, layout, state } = podViewsFixture(t, legacy);
+  assert.deepEqual(read(), []);
+  assert.deepEqual(state(), legacy);
+  const save = (name) => change({ type: "save", name, layout: { ...layout, query: "private", selected: ["private"], rows: [{ name: "private" }] } });
+  assert.equal(save("  ").error, "empty");
+  assert.equal(save(" Load ").views[0].name, "Load");
+  assert.equal(save("Load ").error, "duplicate");
+  layout.columnWidths.name = 90;
+  assert.equal(read()[0].columnWidths.name, 520);
+  assert.equal(read()[0].sortKey, "podMemoryUsageValue");
+  assert.equal(read()[0].sortDirection, -1);
+  assert.equal(read()[0].fillWidth, true);
+  assert.deepEqual(read()[0].hiddenColumns, ["node"]);
+  assert.deepEqual(read()[0].columnOrder.slice(0, 2), ["name", "podResources"]);
+  assert.equal(save("Other").views.length, 2);
+  assert.equal(change({ type: "rename", name: "Other", newName: " Load " }).error, "duplicate");
+  assert.equal(change({ type: "rename", name: "Other", newName: " New " }).views[1].name, "New");
+  assert.equal(change({ type: "delete", name: "Load" }).views.length, 1);
+  assert.equal(read()[0].name, "New");
+  assert.equal(change({ type: "delete", name: "Load" }).error, "missing");
+  assert.deepEqual(state(), { ...legacy, podTableViews: read() });
+  assert.doesNotMatch(JSON.stringify(state()), /private/);
+});
+
+test("Pod views discard broken entries, unknown columns and unavailable sort keys", (t) => {
+  const bad = {
+    name: "A",
+    columnOrder: ["gone", "node", "node"],
+    hiddenColumns: ["gone", "podResources"],
+    columnWidths: { gone: 100, node: -1, name: "100" },
+    sortKey: "podCpuUsageValue",
+    sortDirection: -1,
+  };
+  const { read, change, columns, layout } = podViewsFixture(t, { podTableViews: [null, {}, { name: "broken", columnWidths: [] }, bad, bad] });
+  assert.equal(read().length, 1);
+  const [view] = read();
+  assert.equal(view.columnOrder.length, columns.length);
+  assert.equal(view.sortKey, "node");
+  assert.equal(view.sortDirection, 1);
+  assert.deepEqual(view.columnWidths, {});
+  assert.deepEqual(view.hiddenColumns, ["podResources"]);
+  const saved = change({ type: "save", name: "B", layout: { ...layout, hiddenColumns: columns.map((col) => col.key), sortKey: "annotation:private" } }).views[1];
+  assert.equal(saved.hiddenColumns.length, columns.length - 1);
+  assert.ok(columns.some((col) => col.key === saved.sortKey && !saved.hiddenColumns.includes(col.key)));
+});
+
+test("Pod views report failed storage reads and writes without replacing old state", (t) => {
+  const { localStorage, change, layout, state, read } = podViewsFixture(t, { drawerWidth: 450 });
+  const save = () => change({ type: "save", name: "Load", layout });
+  localStorage.setItem = () => {
+    throw new Error("quota");
+  };
+  assert.equal(save().error, "storage");
+  localStorage.getItem = () => "{";
+  assert.deepEqual(read(), []);
+  assert.equal(save().error, "storage");
+  assert.deepEqual(state(), { drawerWidth: 450 });
+});

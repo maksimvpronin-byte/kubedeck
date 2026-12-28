@@ -3,8 +3,10 @@ import { useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useAnchoredPopover } from "../hooks/useAnchoredPopover";
 import type { Column } from "./ResourceTable";
+import { PodViewsMenu, type PodViewsMenuOptions } from "./PodViewsMenu";
 
 interface Props {
+  views?: PodViewsMenuOptions;
   columns: Column[];
   orderedColumns: Column[];
   hiddenColumns: string[];
@@ -27,6 +29,7 @@ const POPOVER_WIDTH = 240;
 const POPOVER_HEIGHT = 360;
 
 export function ResourceTableColumnsMenu({
+  views,
   columns,
   orderedColumns,
   hiddenColumns,
@@ -41,7 +44,7 @@ export function ResourceTableColumnsMenu({
   onFillWidthChange,
   onFit,
 }: Props) {
-  const { placement, open, triggerRef, popoverRef, toggle } = useAnchoredPopover(POPOVER_WIDTH, POPOVER_HEIGHT);
+  const { placement, open, triggerRef, popoverRef, toggle, close } = useAnchoredPopover(POPOVER_WIDTH, POPOVER_HEIGHT);
   const hidden = useMemo(() => new Set(hiddenColumns), [hiddenColumns]);
   const visibleCount = columns.length - hiddenColumns.filter((key) => columns.some((item) => item.key === key)).length;
 
@@ -68,6 +71,15 @@ export function ResourceTableColumnsMenu({
                 </button>
               </div>
               <div className="table-columns-content">
+                {views && (
+                  <PodViewsMenu
+                    {...views}
+                    onClose={() => {
+                      close();
+                      triggerRef.current?.focus();
+                    }}
+                  />
+                )}
                 <div className="table-columns-layout">
                   <label>
                     <input type="checkbox" checked={fillWidth} onChange={(event) => onFillWidthChange(event.target.checked)} />

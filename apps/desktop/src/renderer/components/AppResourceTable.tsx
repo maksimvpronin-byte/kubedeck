@@ -21,6 +21,8 @@ interface Props {
   onPin: (row: ResourceRow, resource: string) => void;
   onNamespaceClick: (namespace: string) => void;
   onBulkDelete: (resource: string, rows: ResourceRow[]) => void;
+  bulkDeleteOpen: boolean;
+  selectionScope: string;
   onNodeAction: (action: "cordon" | "uncordon" | "drain", rows: ResourceRow[]) => Promise<void>;
   onNodeLabels?: (rows: ResourceRow[]) => void;
   onVisibleNodeRows?: (rows: ResourceRow[]) => void;
@@ -46,6 +48,8 @@ export function AppResourceTable(props: Props) {
       refreshActionLabels={refreshActionLabels(props.t)}
       labels={createResourceTableLabels(props.t)}
       stateKey={props.resource}
+      selectionScope={props.selectionScope}
+      viewOptions={props.resource === "pods" ? { t: props.t, locked: props.bulkDeleteOpen } : undefined}
       onVisibleNodeRows={props.resource === "nodes" ? props.onVisibleNodeRows : undefined}
     />
   );

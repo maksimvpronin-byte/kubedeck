@@ -1,3 +1,5 @@
+import { usePodTableViews } from "./usePodTableViews";
+import { defaultHiddenColumns, MIN_COLUMN_WIDTH, normalizeColumnOrder, normalizeHiddenColumns, orderColumns, type ResourceTableColumn } from "../utils/resourceTableLayout";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from "react";
 import type { ResourceRow } from "../types";
@@ -6,13 +8,7 @@ import { loadUiState, saveUiState } from "../uiState";
 import { sortKeyBelongsToColumn } from "../utils/resourceTableSortMetrics";
 import { parseTimestamp } from "../utils/time";
 
-export interface ResourceTableColumn {
-  key: string;
-  label: string;
-  // Present in the columns menu, absent from the table until someone ticks it.
-  defaultHidden?: boolean;
-  keepVisibleWhenCompact?: boolean;
-}
+export { defaultHiddenColumns, MIN_COLUMN_WIDTH, normalizeColumnOrder, normalizeHiddenColumns, orderColumns, type ResourceTableColumn } from "../utils/resourceTableLayout";
 
 export const PAGE_SIZE_OPTIONS = [50, 100, 200, 500, 1000, 2000];
 const DEFAULT_PAGE_SIZE = 200;
@@ -20,7 +16,6 @@ const COMPACT_TABLE_WIDTH = 920;
 const NARROW_TABLE_WIDTH = 760;
 // Narrow enough for Ready or Age once fitted to what they hold; a column fitted
 // to its content is never allowed wider than the maximum.
-export const MIN_COLUMN_WIDTH = 48;
 export const MAX_FITTED_COLUMN_WIDTH = 480;
 // Built once. `String.prototype.localeCompare` with options rebuilds the
 // collator behind every single comparison, and sorting a table of a few
@@ -42,31 +37,6 @@ export function pruneSelection(selected: Set<string>, rows: ResourceRow[]): Set<
   const rowKeys = new Set(rows.map(rowKey));
   const kept = Array.from(selected).filter((key) => rowKeys.has(key));
   return kept.length === selected.size ? selected : new Set(kept);
-}
-
-export function orderColumns(columns: ResourceTableColumn[], order: string[]) {
-  const byKey = new Map(columns.map((column) => [column.key, column]));
-  const ordered = order.flatMap((key) => {
-    const column = byKey.get(key);
-    if (!column) return [];
-    byKey.delete(key);
-    return [column];
-  });
-  return [...ordered, ...columns.filter((column) => byKey.has(column.key))];
-}
-
-export function normalizeColumnOrder(order: string[], columns: ResourceTableColumn[]) {
-  return orderColumns(columns, order).map((column) => column.key);
-}
-
-export function defaultHiddenColumns(columns: ResourceTableColumn[]) {
-  return columns.filter((column) => column.defaultHidden).map((column) => column.key);
-}
-
-export function normalizeHiddenColumns(hidden: string[], columns: ResourceTableColumn[]) {
-  const known = new Set(columns.map((column) => column.key));
-  const normalized = Array.from(new Set(hidden.filter((key) => known.has(key))));
-  return normalized.length >= columns.length ? normalized.slice(0, -1) : normalized;
 }
 
 export function moveColumnKey(order: string[], sourceKey: string, targetKey: string) {
@@ -150,7 +120,7 @@ function defaultColumnWidth(key: string) {
   return widths[key] ?? 120;
 }
 
-export function useResourceTableState(rows: ResourceRow[], columns: ResourceTableColumn[], stateKey: string) {
+export function useResourceTableState(rows: ResourceRow[], columns: ResourceTableColumn[], stateKey: string, selectionScope?: string) {
   const tableRef = useRef<HTMLElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
   const [query, setQuery] = useState("");
@@ -173,6 +143,11 @@ export function useResourceTableState(rows: ResourceRow[], columns: ResourceTabl
   // new tab's key - the columns of the previous one, and what a tab was left
   // with did not survive a restart.
   const [loadedStateKey, setLoadedStateKey] = useState(stateKey);
+  const [loadedScope, setLoadedScope] = useState(selectionScope);
+  if (loadedStateKey !== stateKey || loadedScope !== selectionScope) {
+    setLoadedScope(selectionScope);
+    setSelected(new Set());
+  }
   if (loadedStateKey !== stateKey) {
     const saved = loadUiState();
     setLoadedStateKey(stateKey);
@@ -186,6 +161,16 @@ export function useResourceTableState(rows: ResourceRow[], columns: ResourceTabl
     setColumnOrder(normalizeColumnOrder(saved.columnOrders?.[stateKey] ?? [], columns));
     setHiddenColumns(normalizeHiddenColumns(saved.hiddenColumns?.[stateKey] ?? defaultHiddenColumns(columns), columns));
   }
+  const podViews = usePodTableViews(stateKey === "pods", columns, { columnOrder, hiddenColumns, columnWidths, fillWidth, sortKey, sortDirection }, (next) => {
+    setColumnOrder(next.columnOrder);
+    setHiddenColumns(next.hiddenColumns);
+    setColumnWidths(next.columnWidths);
+    setFillWidth(next.fillWidth);
+    setSortKey(next.sortKey);
+    setSortDirection(next.sortDirection);
+    setPageIndex(0);
+    setSelected(new Set());
+  });
   const pendingSave = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -360,6 +345,7 @@ export function useResourceTableState(rows: ResourceRow[], columns: ResourceTabl
 
   return {
     tableRef,
+    podViews,
     fillWidth,
     setFillWidth,
     applyFittedWidths,

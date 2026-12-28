@@ -1,4 +1,7 @@
+import type { PodTableView } from "./utils/podTableViews";
+
 export interface UiState {
+  podTableViews?: PodTableView[];
   drawerWidth?: number;
   sidebarWidth?: number;
   bottomTerminalHeight?: number;
@@ -21,20 +24,26 @@ export interface UiState {
 
 const key = "kubedeck.uiState.v1";
 
-export function loadUiState(): UiState {
+export function readUiState(): UiState | null {
   try {
-    return JSON.parse(window.localStorage.getItem(key) || "{}") as UiState;
+    const state = JSON.parse(window.localStorage.getItem(key) ?? "{}");
+    return state && typeof state === "object" && !Array.isArray(state) ? state : null;
   } catch {
-    return {};
+    return null;
   }
 }
 
-export function saveUiState(next: UiState) {
+export function loadUiState(): UiState {
+  return readUiState() ?? {};
+}
+
+export function saveUiState(next: UiState): boolean {
   // A convenience, written from effects: a full or refused localStorage must
   // not throw out of one and take the window down with it.
   try {
     window.localStorage.setItem(key, JSON.stringify(next));
+    return true;
   } catch {
-    // Widths, columns and the last section are simply not remembered.
+    return false;
   }
 }

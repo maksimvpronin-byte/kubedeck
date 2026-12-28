@@ -784,6 +784,7 @@ export function App() {
                 }}
                 onNamespaceClick={changeNamespaceSelection}
                 onBulkDelete={bulkActions.requestBulkDelete}
+                bulkDeleteOpen={Boolean(bulkActions.bulkDelete)}
               />
             </div>
             <div

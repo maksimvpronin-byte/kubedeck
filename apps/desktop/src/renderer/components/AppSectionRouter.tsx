@@ -71,6 +71,7 @@ interface Props {
   onPinRow: (row: ResourceRow, resource: string) => void;
   onNamespaceClick: (namespace: string) => void;
   onBulkDelete: (resource: string, rows: ResourceRow[]) => void;
+  bulkDeleteOpen: boolean;
 }
 
 // Which surface the chosen section shows. Everything that is not one of the
@@ -241,6 +242,8 @@ export function AppSectionRouter(props: Props) {
           onNamespaceClick={props.onNamespaceClick}
           canBulkDelete={!props.isCrdDefinitionTab && canDeleteResource(props.selectedDefinition)}
           onBulkDelete={props.onBulkDelete}
+          bulkDeleteOpen={props.bulkDeleteOpen}
+          selectionScope={eventScope}
           t={t}
         />
       ) : null}

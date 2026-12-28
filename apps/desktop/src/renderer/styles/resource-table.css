@@ -351,6 +351,7 @@
 }
 
 .table-columns-popover {
+  max-width: calc(100vw - 24px);
   position: fixed;
   /* above the table and its sticky header, below the command palette. */
   z-index: 50;
@@ -392,6 +393,65 @@
 .table-columns-content {
   min-height: 0;
   overflow: auto;
+}
+
+.pod-views,
+.pod-views form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+
+.pod-views {
+  padding: 8px;
+  border-bottom: 1px solid var(--kd-table-action-border);
+  font-size: 12px;
+  color: var(--kd-table-action-text);
+}
+
+.pod-view-row,
+.pod-view-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.pod-views button,
+.pod-views input {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 7px;
+  font: inherit;
+  color: inherit;
+  background: var(--kd-table-action-bg);
+  border: 1px solid var(--kd-table-action-border);
+  border-radius: 6px;
+}
+
+.pod-view-actions button,
+.pod-view-row button:first-child {
+  flex: 1;
+}
+
+.pod-view-row button:first-child {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.pod-views button:hover:enabled {
+  background: var(--kd-table-action-bg-hover);
+  border-color: var(--kd-table-action-border-hover);
+}
+
+.pod-views :focus-visible {
+  outline: 2px solid var(--kd-table-action-border-hover);
 }
 
 .table-columns-options {
