@@ -42,6 +42,21 @@ function table(props = {}) {
   });
 }
 
+test("table autosave preserves unreadable preferences when the table closes", () => {
+  const key = "kubedeck.uiState.v1";
+  const previous = window.localStorage.getItem(key);
+  const unreadable = '{"tableViews":{"pods":[';
+  try {
+    window.localStorage.setItem(key, unreadable);
+    const view = mount(table());
+    view.unmount();
+    assert.equal(window.localStorage.getItem(key), unreadable);
+  } finally {
+    if (previous === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, previous);
+  }
+});
+
 test("the table renders a row per resource, with the cells its columns name", () => {
   const view = mount(table());
   try {

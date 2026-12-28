@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { type LogLimits, logLimitOptions, normalizeLogLimits } from "../../shared/logLimits";
 import type { KnownHostsApi, SettingsPanelApi } from "../api/contracts";
 import type { ApiKeyUpdate, Cluster, ErrorInfo, KnownSshHost, Settings, SshAuthMethod } from "../types";
-import { loadUiState, saveUiState } from "../uiState";
+import { loadUiState, readUiState, saveUiState } from "../uiState";
 import { toErrorInfo } from "../utils/errors";
 import { normalizeRefreshIntervalSeconds, REFRESH_INTERVAL_OPTIONS_SECONDS } from "../utils/refresh";
 import { normalizeSettingsSsh, normalizeSshPort, normalizeSshSettings } from "../utils/sshDefaults";
@@ -91,7 +91,8 @@ export function SettingsPanel({
   const [section, setSection] = useState<SettingsSection>(() => normalizeSettingsSection(loadUiState().settingsSection));
   const chooseSection = (next: SettingsSection) => {
     setSection(next);
-    saveUiState({ ...loadUiState(), settingsSection: next });
+    const state = readUiState();
+    if (state) saveUiState({ ...state, settingsSection: next });
   };
   const [kubeconfigCluster, setKubeconfigCluster] = useState<Cluster | null>(null);
   const [clusterEditorDirty, setClusterEditorDirty] = useState(false);

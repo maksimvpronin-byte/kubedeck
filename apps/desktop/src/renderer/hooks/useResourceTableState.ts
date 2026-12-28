@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from "react";
 import type { ResourceRow } from "../types";
 import { annotationKeyFromSortKey, annotationValue, isAnnotationSortKey } from "../utils/annotationSort";
-import { loadUiState, saveUiState } from "../uiState";
+import { loadUiState, readUiState, saveUiState } from "../uiState";
 import { sortKeyBelongsToColumn } from "../utils/resourceTableSortMetrics";
 import { parseTimestamp } from "../utils/time";
 
@@ -215,7 +215,8 @@ export function useResourceTableState(rows: ResourceRow[], columns: ResourceTabl
   useEffect(() => {
     const save = () => {
       pendingSave.current = null;
-      const state = loadUiState();
+      const state = readUiState();
+      if (!state) return;
       const patch = resourceTablePreferencePatch(stateKey, columns, columnWidths, columnOrder, hiddenColumns);
       saveUiState({
         ...state,

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import type { Section } from "../types";
-import { loadUiState, saveUiState } from "../uiState";
+import { readUiState, saveUiState } from "../uiState";
 
 interface PersistUiStateOptions {
   drawerWidth: number;
@@ -27,8 +27,10 @@ export function usePersistUiState({
 }: PersistUiStateOptions) {
   useEffect(() => {
     const persist = () => {
+      const state = readUiState();
+      if (!state) return;
       const next = {
-        ...loadUiState(),
+        ...state,
         drawerWidth,
         sidebarWidth,
         expandedSections: Array.from(expandedSections),

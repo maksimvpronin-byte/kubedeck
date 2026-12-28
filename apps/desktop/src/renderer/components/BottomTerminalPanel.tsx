@@ -4,7 +4,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import type { PodTerminalApi, TerminalApi } from "../api/contracts";
 import type { ResourceRow, Settings } from "../types";
-import { loadUiState, saveUiState } from "../uiState";
+import { loadUiState, readUiState, saveUiState } from "../uiState";
 import { type DetachedWindow, openDetachedWindow } from "../utils/detachedWindow";
 import { NodeSshTab } from "./NodeSshTab";
 import { TerminalTab } from "./TerminalTab";
@@ -136,7 +136,10 @@ export function BottomTerminalPanel({ api, targets, activeId, openToken, setting
     const next = clampBottomTerminalHeight(candidate, availableHeightRef.current);
     heightRef.current = next;
     setPreferredHeight(next);
-    if (persist) saveUiState({ ...loadUiState(), bottomTerminalHeight: next });
+    if (persist) {
+      const state = readUiState();
+      if (state) saveUiState({ ...state, bottomTerminalHeight: next });
+    }
   }
 
   function startResize(event: ReactPointerEvent<HTMLDivElement>) {
