@@ -4,6 +4,7 @@ const { EventEmitter, once } = require("node:events");
 const { createInterface } = require("node:readline");
 const fs = require("node:fs/promises");
 const { createServer } = require("node:http");
+const { createConnection } = require("node:net");
 const { PassThrough } = require("node:stream");
 const os = require("node:os");
 const path = require("node:path");
@@ -295,7 +296,22 @@ test("Go helper closes an active stream and releases its port when its parent is
         await delay(50);
       }
     }
-    await assert.rejects(fetch(`${url}/health`, { signal: AbortSignal.timeout(5000) }), (error) => error.cause?.code === "ECONNREFUSED");
+    // Probe a new connection, not a pooled socket from the completed stream.
+    // The stream can finish just before Shutdown closes the listener.
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const probe = createConnection({ host: "127.0.0.1", port, signal: AbortSignal.timeout(5000) });
+      try {
+        await once(probe, "connect");
+      } catch (error) {
+        if (error.code === "ECONNREFUSED") break;
+        throw error;
+      } finally {
+        probe.destroy();
+      }
+      assert.ok(Date.now() < deadline, "Go helper still accepts connections after parent exit");
+      await delay(50);
+    }
     helperPid = undefined;
   } finally {
     stdout.close();
