@@ -11,3 +11,5 @@ Open the column menu, arrange the table and save the layout under a name. For ex
 - Automatic layout saves preserve existing preferences if local storage cannot be read. Port Forwards now follows the selected interface language.
 
 You can upgrade directly from 3.3.2. The 3.3.3 tag did not ship as a public release.
+
+The Node Gateway serves all 60 public routes. The bundled Go process handles Kubernetes operations by default.
