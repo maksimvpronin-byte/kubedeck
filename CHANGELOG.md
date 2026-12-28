@@ -1,3 +1,11 @@
+## 3.4.0 - Saved table views and cluster isolation
+
+- Save, rename and switch between named views for Pods, Deployments, StatefulSets, DaemonSets, Nodes and Services. The column menu remembers column order, visibility, widths, fill mode and sorting separately for each resource type.
+- Switching views preserves the current filter and selection. Saved views stay on this computer and exclude resource data.
+- Switching clusters or namespaces during a bulk operation no longer lets late results overwrite the active table. Pinned tabs check resource identity before reopening.
+- KubeDeck restores the original kubeconfig if saving its replacement fails. Profile migration and session cleanup have additional safeguards.
+- Automatic layout saves preserve existing preferences if local storage cannot be read. Port Forwards now follows the selected interface language.
+
 ## 3.3.3 - Cluster isolation and reliable resource tabs
 
 - Finishing a bulk operation after switching clusters or namespaces leaves the current table and selection intact.

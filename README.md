@@ -1,4 +1,4 @@
-# KubeDeck 3.3.3
+# KubeDeck 3.4.0
 
 [English](./README.md) | [Русский](./README.ru.md)
 
@@ -11,6 +11,7 @@ KubeDeck uses a Node gateway inside Electron. The bundled Go helper runs cluster
 - a start-up screen that opens with the window and reports what is still loading, with an estimate taken from the previous start;
 - multiple kubeconfig files and clusters with persistent manual ordering;
 - namespace filtering and global search;
+- named table views for Pods, Deployments, StatefulSets, DaemonSets, Nodes and Services, saved locally by resource type;
 - built-in Kubernetes resources and CRDs;
 - YAML editing with collapsible sections, dry-run, and apply;
 - Describe, Events, Problems, and Related Resources covering Ingress, Traefik IngressRoutes and Gateway API routes;
@@ -171,9 +172,9 @@ The builder verifies the Gateway and Go release contract, prepares the native mo
 Output:
 
 ```text
-apps\desktop\release\KubeDeck-Setup-3.3.3-x64.exe
-apps\desktop\release\KubeDeck-Setup-3.3.3-x64.msi
-apps\desktop\release\KubeDeck-Portable-3.3.3-x64.exe
+apps\desktop\release\KubeDeck-Setup-3.4.0-x64.exe
+apps\desktop\release\KubeDeck-Setup-3.4.0-x64.msi
+apps\desktop\release\KubeDeck-Portable-3.4.0-x64.exe
 ```
 
 The MSI installs for all users and requires administrator privileges. Update by installing the newer MSI. The EXE installer supports in-app updates.
@@ -187,8 +188,8 @@ npm run package:mac
 Outputs:
 
 ```text
-apps/desktop/release/KubeDeck-3.3.3-arm64.dmg
-apps/desktop/release/KubeDeck-3.3.3-arm64.zip
+apps/desktop/release/KubeDeck-3.4.0-arm64.dmg
+apps/desktop/release/KubeDeck-3.4.0-arm64.zip
 ```
 
 The macOS package is not signed with an Apple Developer ID and is not notarized. On first launch, use Finder → Applications → Control-click KubeDeck → Open.
@@ -202,7 +203,7 @@ npm run package:linux
 Output:
 
 ```text
-apps/desktop/release/KubeDeck-3.3.3-x86_64.AppImage
+apps/desktop/release/KubeDeck-3.4.0-x86_64.AppImage
 ```
 
 The builder runs the full source gate, rebuilds `node-pty` for Electron, produces the AppImage, and validates the release payload. The AppImage is not signed.
@@ -290,11 +291,11 @@ Linux:
 
 ## Documentation
 
-- [Release notes 3.3.3](./docs/releases/RELEASE_NOTES_3.3.3.md)
+- [Release notes 3.4.0](./docs/releases/RELEASE_NOTES_3.4.0.md)
 - [Go performance plan for tables, panels and search](./docs/go-runtime-performance-plan.md)
 - [Next steps for the Go runtime after 3.1.0](./docs/go-runtime-next-plan.md)
 - [Interface performance and log history limits](./docs/ui-performance-plan.md)
-- [Regression checklist 3.3.3](./docs/releases/REGRESSION_CHECKLIST_3.3.3.md)
+- [Regression checklist 3.4.0](./docs/releases/REGRESSION_CHECKLIST_3.4.0.md)
 - [Node migration status](./NODE_MIGRATION_PROGRESS.md)
 - [Third-party notices](./docs/third-party-notices.md)
 

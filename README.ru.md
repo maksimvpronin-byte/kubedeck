@@ -1,4 +1,4 @@
-# KubeDeck 3.3.3
+# KubeDeck 3.4.0
 
 [English](./README.md) | [Русский](./README.ru.md)
 
@@ -11,6 +11,7 @@ KubeDeck — настольная Kubernetes IDE для Windows, macOS и Linux.
 - экран запуска, который открывается вместе с окном и показывает, что ещё грузится, с оценкой по времени прошлого запуска;
 - несколько kubeconfig-файлов и кластеров с сохраняемым ручным порядком;
 - фильтрация по namespace и глобальный поиск;
+- именованные виды таблиц Pods, Deployments, StatefulSets, DaemonSets, Nodes и Services с локальным сохранением для каждого типа ресурсов;
 - стандартные Kubernetes-ресурсы и CRD;
 - редактирование YAML со сворачиваемыми секциями, dry-run и применение;
 - Describe, Events, Problems и Related Resources с поддержкой Ingress, Traefik IngressRoute и маршрутов Gateway API;
@@ -172,9 +173,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 Результат:
 
 ```text
-apps\desktop\release\KubeDeck-Setup-3.3.3-x64.exe
-apps\desktop\release\KubeDeck-Setup-3.3.3-x64.msi
-apps\desktop\release\KubeDeck-Portable-3.3.3-x64.exe
+apps\desktop\release\KubeDeck-Setup-3.4.0-x64.exe
+apps\desktop\release\KubeDeck-Setup-3.4.0-x64.msi
+apps\desktop\release\KubeDeck-Portable-3.4.0-x64.exe
 ```
 
 MSI устанавливает KubeDeck для всех пользователей и требует прав администратора. Для обновления установите новый MSI. Установщик EXE поддерживает обновление из приложения.
@@ -188,8 +189,8 @@ npm run package:mac
 Результаты:
 
 ```text
-apps/desktop/release/KubeDeck-3.3.3-arm64.dmg
-apps/desktop/release/KubeDeck-3.3.3-arm64.zip
+apps/desktop/release/KubeDeck-3.4.0-arm64.dmg
+apps/desktop/release/KubeDeck-3.4.0-arm64.zip
 ```
 
 macOS-сборка не подписана Apple Developer ID и не notarized. При первом запуске используйте Finder → Applications → Control-click по KubeDeck → Open.
@@ -203,7 +204,7 @@ npm run package:linux
 Результат:
 
 ```text
-apps/desktop/release/KubeDeck-3.3.3-x86_64.AppImage
+apps/desktop/release/KubeDeck-3.4.0-x86_64.AppImage
 ```
 
 Сборщик запускает полный source gate, пересобирает `node-pty` под Electron, создаёт AppImage и проверяет release payload. AppImage не подписан.
@@ -291,11 +292,11 @@ Linux:
 
 ## Документация
 
-- [Release notes 3.3.3](./docs/releases/RELEASE_NOTES_3.3.3.md)
+- [Release notes 3.4.0](./docs/releases/RELEASE_NOTES_3.4.0.md)
 - [План ускорения таблиц, панелей и поиска после перехода на Go](./docs/go-runtime-performance-plan.md)
 - [План развития Go-ядра после 3.1.0](./docs/go-runtime-next-plan.md)
 - [Производительность интерфейса и лимиты истории логов](./docs/ui-performance-plan.md)
-- [Regression checklist 3.3.3](./docs/releases/REGRESSION_CHECKLIST_3.3.3.md)
+- [Regression checklist 3.4.0](./docs/releases/REGRESSION_CHECKLIST_3.4.0.md)
 - [Статус миграции на Node](./NODE_MIGRATION_PROGRESS.md)
 - [Лицензии сторонних компонентов](./docs/third-party-notices.md)
 
