@@ -402,7 +402,13 @@ export class ClusterHelper {
     const { port, capabilities } = await waitFor(running.ready, signal);
     if (!capabilities.includes(route === "terminal" ? "PodTerminal" : "PortForward")) throw new Error("Unsupported Go session");
     return new Promise<{ socket: WebSocket; ready: string }>((resolve, reject) => {
-      const socket = new WebSocket(`ws://127.0.0.1:${port}/${route}?generation=${generation}`, { headers: { Authorization: "Bearer " + running.token }, perMessageDeflate: false });
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/${route}?generation=${generation}`, {
+        headers: { Authorization: "Bearer " + running.token },
+        perMessageDeflate: false,
+        // pause() cannot stop frames already in the same read as "ready".
+        // Let the session caller attach its listener before the next message.
+        allowSynchronousEvents: false,
+      });
       const timer = setTimeout(() => socket.terminate(), 20000);
       const abort = addAbortListener(signal, () => socket.terminate());
       socket.once("open", () => socket.send(JSON.stringify(payload)));

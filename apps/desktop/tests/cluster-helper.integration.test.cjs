@@ -1581,6 +1581,35 @@ test("Go bounded Pod downloads and Deployment logs preserve text, selection, par
   }
 });
 
+test("terminal preserves the first output when the helper sends it together with ready", async (t) => {
+  const { ClusterHelper } = require("../dist/main/backend/clusterClient/helper");
+  const { WebSocketServer } = require("ws");
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  t.after(() => {
+    for (const socket of server.clients) socket.terminate();
+    server.close();
+  });
+  await once(server, "listening");
+  server.on("connection", (peer, request) => {
+    peer.once("message", () => {
+      request.socket.cork();
+      peer.send("ready");
+      peer.send(Buffer.from("first prompt"));
+      request.socket.uncork();
+    });
+  });
+  const helper = new ClusterHelper("unused");
+  helper.connectCluster("demo", __filename);
+  helper.clusters.get("demo").registration = Promise.resolve("test");
+  helper.running = { token: "test", ready: Promise.resolve({ port: server.address().port, capabilities: ["PodTerminal"] }) };
+  const { socket, ready } = await helper.session("demo", "terminal", {});
+  t.after(() => socket.terminate());
+  assert.equal(ready, "ready");
+  const output = once(socket, "message", { signal: AbortSignal.timeout(2000) });
+  socket.resume();
+  assert.equal((await output)[0].toString(), "first prompt");
+});
+
 test("Go exec validates confirmation, separates RBAC and execution failures, and never replays", { timeout: 90000 }, async (t) => {
   const { executable, temp } = await buildHelper(t);
   const { WebSocketServer } = require("ws");
