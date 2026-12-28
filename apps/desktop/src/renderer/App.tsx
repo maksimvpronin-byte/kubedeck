@@ -683,7 +683,7 @@ export function App() {
                 onClick={() => selectTreeResource(sectionForResource(tab) ?? section, tab)}
                 key={tab}
               >
-                {resourceLabel(tab)}
+                {resourceLabel(tab, t)}
               </button>
             ))}
           </section>

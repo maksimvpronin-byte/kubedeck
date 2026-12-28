@@ -78,7 +78,7 @@ export function AppSidebar({
           {favorites.map((resource) => {
             const target = getTarget(resource);
             if (!target) return null;
-            const label = customLabels.get(resource) ?? resourceLabel(resource);
+            const label = customLabels.get(resource) ?? resourceLabel(resource, t);
             const active = canPinCurrent && resourceTab === resource;
             return (
               <div className="nav-favorite-row" key={resource}>
@@ -143,7 +143,7 @@ export function AppSidebar({
                       className={(section === item.id || (item.id === "network" && section === "port-forwards")) && resourceTab === resource ? "active child" : "child"}
                       onClick={() => onSelectResource(item.id, resource)}
                     >
-                      {resourceLabel(resource)}
+                      {resourceLabel(resource, t)}
                     </button>
                   ))}
                 </div>

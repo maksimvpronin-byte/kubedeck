@@ -82,7 +82,8 @@ export function normalizeStoredSection(value: unknown): Section {
   return known.includes(value as Section) ? (value as Section) : "nodes";
 }
 
-export function resourceLabel(resource: string) {
+export function resourceLabel(resource: string, t: (key: string) => string) {
+  if (resource === "port-forwards") return t("nav.port-forwards");
   const labels: Record<string, string> = {
     nodes: "Nodes",
     namespaces: "Namespaces",
@@ -111,7 +112,6 @@ export function resourceLabel(resource: string) {
     replicasets: "ReplicaSets",
     ingresses: "Ingresses",
     endpoints: "Endpoints",
-    "port-forwards": "Пробросы портов",
     networkpolicies: "NetworkPolicies",
     persistentvolumeclaims: "PVC",
     persistentvolumes: "PV",
@@ -136,12 +136,12 @@ export function sectionTitle(section: Section, resourceTab: string, t: (key: str
   if (section === "rbac") return t("nav.rbac");
   if (section === "storage") return t("nav.storage");
   if (section === "config") return t("nav.config");
-  if (section === "crd") return resourceTab === "customresourcedefinitions" ? t("nav.crd") : resourceLabel(resourceTab);
+  if (section === "crd") return resourceTab === "customresourcedefinitions" ? t("nav.crd") : resourceLabel(resourceTab, t);
   if (section === "events") return t("nav.events");
   if (section === "audit") return t("nav.audit");
   if (section === "about") return t("nav.about");
-  if (section === "nodes") return resourceLabel("nodes");
-  return resourceLabel(resourceTab);
+  if (section === "nodes") return resourceLabel("nodes", t);
+  return resourceLabel(resourceTab, t);
 }
 
 export const brandIcon = Database;

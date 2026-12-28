@@ -8,6 +8,19 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { loadComponent, mount, React } = require("./helpers/dom.cjs");
 
+test("port-forward navigation follows the active language while Kubernetes names stay unchanged", () => {
+  const { resourceLabel } = loadComponent("navigation.ts");
+  for (const [language, expected] of [
+    ["en", "Port Forwards"],
+    ["ru", "Пробросы портов"],
+  ]) {
+    const messages = require(`../src/renderer/locales/${language}.json`);
+    const t = (key) => messages[key];
+    assert.equal(resourceLabel("port-forwards", t), expected);
+    assert.equal(resourceLabel("services", t), "Services");
+  }
+});
+
 const { useResourceNavigation } = loadComponent("hooks/useResourceNavigation.ts", {
   "../api": { ApiError: class ApiError extends Error {} },
 });

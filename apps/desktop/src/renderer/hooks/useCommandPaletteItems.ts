@@ -65,10 +65,10 @@ export function useCommandPaletteItems({
       for (const resource of resources) {
         items.push({
           id: `resource:${sectionId}:${resource}`,
-          title: resourceLabel(resource),
+          title: resourceLabel(resource, t),
           subtitle: `${t("command.open")} ${t(`nav.${sectionId}`)}`,
           category: t("command.category.resource"),
-          keywords: `${sectionId} ${resource} ${resourceLabel(resource)}`,
+          keywords: `${sectionId} ${resource} ${resourceLabel(resource, t)}`,
           run: () => selectTreeResource(sectionId as Section, resource),
         });
       }
@@ -107,7 +107,7 @@ export function useCommandPaletteItems({
       items.push({
         id: `row:${resourceTab}:${rowNamespace}:${rowName}:${String(row.uid ?? rowName)}`,
         title: rowName,
-        subtitle: `${resourceLabel(resourceTab)}${rowNamespace ? ` · ${rowNamespace}` : ""}`,
+        subtitle: `${resourceLabel(resourceTab, t)}${rowNamespace ? ` · ${rowNamespace}` : ""}`,
         category: t("command.category.open"),
         keywords: `${resourceTab} ${rowName} ${rowNamespace} ${String(row.kind ?? "")} ${String(row.status ?? "")} ${String(row.phase ?? "")}`,
         run: () => {
@@ -128,7 +128,7 @@ export function useCommandPaletteItems({
         id: `global:${resource}:${resultNamespace}:${result.name}:${result.uid}`,
         searchMatched: true,
         title: String(result.title || result.name || resource),
-        subtitle: `${resourceLabel(resource)}${resultNamespace && resultNamespace !== "_cluster" ? ` · ${resultNamespace}` : ""}${matchedFields}`,
+        subtitle: `${resourceLabel(resource, t)}${resultNamespace && resultNamespace !== "_cluster" ? ` · ${resultNamespace}` : ""}${matchedFields}`,
         category: t("command.category.clusterSearch"),
         keywords: `${resource} ${result.name ?? ""} ${resultNamespace} ${result.kind ?? ""} ${result.status ?? ""} ${result.phase ?? ""} ${(result.matchedFields ?? []).join(" ")}`,
         run: () => void openResourceLocator(result),
