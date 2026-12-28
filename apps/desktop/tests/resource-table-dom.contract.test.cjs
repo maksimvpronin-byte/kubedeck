@@ -835,7 +835,43 @@ const viewCases = [
   ["statefulsets", "status", "kind"],
   ["daemonsets", "name", "type"],
   ["nodes", "status", "roles"],
+  ["services", "type", "clusterIp"],
 ];
+
+test("Service views preserve long port lists, empty ExternalName fields and namespace isolation", (t) => {
+  const key = "kubedeck.uiState.v1";
+  const previous = window.localStorage.getItem(key);
+  const columns = loadComponent("utils/resourceTableColumns.ts").buildResourceTableColumns((key) => key).services;
+  const ports = Array.from({ length: 20 }, (_, i) => `${8000 + i}/TCP`).join(", ");
+  const rows = [
+    { uid: "1", name: "internal", namespace: "shop", type: "ClusterIP", clusterIp: "10.0.0.10", ports },
+    { uid: "2", name: "external", namespace: "shop", type: "ExternalName", clusterIp: "", ports: "" },
+  ];
+  const network = { name: "Network", columnOrder: ["name", "type", "clusterIp", "ports"], hiddenColumns: ["createdAt"], columnWidths: {}, sortKey: "clusterIp", sortDirection: -1, fillWidth: false };
+  window.localStorage.setItem(key, JSON.stringify({ tableViews: { services: [network] } }));
+  const render = (namespace, stateKey = "services") =>
+    table({ stateKey, columns, rows, selectionScope: "cluster:" + namespace, viewOptions: { t: (key) => key, locked: false }, onRefresh: () => assert.fail("unexpected refresh") });
+  const view = mount(render("shop"));
+  t.after(() => {
+    view.unmount();
+    if (previous === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, previous);
+  });
+  const open = () => view.click(view.first(".table-columns-trigger"));
+  open();
+  view.click(window.document.querySelector(".table-view-row button"));
+  assert.deepEqual(view.rowNames(), ["internal", "external"]);
+  assert.ok(view.rows()[0].textContent.includes(ports));
+  assert.ok(view.rows()[1].textContent.includes("ExternalName"));
+  assert.doesNotMatch(view.rows()[1].textContent, /undefined|null|10\.0\.0\.10|TCP/);
+  view.toggle(view.first("tbody .select-col input"));
+  assert.deepEqual(view.checkedRowNames(), ["internal"]);
+  view.update(render("all"));
+  assert.deepEqual(view.checkedRowNames(), []);
+  view.update(render("all", "port-forwards"));
+  open();
+  assert.equal(window.document.querySelector(".table-views"), null);
+});
 for (const [resource, sortKey, hidden] of viewCases) {
   for (const language of ["en", "ru"]) {
     test(`${resource} views restore columns and sort in ${language} and close on navigation`, () => {

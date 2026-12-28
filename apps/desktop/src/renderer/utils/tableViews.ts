@@ -3,7 +3,7 @@ import { ANNOTATION_COLUMN_KEY } from "./annotationSort";
 import { MIN_COLUMN_WIDTH, normalizeColumnOrder, normalizeHiddenColumns, type ResourceTableColumn } from "./resourceTableLayout";
 import { columnSortMetrics } from "./resourceTableSortMetrics";
 
-const VIEW_RESOURCES = ["pods", "deployments", "statefulsets", "daemonsets", "nodes"] as const;
+const VIEW_RESOURCES = ["pods", "deployments", "statefulsets", "daemonsets", "nodes", "services"] as const;
 export type ViewResource = (typeof VIEW_RESOURCES)[number];
 
 export function supportsTableViews(resource: string): resource is ViewResource {
