@@ -622,6 +622,7 @@ test("Node Gateway alpha.3 kubectl runtime contract", async (t) => {
   const closeFrameOffset = invalidWs.indexOf(Buffer.from([0x88]));
   assert.notEqual(closeFrameOffset, -1);
   assert.equal(invalidWs.readUInt16BE(closeFrameOffset + 2), 1008);
+  assert.equal(invalidWs.toString("utf8", closeFrameOffset + 4), "Unauthorized");
 
   const validWs = await websocketRequest(gatewayPort, TOKEN);
   const unknownCloseOffset = validWs.indexOf(Buffer.from([0x88]));
@@ -697,7 +698,41 @@ test("Node kubectl runtime enforces timeout, output limit, and shutdown", async 
   await abortRunner.close();
 });
 
-test("a cluster stays disconnected until asked, and disconnecting names the sessions it would close", async (t) => {
+test("gateway checks origin before health, then credentials before cluster state", async (t) => {
+  const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-route-guards-"));
+  t.after(() => fs.rmSync(appDataRoot, { recursive: true, force: true }));
+  const source = path.join(appDataRoot, "source.yaml");
+  fs.writeFileSync(source, "apiVersion: v1\n");
+  const cluster = new ConfigStore(appDataRoot).importCluster(source, "guard-test");
+  const spawn = t.mock.fn(fakeKubectlSpawn);
+  const gateway = await startGateway({ sessionToken: TOKEN, appDataRoot, appVersion: "test", log: () => {}, spawnKubectl: spawn });
+  t.after(() => gateway.close());
+  const route = `/clusters/${cluster.id}/namespaces`;
+  const auth = { "X-KubeDeck-Token": TOKEN };
+  const blocked = { Origin: "https://blocked.invalid" };
+  const health = await fetch(gateway.baseUrl + "/health");
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { ok: true, service: "kubedeck-backend", runtime: "node", gatewayVersion: "test" });
+  const origin = "http://127.0.0.1:5173";
+  const preflight = await fetch(gateway.baseUrl + route, { method: "OPTIONS", headers: { Origin: origin } });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("access-control-allow-origin"), origin);
+  for (const [url, headers, status, code] of [
+    ["/health", blocked, 403, "ORIGIN_NOT_ALLOWED"],
+    [route, blocked, 403, "ORIGIN_NOT_ALLOWED"],
+    [route, {}, 401, "UNAUTHORIZED"],
+    [route, { "X-KubeDeck-Token": "invalid" }, 401, "UNAUTHORIZED"],
+    [route, auth, 409, "CLUSTER_NOT_CONNECTED"],
+    ["/clusters/missing/namespaces", auth, 404, "CLUSTER_NOT_FOUND"],
+  ]) {
+    const response = await fetch(gateway.baseUrl + url, { headers });
+    assert.equal(response.status, status, code);
+    assert.equal((await response.json()).detail.code, code);
+  }
+  assert.equal(spawn.mock.callCount(), 0);
+});
+
+test("a cluster stays disconnected until asked and reconnects after a quiet disconnect", async (t) => {
   const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-cluster-connect-"));
   const source = path.join(appDataRoot, "source.yaml");
   fs.writeFileSync(source, "apiVersion: v1\n", "utf8");

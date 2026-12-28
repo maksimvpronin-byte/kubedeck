@@ -13,6 +13,48 @@ const { PortForwardManager } = require("../dist/main/backend/portForward/portFor
 
 const TOKEN = "port-forward-contract-token";
 
+test("disconnect reports live forwards and force stops only the selected cluster", async (t) => {
+  const appDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kubedeck-forward-disconnect-"));
+  t.after(() => fs.rmSync(appDataRoot, { recursive: true, force: true }));
+  const state = { commands: [], children: [], kills: [] };
+  const gateway = await startGateway({ sessionToken: TOKEN, appDataRoot, appVersion: "test", log: () => {}, spawnKubectl: createPortForwardSpawn(state) });
+  t.after(() => gateway.close());
+  const headers = { "Content-Type": "application/json", "X-KubeDeck-Token": TOKEN };
+  const post = (route, body) => fetch(gateway.baseUrl + route, { method: "POST", headers, body: JSON.stringify(body) });
+  async function connect(displayName) {
+    const sourcePath = path.join(appDataRoot, displayName + ".yaml");
+    fs.writeFileSync(sourcePath, "apiVersion: v1\n");
+    const imported = await post("/clusters/import", { sourcePath, displayName });
+    assert.equal(imported.status, 200);
+    const { id } = await imported.json();
+    assert.equal((await post(`/clusters/${id}/open`)).status, 200);
+    const started = await post(`/clusters/${id}/port-forwards`, { resource: "services", namespace: "default", name: "demo", localPort: 0, remotePort: 8080 });
+    assert.equal(started.status, 200);
+    return { id, session: await started.json() };
+  }
+  const first = await connect("first");
+  const second = await connect("second");
+  const route = `/clusters/${first.id}/disconnect`;
+  const sessions = { portForwards: 1, watches: 0, terminals: 0, sshSessions: 0 };
+  const conflict = await post(route);
+  assert.equal(conflict.status, 409);
+  const body = await conflict.json();
+  assert.equal(body.error.code, "CLUSTER_HAS_LIVE_SESSIONS");
+  assert.deepEqual(body.sessions, sessions);
+  assert.deepEqual(state.kills, []);
+  const forced = await post(route + "?force=true");
+  assert.equal(forced.status, 200);
+  assert.deepEqual(await forced.json(), { ok: true, clusterId: first.id, stopped: sessions });
+  assert.deepEqual(state.kills, ["SIGTERM"]);
+  const list = await (await fetch(gateway.baseUrl + "/port-forwards", { headers })).json();
+  assert.deepEqual(
+    list.items.map((item) => item.id),
+    [second.session.id],
+  );
+  const config = await (await fetch(gateway.baseUrl + "/config", { headers })).json();
+  assert.deepEqual(config.connectedClusterIds, [second.id]);
+});
+
 function listen(server) {
   return new Promise((resolve, reject) => {
     server.once("error", reject);

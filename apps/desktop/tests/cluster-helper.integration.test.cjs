@@ -316,6 +316,10 @@ test("Gateway releases Go requests on disconnect and on a successful kubeconfig 
   const { executable, temp } = await buildHelper(t);
   const apiEvents = new EventEmitter();
   const api = createServer((request, response) => {
+    if (request.url === "/other/api/v1/namespaces") {
+      apiEvents.emit("other", response);
+      return;
+    }
     if (request.url === "/old/api/v1/namespaces") {
       const canceled = once(response, "close");
       apiEvents.emit("request", response, canceled);
@@ -345,7 +349,11 @@ test("Gateway releases Go requests on disconnect and on a successful kubeconfig 
   const appDataRoot = path.join(temp, "profile");
   const source = path.join(temp, "kubeconfig");
   await fs.writeFile(source, config("old"));
-  const cluster = new ConfigStore(appDataRoot).importCluster(source, "fixture");
+  const store = new ConfigStore(appDataRoot);
+  const cluster = store.importCluster(source, "fixture");
+  const otherSource = path.join(temp, "other.yaml");
+  await fs.writeFile(otherSource, config("other"));
+  const other = store.importCluster(otherSource, "other");
   const gateway = await startGateway({
     appDataRoot,
     appVersion: "test",
@@ -354,8 +362,8 @@ test("Gateway releases Go requests on disconnect and on a successful kubeconfig 
     log() {},
     spawnKubectl: namespaceFixture,
   });
-  function call(method, route, body) {
-    return fetch(`${gateway.baseUrl}/clusters/${cluster.id}/${route}`, {
+  function call(method, route, body, clusterId = cluster.id) {
+    return fetch(`${gateway.baseUrl}/clusters/${clusterId}/${route}`, {
       method,
       headers: { "X-KubeDeck-Token": "test", "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -364,8 +372,13 @@ test("Gateway releases Go requests on disconnect and on a successful kubeconfig 
 
   try {
     await assert.rejects(gateway.listGoNamespaces(cluster.id), /disconnected/);
+    assert.equal((await call("POST", "open", undefined, other.id)).status, 200);
     for (const action of ["disconnect", "kubeconfig"]) {
       assert.equal((await call("POST", "open")).status, 200);
+      // Keep another cluster's read in flight across the entire teardown.
+      const otherRequested = once(apiEvents, "other", { signal: AbortSignal.timeout(6000) });
+      const otherRead = gateway.listGoNamespaces(other.id).catch((error) => error);
+      const [otherResponse] = await otherRequested;
       const requested = once(apiEvents, "request", { signal: AbortSignal.timeout(6000) });
       const canceledRead = assert.rejects(gateway.listGoNamespaces(cluster.id), { name: "AbortError" });
       const [upstreamResponse, closedByGo] = await requested;
@@ -381,6 +394,12 @@ test("Gateway releases Go requests on disconnect and on a successful kubeconfig 
       }
       await canceledRead;
       await closedByGo;
+      assert.equal(otherResponse.destroyed, false);
+      otherResponse.setHeader("Content-Type", "application/json");
+      otherResponse.end(JSON.stringify({ kind: "NamespaceList", apiVersion: "v1", items: [{ metadata: { name: "unaffected" } }] }));
+      const result = await otherRead;
+      if (result instanceof Error) throw result;
+      assert.equal(result.items[0].metadata.name, "unaffected");
       await assert.rejects(gateway.listGoNamespaces(cluster.id), /disconnected/);
     }
 
