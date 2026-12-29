@@ -1,0 +1,50 @@
+name: Launch packaged KubeDeck on macOS
+on:
+  push:
+    branches: ['qa/launch-mac-340-73bf5ca']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  launch:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52397138819
+          name: packages-mac
+      - name: Verify the updater ZIP and launch the app
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruby -ryaml -rdigest -rtime <<'RUBY'
+          data = YAML.safe_load(File.read('latest-mac.yml'), permitted_classes: [Time])
+          abort unless data.fetch('version') == '3.4.0'
+          data.fetch('files').each do |info|
+            path = info.fetch('url')
+            abort unless File.size(path) == info.fetch('size')
+            abort unless Digest::SHA512.file(path).base64digest == info.fetch('sha512')
+          end
+          RUBY
+          ditto -x -k KubeDeck-3.4.0-arm64.zip extracted
+          app=extracted/KubeDeck.app
+          test "$(uname -m)" = arm64
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = 3.4.0
+          codesign --verify --deep --strict "$app"
+          codesign -dv "$app" 2>&1 | grep -E 'Signature=|TeamIdentifier=|Authority='
+          "$app/Contents/MacOS/KubeDeck" >startup.log 2>&1 &
+          pid=$!
+          trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
+          log="$HOME/Library/Application Support/KubeDeck/logs/desktop.log"
+          for i in {1..30}; do
+            kill -0 "$pid"
+            if [[ -f "$log" ]] && grep -q 'node gateway ready' "$log"; then break; fi
+            sleep 1
+          done
+          grep -q 'node gateway ready' "$log"
+          sleep 5
+          kill -0 "$pid"
+          if grep -q 'startup failed' "$log"; then exit 1; fi
+          echo 'KubeDeck 3.4.0 launched, Gateway ready'
